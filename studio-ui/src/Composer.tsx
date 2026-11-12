@@ -7,12 +7,12 @@ import { clock, span, wordsIn } from "./util.ts";
 
 export type Draft = { text: string; mark?: { start: number; end?: number }; rect?: Rect; editing?: NoteView; resume?: boolean };
 type Props = {
-  draft: Draft; view: VersionView; input: RefObject<HTMLTextAreaElement | null>; saving: boolean; error?: string;
+  draft: Draft; view: VersionView; input: RefObject<HTMLTextAreaElement | null>; error?: string;
   onChange: (d: Draft) => void; onBegin: () => void; onSave: () => void; onCancel: () => void; onLeave: () => void;
 };
 
 /** Always on screen, so writing a note never starts with opening something. */
-export function Composer({ draft, view, input, saving, error, onChange, onBegin, onSave, onCancel, onLeave }: Props) {
+export function Composer({ draft, view, input, error, onChange, onBegin, onSave, onCancel, onLeave }: Props) {
   const { mark, rect, editing, text } = draft;
   const foreign = editing && editing.version !== view.n;
   useLayoutEffect(() => { const el = input.current; if (el) { el.style.height = "0"; el.style.height = `${Math.min(120, el.scrollHeight)}px`; } }, [text, input]);
@@ -34,7 +34,7 @@ export function Composer({ draft, view, input, saving, error, onChange, onBegin,
             else if (e.key === "Escape") { e.preventDefault(); onCancel(); }
           }} />
         {(mark || text) && <button type="button" onClick={onCancel}>Cancel</button>}
-        <button className="primary" disabled={!text.trim() || saving}>{editing ? "Save" : "Add note"}</button>
+        <button className="primary" disabled={!text.trim()}>{editing ? "Save" : "Add note"}</button>
       </div>
     </form>
   );

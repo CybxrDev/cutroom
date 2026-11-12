@@ -50,7 +50,6 @@ export function App() {
   const [zoom, setZoomRaw] = useState(1);
   const [rail, setRail] = useState(false);
   const [drafts, setDrafts] = useState(savedDrafts);
-  const [saving, setSaving] = useState(false);
   const [saveProblem, setSaveProblem] = useState<string>();
   const [toast, setToast] = useState<{ text: string; undo?: () => void }>();
   const [fallback, setFallback] = useState<string>();
@@ -178,19 +177,21 @@ export function App() {
   const leave = () => { const d = draftRef.current; if (!d.text.trim() && !d.rect && d.mark?.end === undefined && !d.editing) setDraft(undefined); };
   const save = async () => {
     const d = draftRef.current, r = currentRef.current, text = d.text.trim();
-    if (!r || !text || saving) return;
+    if (!r || !text) return;
     const start = d.mark?.start ?? player.time, end = d.mark?.end ?? null, rect = d.rect ?? null;
-    setSaving(true); setSaveProblem(undefined);
+    // Let go at once, so the next key already means playback or a new note. A failed save puts the words back.
+    setSaveProblem(undefined); setDraft(undefined); setTab("notes"); input.current?.blur();
+    if (d.resume) player.play();
     try {
       const e = d.editing;
       const note = !e ? await api.addNote(r, { start, end, rect, text })
         : await api.editNote({ ...r, n: e.version }, e.id, e.version === r.n ? { start, end, rect, text } : { text });
-      setDrafts(({ [keyOf(r)]: _done, ...rest }) => rest);
-      if (isCurrent(r)) draftRef.current = { text: "" };
       setNotes((all) => [...(all ?? []).filter((x) => x.id !== note.id || x.version !== note.version), note]);
-      setSelected(note.id); setTab("notes"); input.current?.blur();
-      if (d.resume) player.play();
-    } catch (e) { setSaveProblem(message(e)); } finally { setSaving(false); }
+      if (!draftRef.current.mark) setSelected(note.id);
+    } catch (e) {
+      setSaveProblem(message(e));
+      setDrafts((all) => { const typed = all[keyOf(r)]?.text; return { ...all, [keyOf(r)]: { ...d, resume: false, text: typed ? `${d.text}\n${typed}` : d.text } }; });
+    }
   };
   const pick = async (n: NoteView) => {
     setSelected(n.id); player.pause();
@@ -316,7 +317,7 @@ export function App() {
                 <button aria-label="Dismiss" onClick={() => setFresh((f) => { const x = new Set(f); x.delete(keyOf({ ...current, n: newer.n })); return x; })}>×</button></div>}
             </Stage>
             <Transport view={view} disabled={!version.video} zoom={zoom} setZoom={setZoom} />
-            <Composer draft={draft} view={view} input={input} saving={saving} error={saveProblem} onChange={setDraft} onBegin={begin} onSave={save} onCancel={cancel} onLeave={leave} />
+            <Composer draft={draft} view={view} input={input} error={saveProblem} onChange={setDraft} onBegin={begin} onSave={save} onCancel={cancel} onLeave={leave} />
             <Timeline view={view} notes={here} numbers={numbers} selected={selected} mark={foreignEdit ? undefined : draft.mark} zoom={zoom} setZoom={setZoom} onMark={setMark} onPick={pick} />
           </main>
           <aside className="panel" aria-label="Notes and transcript">

@@ -121,6 +121,12 @@ await check("delete and undo", async () => {
   await page.getByText("Note deleted").waitFor(); want(!(await notes()).some((n) => n.text === "Lower the music"), "still on disk");
   await press("Meta+z"); await note("Lower the music");
 });
+await check("a failed save keeps the words, and typing on at once loses nothing", async () => {
+  await page.route("**/notes", (r) => r.request().method() === "POST" ? r.abort() : r.continue());
+  await press("n"); await page.keyboard.type("Do not lose me"); await press("Enter"); await page.getByText("Not saved.").waitFor(); want(await input.inputValue() === "Do not lose me", "text lost");
+  await page.unroute("**/notes"); complaints.length = 0;
+  await input.focus(); await press("Enter", "ArrowRight", "n"); await page.keyboard.type("Right after"); await press("Enter"); await note("Do not lose me"); await note("Right after");
+});
 await check("an unfinished note survives a reload and a version switch", async () => {
   await press("n"); await page.keyboard.type("Half a thou"); await page.reload(); await input.waitFor(); want(await input.inputValue() === "Half a thou", "lost on reload");
   await page.locator(".versions button", { hasText: "v1" }).click(); await page.getByRole("heading", { name: "v1", level: 1 }).waitFor(); want(await input.inputValue() === "", "draft leaked to v1");
