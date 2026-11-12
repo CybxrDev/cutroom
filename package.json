@@ -11,7 +11,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test 'src/**/*.test.ts'"
+    "test": "node --test 'src/**/*.test.ts'",
+    "studio:build": "tsc -p studio-ui && vite build studio-ui",
+    "studio:dev": "vite studio-ui"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
