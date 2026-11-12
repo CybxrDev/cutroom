@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+.venv/
+samples/*
+!samples/.gitkeep
+*.log
+.DS_Store
+__pycache__/

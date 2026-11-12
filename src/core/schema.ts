@@ -1,0 +1,129 @@
+import { z } from "zod";
+
+/** All times are seconds. "Source time" is within a media file, "output time" is within the edit. */
+const seconds = z.number().nonnegative();
+const id = z.string().regex(/^[a-zA-Z0-9][\w-]{0,63}$/, "use letters, digits, - and _");
+/** Normalized to the frame: 0..1, origin top left. */
+export const Rect = z.object({
+  x: z.number().min(0).max(1), y: z.number().min(0).max(1),
+  w: z.number().gt(0).max(1), h: z.number().gt(0).max(1),
+});
+
+export const Word = z.object({
+  id: z.string(), text: z.string(), start: seconds, end: seconds,
+  confidence: z.number().min(0).max(1).optional(), filler: z.boolean().optional(),
+});
+export const Phrase = z.object({
+  id: z.string(), start: seconds, end: seconds, text: z.string(),
+  wordIds: z.array(z.string()),
+  /** Phrases sharing a takeGroup are repeated attempts at the same line. */
+  takeGroup: z.string().optional(),
+});
+export const Transcript = z.object({
+  mediaId: id, language: z.string(), model: z.string(),
+  words: z.array(Word), phrases: z.array(Phrase),
+});
+
+export const Media = z.object({
+  id, path: z.string(), kind: z.enum(["video", "audio", "image"]), name: z.string(),
+  duration: seconds, width: z.number().int().optional(), height: z.number().int().optional(),
+  fps: z.number().optional(), hasAudio: z.boolean(), hdr: z.boolean().default(false),
+  role: z.enum(["talking", "gameplay", "screen", "broll", "music", "sfx", "other"]).default("other"),
+  attribution: z.object({
+    source: z.string(), url: z.string().optional(), author: z.string().optional(),
+    license: z.string(), creditRequired: z.boolean(),
+  }).optional(),
+});
+
+export const Layout = z.discriminatedUnion("type", [
+  /** Cover the frame. focus "auto" follows the detected face, else centre. */
+  z.object({ type: z.literal("fill"), focus: z.union([z.literal("auto"), z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) })]).default("auto") }),
+  z.object({ type: z.literal("fit"), background: z.enum(["blur", "style"]).default("blur") }),
+  /** Two sources stacked, or side by side in landscape. Crops are regions of each source. */
+  z.object({ type: z.literal("split"), ratio: z.number().min(0.2).max(0.8).default(0.5), primaryCrop: Rect.optional(), secondaryCrop: Rect.optional() }),
+  z.object({ type: z.literal("pip"), rect: Rect, primaryCrop: Rect.optional(), secondaryCrop: Rect.optional(), radius: z.number().min(0).max(0.5).default(0.08) }),
+]);
+
+export const Clip = z.object({
+  id, mediaId: id, in: seconds, out: seconds,
+  speed: z.number().min(0.25).max(8).default(1),
+  volume: z.number().min(0).max(4).default(1),
+  layout: Layout.default({ type: "fill", focus: "auto" }),
+  /** Second picture for split and pip. Omit mediaId to reuse this clip's media. */
+  secondary: z.object({ mediaId: id.optional(), in: seconds.optional(), volume: z.number().min(0).max(4).default(0) }).optional(),
+  zoom: z.object({ from: z.number().min(1).max(4), to: z.number().min(1).max(4), ease: z.enum(["linear", "smooth", "snap"]).default("smooth") }).optional(),
+  transitionIn: z.object({ type: z.enum(["fade", "slide", "wipe", "zoom", "flash"]), duration: z.number().min(0.05).max(2) }).optional(),
+}).refine((c) => c.out > c.in, { message: "clip out must be after in", path: ["out"] });
+
+export const Anchor = z.union([
+  z.strictObject({ t: seconds }),
+  z.strictObject({ clip: id, offset: z.number().default(0) }),
+  /** Follows a spoken word; dropped with a warning if that word is cut. */
+  z.strictObject({ mediaId: id, word: z.string(), offset: z.number().default(0) }),
+]);
+
+const overlayBase = { id, at: Anchor, duration: z.number().gt(0), layer: z.number().int().default(0) };
+export const Overlay = z.discriminatedUnion("type", [
+  z.object({ ...overlayBase, type: z.literal("scene"), scene: id, props: z.record(z.string(), z.unknown()).default({}) }),
+  z.object({
+    ...overlayBase, type: z.literal("media"), mediaId: id, in: seconds.default(0),
+    /** Omit rect to cover the full frame. */
+    rect: Rect.optional(), fit: z.enum(["cover", "contain"]).default("cover"),
+    volume: z.number().min(0).max(4).default(0), motion: z.enum(["none", "push-in", "pull-out", "pan"]).default("none"),
+    enter: z.enum(["cut", "fade", "pop", "slide"]).default("cut"), exit: z.enum(["cut", "fade", "pop", "slide"]).default("cut"),
+  }),
+]);
+
+export const Captions = z.object({
+  enabled: z.boolean().default(true), preset: id.default("bold-pop"),
+  position: z.enum(["top", "middle", "lower"]).default("lower"),
+  maxWords: z.number().int().min(1).max(12).default(4),
+  hideFillers: z.boolean().default(true),
+  emphasize: z.array(z.string()).default([]),
+  /** Word id, qualified as mediaId:wordId, to corrected text. */
+  corrections: z.record(z.string(), z.string()).default({}),
+});
+
+export const Audio = z.object({
+  targetLufs: z.number().min(-30).max(-8).default(-14),
+  denoise: z.boolean().default(false),
+  music: z.array(z.object({ id, mediaId: id, at: Anchor, in: seconds.default(0), duration: z.number().gt(0).optional(), volume: z.number().min(0).max(2).default(0.25), duck: z.boolean().default(true), fade: seconds.default(1) })).default([]),
+  sfx: z.array(z.object({ id, sound: z.string(), at: Anchor, volume: z.number().min(0).max(4).default(0.6) })).default([]),
+});
+
+export const Timeline = z.object({
+  schema: z.literal(1),
+  format: z.object({ id: id.optional(), width: z.number().int().min(16).multipleOf(2), height: z.number().int().min(16).multipleOf(2), fps: z.number().min(1).max(120) }),
+  style: id.default("clean"),
+  main: z.array(Clip).min(1),
+  overlays: z.array(Overlay).default([]),
+  captions: Captions.prefault({}),
+  audio: Audio.prefault({}),
+});
+
+export const Note = z.object({
+  id, start: seconds, end: seconds.optional(), rect: Rect.optional(), text: z.string().min(1),
+  status: z.enum(["open", "addressed", "dismissed"]).default("open"),
+  addressedIn: z.number().int().optional(), reply: z.string().optional(), createdAt: z.string(),
+});
+export const Version = z.object({ n: z.number().int().min(1), createdAt: z.string(), summary: z.string(), render: z.object({ file: z.string(), quality: z.enum(["draft", "final"]) }).optional() });
+export const Output = z.object({ id, title: z.string(), versions: z.array(Version) });
+export const Project = z.object({
+  schema: z.literal(1), id, title: z.string(), createdAt: z.string(),
+  media: z.array(Media), outputs: z.array(Output), rules: z.array(z.string()).default([]),
+});
+
+export type Rect = z.infer<typeof Rect>;
+export type Word = z.infer<typeof Word>;
+export type Phrase = z.infer<typeof Phrase>;
+export type Transcript = z.infer<typeof Transcript>;
+export type Media = z.infer<typeof Media>;
+export type Layout = z.infer<typeof Layout>;
+export type Clip = z.infer<typeof Clip>;
+export type Anchor = z.infer<typeof Anchor>;
+export type Overlay = z.infer<typeof Overlay>;
+export type Timeline = z.infer<typeof Timeline>;
+export type Note = z.infer<typeof Note>;
+export type Version = z.infer<typeof Version>;
+export type Output = z.infer<typeof Output>;
+export type Project = z.infer<typeof Project>;
