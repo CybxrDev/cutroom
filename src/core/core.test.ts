@@ -50,3 +50,13 @@ test("separate processes do not lose updates", async () => {
   await Promise.all([1, 2, 3].map(() => run(process.execPath, ["--input-type=module", "-e", code])));
   assert.equal((await store.getProject(p.id)).rules.length, 30);
 });
+test("captions follow a separate facecam when it is the voice", () => {
+  const clip = (volume: number, cam: number, type = "pip") => Timeline.parse({ ...tl, main: [{ id: "g", mediaId: "game", in: 100, out: 104, speed: 2, volume,
+    layout: type === "pip" ? { type, rect: { x: 0, y: 0, w: 0.3, h: 0.3 } } : { type }, secondary: { mediaId: "m", in: 2, volume: cam } }] });
+  const both = new Map([...tr, ["game", { mediaId: "game", language: "en", model: "x", phrases: [], words: [{ id: "g1", text: "npc", start: 101, end: 101.4 }] }]]);
+  const said = (t: ReturnType<typeof clip>) => time.outputWords(t, both).map((w) => [w.text, w.mediaId, +w.start.toFixed(2)]);
+  assert.deepEqual(said(clip(0.3, 1)), [["late", "m", 0.5]]);
+  assert.deepEqual(said(clip(1, 0)), [["npc", "game", 0.5]]);
+  assert.deepEqual(said(clip(0, 0)), []);
+  assert.deepEqual(said(clip(0.3, 1, "fit")), [["npc", "game", 0.5]]);
+});

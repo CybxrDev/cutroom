@@ -17,14 +17,28 @@ export const sourceToOutput = (s: Span, source: number) => s.start + (source - s
 export const outputToSource = (s: Span, out: number) => s.clip.in + (out - s.start) * s.clip.speed;
 
 export type OutputWord = Word & { mediaId: string; clipId: string; sourceStart: number };
-/** Words that survive the cut, in output time. A word belongs to a clip when its midpoint is inside. */
+/** The one source whose speech carries a clip: the louder of its two, preferring one that has words. Muted sources never count. */
+function speech(clip: Clip, transcripts: Map<string, Transcript>) {
+  const two = clip.layout.type === "split" || clip.layout.type === "pip" ? clip.secondary : undefined;
+  return [
+    { mediaId: clip.mediaId, volume: clip.volume, shift: 0 },
+    ...(two?.mediaId && two.mediaId !== clip.mediaId ? [{ mediaId: two.mediaId, volume: two.volume, shift: (two.in ?? clip.in) - clip.in }] : []),
+  ].map((s) => ({ ...s, words: transcripts.get(s.mediaId)?.words ?? [] }))
+    .filter((s) => s.volume > 0 && s.words.length)
+    .sort((a, b) => b.volume - a.volume)[0];
+}
+/** Audible words that survive the cut, in output time. A word belongs to a clip when its midpoint is inside. */
 export function outputWords(t: Timeline, transcripts: Map<string, Transcript>): OutputWord[] {
-  return clipSpans(t).flatMap((s) => (transcripts.get(s.clip.mediaId)?.words ?? [])
-    .filter((w) => { const mid = (w.start + w.end) / 2; return mid >= s.clip.in && mid < s.clip.out; })
-    .map((w) => ({
-      ...w, mediaId: s.clip.mediaId, clipId: s.clip.id, sourceStart: w.start,
-      start: Math.max(s.start, sourceToOutput(s, w.start)), end: Math.min(s.end, sourceToOutput(s, w.end)),
-    })));
+  return clipSpans(t).flatMap((s) => {
+    const from = speech(s.clip, transcripts);
+    if (!from) return [];
+    return from.words
+      .filter((w) => { const mid = (w.start + w.end) / 2 - from.shift; return mid >= s.clip.in && mid < s.clip.out; })
+      .map((w) => ({
+        ...w, mediaId: from.mediaId, clipId: s.clip.id, sourceStart: w.start,
+        start: Math.max(s.start, sourceToOutput(s, w.start - from.shift)), end: Math.min(s.end, sourceToOutput(s, w.end - from.shift)),
+      }));
+  });
 }
 /** Output time for an anchor, or undefined when its clip or word is no longer in the edit. */
 export function resolveAnchor(t: Timeline, at: Anchor, transcripts: Map<string, Transcript>): number | undefined {
