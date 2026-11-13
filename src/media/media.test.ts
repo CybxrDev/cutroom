@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { after, before, beforeEach, test } from "node:test";
+process.env.CUTROOM_HOME = mkdtempSync(join(tmpdir(), "cutroom-media-"));
+const KEYS = { PEXELS_API_KEY: "pex-SECRET", PIXABAY_API_KEY: "pix-SECRET", GIPHY_API_KEY: "gip-SECRET" };
+const { ffmpeg } = await import("../core/ffmpeg.ts");
+const { assetsDir } = await import("../core/paths.ts");
+const { Timeline } = await import("../core/schema.ts");
+const store = await import("../core/store.ts");
+const { HttpError, hooks } = await import("./net.ts");
+const { credits, fetchStock, fetchUrl, previewSheet, searchStock } = await import("./index.ts");
+const { chooseVariants, declaredMedia, siteArgs } = await import("./fetch.ts");
+const { clean, coverage, terms } = await import("./text.ts");
+
+for (const k of Object.keys(KEYS)) delete process.env[k];
+const dir = mkdtempSync(join(tmpdir(), "cutroom-files-"));
+let base = "", port = 0, busy = 0, calls: { url: URL; headers: Record<string, string> }[] = [], served: string[] = [];
+const server = http.createServer((req, res) => {
+  const path = new URL(req.url!, "http://x").pathname; served.push(path);
+  const pages: Record<string, string> = {
+    "/video-page": `<html><head><title>x</title><meta property="og:title" content="A &amp; B &lt;clip&gt;"><meta property="og:video" content="/player"><meta property="og:video:url" content="${base}/clip.mp4?a=1&amp;b=2"><meta property="og:image" content="/wide.jpg"></head>`,
+    "/image-page": `<meta content='/tall.jpg' property='og:image'><title>Only a picture</title>`, "/player": "<html>player</html>", "/nothing": "<html></html>", "/evil-page": `<meta property="og:image" content="http://169.254.169.254/x.png"><meta property="og:video" content="file:///etc/passwd">`,
+  };
+  if (pages[path] !== undefined) return res.writeHead(200, { "content-type": "text/html" }).end(pages[path]);
+  if (path === "/tall.jpg" && busy-- > 0) return res.writeHead(429, { "retry-after": "0" }).end();
+  const f = join(dir, basename(path));
+  if (existsSync(f)) return res.writeHead(200, { "content-type": "application/octet-stream" }).end(readFileSync(f));
+  return res.writeHead(404).end();
+});
+before(async () => {
+  await ffmpeg(["-f", "lavfi", "-i", "testsrc=s=640x360:d=3:r=10", "-f", "lavfi", "-i", "sine=d=3", "-shortest", "-pix_fmt", "yuv420p", join(dir, "clip.mp4")]);
+  await ffmpeg(["-f", "lavfi", "-i", "testsrc=s=1920x1080", "-frames:v", "1", join(dir, "wide.jpg")]);
+  await ffmpeg(["-f", "lavfi", "-i", "testsrc=s=1080x1920", "-frames:v", "1", join(dir, "tall.jpg")]);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  port = (server.address() as AddressInfo).port; base = `http://127.0.0.1:${port}`;
+});
+after(() => server.close());
+
+const commons = (title: string, w: number, h: number, more: Record<string, unknown> = {}, meta: Record<string, string> = {}) => ({
+  title: `File:${title}`, imageinfo: [{ url: `${base}/wide.jpg`, descriptionurl: `https://commons.wikimedia.org/wiki/File:${title}`, width: w, height: h, size: 1000, mime: "image/jpeg", thumburl: `${base}/thumb/500px-wide.jpg`,
+    extmetadata: Object.fromEntries(Object.entries({ LicenseShortName: "CC BY-SA 4.0", LicenseUrl: "https://creativecommons.org/licenses/by-sa/4.0", Artist: "<a href='x'>Ann &amp; Co</a>", AttributionRequired: "true", ...meta }).map(([k, value]) => [k, { value }])), ...more }],
+});
+const openverse = (id: string, title: string, w: number, h: number, license = "by") => ({ id, title, foreign_landing_url: `https://flickr.test/${id}`, url: `${base}/tall.jpg`, thumbnail: `${base}/tall.jpg`, creator: `maker ${id}`, license, license_version: "2.0", license_url: "https://creativecommons.org/licenses/by/2.0/", width: w, height: h, tags: [{ name: "city" }], mature: false });
+/** Shapes follow each service's official documentation; the three that need a key have not been tried live. */
+const api = (url: URL): unknown => {
+  switch (url.hostname + url.pathname) {
+    case "api.openverse.org/v1/images/": return { results: [openverse("o1", "City at night", 1080, 1920), openverse("o2", "Sleeping cat", 1080, 1920), openverse("o3", "City night small", 300, 500), { broken: true }] };
+    case "commons.wikimedia.org/w/rest.php/v1/search/page": return { pages: [{ title: "File:City night wide.jpg" }, { title: "File:Cell biology.jpg" }, { title: "File:City night tall.jpg" }] };
+    case "commons.wikimedia.org/w/api.php": return { query: { pages: [commons("City night tall.jpg", 2000, 3000, {}, { Assessments: "featured" }), commons("Cell biology.jpg", 2000, 3000), commons("City night wide.jpg", 4000, 2500, {}, { LicenseShortName: "CC0", AttributionRequired: "false" })] } };
+    case "api.imgflip.com/get_memes": return { success: true, data: { memes: [{ id: "1", name: "Is This A Pigeon", url: `${base}/wide.jpg`, width: 1920, height: 1080, box_count: 3 }, { id: "2", name: "Epic Handshake", url: `${base}/wide.jpg`, width: 900, height: 645, box_count: 3 }] } };
+    case "api.pexels.com/v1/search": return { page: 1, per_page: 40, total_results: 1, photos: [{ id: 2014422, width: 3024, height: 4032, url: "https://www.pexels.com/photo/city-at-night-2014422/", photographer: "Joey Farina", photographer_url: "https://www.pexels.com/@joey", photographer_id: 680589, avg_color: "#978E82", liked: false, alt: "City at night", src: { original: `${base}/tall.jpg`, large2x: "", large: "", medium: `${base}/tall.jpg`, small: "", portrait: "", landscape: "", tiny: "" } }] };
+    case "api.pexels.com/v1/videos/search": return { page: 1, per_page: 40, total_results: 1, videos: [{ id: 2499611, width: 1080, height: 1920, url: "https://www.pexels.com/video/city-traffic-at-night-2499611/", image: `${base}/tall.jpg`, duration: 22, user: { id: 1, name: "Joey Farina", url: "https://www.pexels.com/@joey" }, video_files: [{ id: 1, quality: "hd", file_type: "video/mp4", width: 1080, height: 1920, fps: 23.9, link: `${base}/clip.mp4` }, { id: 2, quality: "hls", file_type: "video/mp4", width: null, height: null, link: "https://x/y.m3u8" }], video_pictures: [] }] };
+    case "pixabay.com/api/": return { total: 1, totalHits: 1, hits: [{ id: 195893, pageURL: "https://pixabay.com/en/city-195893/", type: "photo", tags: "city, night, lights", previewURL: "", webformatURL: `${base}/tall.jpg`, largeImageURL: `${base}/tall.jpg`, imageWidth: 3000, imageHeight: 4000, user_id: 1, user: "Josch13", userImageURL: "" }] };
+    case "pixabay.com/api/videos/": return { total: 1, totalHits: 1, hits: [{ id: 125, pageURL: "https://pixabay.com/videos/id-125/", type: "film", tags: "city, night", duration: 12, user: "Coverr", videos: { large: { url: "", width: 0, height: 0, size: 0, thumbnail: "" }, medium: { url: `${base}/clip.mp4`, width: 1920, height: 1080, size: 3562083, thumbnail: `${base}/wide.jpg` } } }] };
+    case "api.giphy.com/v1/gifs/search": return { data: [{ type: "gif", id: "YsTs5", url: "https://giphy.com/gifs/confused-YsTs5", username: "someone", title: "Confused Cat GIF", alt_text: "a cat", rating: "g", images: { original: { width: "480", height: "270", url: `${base}/x.gif`, mp4: `${base}/clip.mp4`, size: "1" }, fixed_width_still: { url: `${base}/wide.jpg` } } }], pagination: {}, meta: { status: 200 } };
+    default: throw new Error(`unexpected request ${url}`);
+  }
+};
+const { resolve } = hooks;
+const reset = () => { calls = []; served = []; Object.assign(hooks, { resolve, allow: (a: string, p: number) => a === "127.0.0.1" && p === port, json: (url: URL, headers: Record<string, string>) => { calls.push({ url, headers }); return api(url); } }); };
+beforeEach(() => { reset(); for (const k of Object.keys(KEYS)) delete process.env[k]; });
+
+test("text from strangers is made plain and bounded", () => {
+  assert.equal(clean("<b>Hi</b>&amp;\u202e\n\u0007there &#x3C;x&#62;"), "Hi & there <x>");
+  assert.equal(clean("a".repeat(500), 50).length, 50);
+  assert.deepEqual(terms("confused reaction meme"), ["confused"]);
+  assert.equal(coverage(terms("typing on keyboard"), "Hands type on keyboards"), 1);
+  assert.equal(coverage(["night"], "Nighttime"), 1);
+});
+test("results are relevant, fit the frame and carry their licence", async () => {
+  const r = await searchStock({ query: "city at night", kinds: ["image"], orientation: "portrait" });
+  assert.deepEqual(r.results.map((x) => x.id).sort(), ["City night tall.jpg", "City night wide.jpg", "o1", "o3"]);
+  assert.equal(r.results.at(-1)!.fits && r.results.at(-1)!.id !== "o3", false); // cropped or tiny ones come last
+  const tall = r.results.find((x) => x.id === "City night tall.jpg")!;
+  assert.deepEqual([tall.author, tall.license, tall.creditRequired, tall.fits], ["Ann & Co", "CC BY-SA 4.0", true, true]);
+  assert.match(tall.notes![0]!, /Share-alike/);
+  assert.equal(r.results.find((x) => x.id === "City night wide.jpg")!.creditRequired, false);
+  assert.deepEqual(r.off.map((x) => x.source), ["pexels", "pixabay"]);
+  assert.ok(!("variants" in r.results[0]!));
+});
+test("a repeated search is answered from the cache", async () => {
+  await searchStock({ query: "City  at night!", kinds: ["image"], orientation: "portrait" });
+  assert.equal(calls.length, 0);
+});
+test("one failing source is a warning, and its pause is respected", async () => {
+  hooks.json = (url) => { calls.push({ url, headers: {} }); if (url.hostname.includes("openverse")) throw new HttpError("api.openverse.org", 429, 600); return api(url); };
+  const r = await searchStock({ query: "city night lights", kinds: ["image"] });
+  assert.ok(r.results.length > 0);
+  assert.match(r.warnings.join(), /openverse gave no image results.*too many requests/);
+  calls = [];
+  const again = await searchStock({ query: "other city night", kinds: ["image"], sources: ["openverse"] });
+  assert.match(again.warnings.join(), /asked for a pause/);
+  assert.equal(calls.length, 0);
+});
+test("sources with keys: request form, results, and keys never leak", async () => {
+  Object.assign(process.env, KEYS);
+  const r = await searchStock({ query: "city at night", kinds: ["image", "video", "gif"], sources: ["pexels", "pixabay", "giphy"], orientation: "portrait" });
+  assert.deepEqual(r.results.map((x) => x.ref).sort(), ["giphy:YsTs5", "pexels:2014422", "pexels:v2499611", "pixabay:195893", "pixabay:v125"]);
+  assert.equal(r.results.find((x) => x.ref === "pexels:v2499611")!.title, "city traffic at night");
+  assert.equal(r.results.find((x) => x.ref === "pixabay:v125")!.fits, false);
+  assert.equal(calls.find((c) => c.url.hostname === "api.pexels.com")!.headers.authorization, KEYS.PEXELS_API_KEY);
+  assert.equal(calls.find((c) => c.url.pathname === "/api/")!.url.searchParams.get("orientation"), "vertical");
+  hooks.json = (url) => { throw new Error(`failed ${url}`); };
+  const bad = await searchStock({ query: "harbour", kinds: ["image", "gif"], sources: ["pixabay", "giphy"] });
+  const cache = join(process.env.CUTROOM_HOME!, "cache", "stock");
+  assert.ok(!JSON.stringify([r, bad]).includes("SECRET"));
+  assert.ok(!readdirSync(cache).some((f) => /SECRET|giphy/i.test(readFileSync(join(cache, f), "utf8")))); // GIPHY forbids storing answers
+});
+test("GIPHY copies are refused unless the user has opted in", async () => {
+  const p = await store.createProject("giphy");
+  await assert.rejects(fetchStock(p.id, "giphy:YsTs5"), /do not allow keeping copies/);
+  assert.deepEqual(served, []);
+});
+test("memes are found by feeling, and short clips are left out", async () => {
+  const r = await searchStock({ query: "confused reaction meme", kinds: ["meme"] });
+  assert.deepEqual(r.results.map((x) => x.title), ["Is This A Pigeon"]);
+  assert.match(r.results[0]!.license, /Not licensed/);
+  process.env.PEXELS_API_KEY = "k";
+  assert.equal((await searchStock({ query: "city night", kinds: ["video"], sources: ["pexels"], minDuration: 30 })).results.length, 0);
+  await assert.rejects(searchStock({ query: " ! " }), /search is empty/);
+});
+test("the preview sheet keeps every number, even without a picture", async () => {
+  const { results } = await searchStock({ query: "city at night", kinds: ["image"], orientation: "portrait" });
+  const s = await previewSheet([...results, { ...results[0]!, previewUrl: "http://10.0.0.1/x.png" }]);
+  assert.deepEqual([s.tiles.length, readFileSync(s.file).subarray(0, 2).toString("hex")], [results.length + 1, "ffd8"]);
+  assert.ok(s.missing.includes(results.length + 1));
+});
+test("fetchStock imports the file with its licence, once, and trusts only the ref", async () => {
+  const p = await store.createProject("stock");
+  const { results } = await searchStock({ query: "city at night", kinds: ["image"], orientation: "portrait" });
+  const pick = results.find((r) => r.id === "o1")!;
+  const forged = { ...pick, license: "CC0", previewUrl: "http://10.0.0.1/", variants: [{ url: "http://10.0.0.1/" }] };
+  busy = 1; // a short refusal is waited out
+  const a = await fetchStock(p.id, forged), b = await fetchStock(p.id, pick.ref);
+  assert.equal(a.media.id, b.media.id);
+  assert.deepEqual([a.media.role, a.media.width, a.media.attribution?.license, a.media.attribution?.creditRequired], ["broll", 1080, "CC BY 2.0", true]);
+  assert.match(basename(a.media.path), /^city-at-night-[0-9a-f]{10}\.jpg$/);
+  assert.equal(JSON.parse(readFileSync(`${a.media.path}.json`, "utf8")).license, "CC BY 2.0");
+  assert.deepEqual(readdirSync(assetsDir(p.id)).length, 2); // no temporary files remain
+  await assert.rejects(fetchStock(p.id, "openverse:made-up"), /Search again/);
+});
+test("the smallest version that fills the frame is downloaded", () => {
+  const v = (width: number, height: number, bytes?: number) => ({ url: `${width}`, width, height, ...(bytes && { bytes }) });
+  const all = [v(640, 360), v(1920, 1080), v(3840, 2160), v(7680, 4320, 9e9)];
+  assert.deepEqual(chooseVariants(all, { width: 1920, height: 1080 }).map((x) => x.width), [1920, 3840, 640]);
+  assert.equal(chooseVariants(all, { width: 1080, height: 1920 })[0]!.width, 3840);
+});
+test("fetchUrl: direct link, range, page video, page picture", async () => {
+  const p = await store.createProject("links");
+  const whole = await fetchUrl(p.id, `${base}/clip.mp4`), part = await fetchUrl(p.id, `${base}/clip.mp4`, { start: 1, end: 2 });
+  assert.deepEqual([whole.media.duration, whole.license.license, whole.media.attribution?.license], [3, "unknown", "unknown"]);
+  assert.ok(Math.abs(part.media.duration - 1) < 0.15 && part.media.id !== whole.media.id);
+  const video = await fetchUrl(p.id, `${base}/video-page`), picture = await fetchUrl(p.id, `${base}/image-page`);
+  assert.deepEqual([video.media.kind, video.license.title, picture.media.kind, picture.media.height], ["video", "A & B", "image", 1920]);
+  assert.match(picture.warnings[0]!, /main picture/);
+  await assert.rejects(fetchUrl(p.id, `${base}/nothing`), /does not offer/);
+  await assert.rejects(fetchUrl(p.id, `${base}/evil-page`), /does not offer/);
+  await assert.rejects(fetchUrl(p.id, `${base}/clip.mp4`, { start: 5, end: 2 }), /end must be after/);
+  for (const u of ["file:///etc/passwd", "ftp://x.test/a.mp4", "http://localhost/a.mp4", "http://[::1]/a.mp4", "--exec=x"]) await assert.rejects(fetchUrl(p.id, u), /Only http|private or local|not a web address/, u);
+  assert.ok(!readdirSync(assetsDir(p.id)).some((f) => f.startsWith(".")));
+});
+test("yt-dlp gets a locked-down command", () => {
+  const a = siteArgs("https://youtu.be/x", "/tmp/d", "http://127.0.0.1:1", { start: 5, end: 9 });
+  assert.deepEqual(a.slice(-2), ["--", "https://youtu.be/x"]);
+  for (const f of ["--ignore-config", "--no-cookies", "--no-cookies-from-browser", "--no-plugin-dirs"]) assert.ok(a.includes(f), f);
+  assert.equal(a[a.indexOf("--use-extractors") + 1], "default,-generic");
+  assert.equal(a[a.indexOf("--proxy") + 1], "http://127.0.0.1:1");
+});
+const ytdlp = spawnSync("yt-dlp", ["--version"]).status === 0;
+test("yt-dlp cannot get round the address check", { skip: !ytdlp && "yt-dlp is not installed" }, async () => {
+  const p = await store.createProject("site");
+  let asked = 0;
+  hooks.resolve = async () => (++asked === 1 ? ["93.184.216.34"] : ["10.0.0.1"]); // public when first checked, private when yt-dlp connects
+  await assert.rejects(fetchUrl(p.id, "https://www.youtube.com/watch?v=aqz-KE-bpKQ"), /Refused: the site led to "[\w.]*youtube/);
+  assert.ok(asked > 1);
+});
+test("page media is read from the page's own tags", () => {
+  assert.deepEqual(declaredMedia(`<META NAME=twitter:image CONTENT=/a.png><meta property="og:image" content="javascript:alert(1)">`, "https://a.test/b/").images, ["https://a.test/a.png"]);
+});
+test("credits cover only media in the edit, split by what each needs", async () => {
+  const p = await store.createProject("credits");
+  const { results } = await searchStock({ query: "city at night", kinds: ["image"], orientation: "portrait" });
+  const by = await fetchStock(p.id, results.find((r) => r.id === "o1")!), unused = await fetchStock(p.id, results.find((r) => r.id === "o3")!), link = await fetchUrl(p.id, `${base}/clip.mp4`);
+  const t = Timeline.parse({ schema: 1, format: { width: 1080, height: 1920, fps: 30 }, main: [{ id: "a", mediaId: link.media.id, in: 0, out: 2 }], overlays: [{ id: "b", type: "media", mediaId: by.media.id, at: { t: 0 }, duration: 1 }] });
+  const c = await credits(p.id, t);
+  assert.equal(c.text, `"City at night" by maker o1, openverse (https://flickr.test/o1), CC BY 2.0 (https://creativecommons.org/licenses/by/2.0/), edited`);
+  assert.deepEqual([c.unlicensed.map((x) => x.mediaId), c.required.length, c.text.includes(unused.media.id)], [[link.media.id], 1, false]);
+});
