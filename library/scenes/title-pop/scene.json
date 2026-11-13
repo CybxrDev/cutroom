@@ -1,0 +1,11 @@
+{
+  "id": "title-pop",
+  "description": "Animated title over the footage: words rise in one by one, an accent bar draws under them, and everything leaves together. Good for hooks and section starts.",
+  "tags": ["title", "hook"],
+  "duration": 2.5,
+  "props": {
+    "title": { "type": "text", "default": "Your title", "description": "Two to six words read best" },
+    "kicker": { "type": "text", "default": "", "description": "Small line above the title" },
+    "position": { "type": "choice", "options": ["top", "middle", "bottom"], "default": "top" }
+  }
+}

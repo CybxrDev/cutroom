@@ -1,0 +1,93 @@
+// Runs inside every scene page, in the renderer and in Studio. Plain browser JavaScript.
+(() => {
+  let now = 0, seed = 1;
+  const warnings = new Set();
+  // Scenes must look the same every time frame t is drawn, so the wall clock and real randomness are replaced.
+  Math.random = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
+  Date.now = () => now * 1000;
+  performance.now = () => now * 1000;
+  window.requestAnimationFrame = () => { warnings.add("uses requestAnimationFrame, which never fires; draw in update(t) instead"); return 0; };
+
+  const animations = new Set();
+  const collect = () => { for (const a of document.getAnimations()) { if (!animations.has(a)) { a.pause(); animations.add(a); } } };
+  const settle = async () => {
+    await Promise.all([...document.fonts].map((f) => f.load().catch(() => {})));
+    await Promise.all([...document.images].map((i) => i.decode().catch(() => warnings.add(`could not load image ${i.getAttribute("src")}`))));
+  };
+  const seek = (t) => {
+    now = t;
+    window.scene?.update?.(t);
+    collect();
+    for (const a of animations) a.currentTime = t * 1000;
+  };
+
+  const px = (s) => [...String(s).matchAll(/(-?[\d.]+)px/g)].reduce((n, m) => n + Math.abs(+m[1]), 0);
+  /** Box around everything painted, including shadows, or null when nothing is visible. */
+  const bounds = () => {
+    const W = innerWidth, H = innerHeight;
+    let l = W, t = H, r = 0, b = 0;
+    const add = (x0, y0, x1, y1) => { l = Math.min(l, x0); t = Math.min(t, y0); r = Math.max(r, x1); b = Math.max(b, y1); };
+    const visit = (el, spill) => {
+      const s = getComputedStyle(el);
+      if (s.display === "none" || +s.opacity === 0) return;
+      if (el.shadowRoot || getComputedStyle(el, "::before").content !== "none" || getComputedStyle(el, "::after").content !== "none") return add(0, 0, W, H);
+      const reach = spill + (s.filter === "none" ? 0 : px(s.filter) * 3) + (s.boxShadow === "none" ? 0 : px(s.boxShadow));
+      if (s.visibility === "visible") {
+        const text = [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+        const paints = text || el instanceof SVGElement || /^(IMG|CANVAS|INPUT|TEXTAREA)$/.test(el.tagName) || s.backgroundImage !== "none" || s.boxShadow !== "none"
+          || !/^rgba\(.*, 0\)$/.test(s.backgroundColor) || px(s.borderWidth) > 0 || px(s.outlineWidth) > 0 && s.outlineStyle !== "none" || (s.backdropFilter ?? "none") !== "none";
+        if (paints) {
+          const box = el.getBoundingClientRect();
+          const scale = el.offsetWidth ? Math.max(1, box.width / el.offsetWidth) : 1;
+          const pad = 2 + (reach + (text ? px(s.fontSize) * 0.4 + px(s.webkitTextStrokeWidth) + (s.textShadow === "none" ? 0 : px(s.textShadow)) : 0) + (el instanceof SVGElement ? px(s.strokeWidth) : 0) + px(s.outlineWidth) + px(s.outlineOffset)) * scale;
+          if (box.width || box.height || text) add(box.left - pad, box.top - pad, box.right + pad, box.bottom + pad);
+        }
+      }
+      for (const c of el.children) visit(c, reach);
+    };
+    visit(document.body, 0);
+    l = Math.max(0, l); t = Math.max(0, t); r = Math.min(W, r); b = Math.min(H, b);
+    return r > l && b > t ? [l, t, r, b] : null;
+  };
+
+  window.cutroom = {
+    async mount(input) {
+      seed = 1;
+      await settle();
+      await window.scene?.mount?.(input);
+      await settle();
+      seek(0);
+      await settle();
+      return [...warnings];
+    },
+    seek,
+    /** For each frame in [from, to): an index into `states`. Equal states look identical and are drawn once; -1 is blank. */
+    scan(from, to, fps) {
+      const states = [], seen = new Map(), frames = [];
+      let box = null;
+      for (let f = from; f < to; f++) {
+        seek(f / fps);
+        const live = document.querySelector("canvas") ? f : "";
+        const key = live + document.documentElement.outerHTML + [...animations].map((a) => { const c = a.effect?.getComputedTiming(); return c ? `${c.progress}/${c.currentIteration}` : ""; });
+        let i = seen.get(key);
+        if (i === undefined) {
+          const b = bounds();
+          i = b ? states.push(f) - 1 : -1;
+          seen.set(key, i);
+          if (b) box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.max(box[2], b[2]), Math.max(box[3], b[3])] : b;
+        }
+        frames.push(i);
+      }
+      return { states, frames, box, warnings: [...warnings] };
+    },
+    /** Shrinks an element's font until it fits. Sizes default to the space of its parent. */
+    fit(el, { width = el.parentElement.clientWidth, height = Infinity, min = 12 } = {}) {
+      let size = parseFloat(getComputedStyle(el).fontSize);
+      for (let i = 0; i < 60 && size > min && (el.scrollWidth > width + 1 || el.scrollWidth > el.clientWidth + 1 || el.offsetHeight > height + 1); i++) {
+        size = Math.max(min, size * 0.95);
+        el.style.fontSize = `${size}px`;
+      }
+      return size;
+    },
+  };
+})();

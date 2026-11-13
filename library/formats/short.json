@@ -1,0 +1,9 @@
+{
+  "id": "short",
+  "description": "Vertical short for Reels, TikTok and YouTube Shorts.",
+  "width": 1080, "height": 1920, "fps": 30,
+  "duration": { "min": 15, "max": 60 },
+  "safe": { "top": 0.13, "right": 0.11, "bottom": 0.21, "left": 0.06 },
+  "captions": { "preset": "bold-pop", "position": "lower", "maxWords": 4 },
+  "pacing": ["Open on the strongest line within the first 2 seconds.", "Change something on screen every 2 to 4 seconds: a cut, a zoom, b-roll or a graphic.", "Remove pauses longer than about 0.3 seconds.", "End on the point or on a line that loops back to the start."]
+}

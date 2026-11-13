@@ -1,0 +1,12 @@
+{
+  "id": "clean",
+  "description": "Neutral and confident: white type, one warm accent, quick springy motion.",
+  "colors": { "bg": "#101114", "surface": "#1c1e23", "text": "#ffffff", "muted": "#a7abb5", "accent": "#ffd23f", "onAccent": "#15130a" },
+  "fonts": {
+    "heading": { "family": "Montserrat", "file": "Montserrat.ttf", "weight": 800 },
+    "body": { "family": "Inter", "file": "Inter.ttf", "weight": 500 },
+    "caption": { "family": "Montserrat", "file": "Montserrat.ttf", "weight": 900 }
+  },
+  "radius": 24,
+  "caption": { "size": 88, "case": "upper", "color": "#ffffff", "active": "#ffd23f", "stroke": "#000000", "strokeWidth": 14 }
+}

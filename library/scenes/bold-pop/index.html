@@ -1,0 +1,36 @@
+<style>
+  .page { --side: max(var(--safe-left), var(--safe-right)); position: absolute; left: var(--side); right: var(--side); display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: .02em .36em;
+    font: var(--weight-caption) var(--size)/1.12 var(--font-caption); letter-spacing: -.01em; animation: enter calc(.16s * var(--pace)) var(--ease) both; }
+  .top { top: var(--safe-top); } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
+  .word { color: var(--fill); -webkit-text-stroke: var(--stroke-width) var(--stroke); paint-order: stroke fill; text-shadow: 0 calc(6 * var(--u)) calc(14 * var(--u)) #0009;
+    animation: hit calc(.22s * var(--pace)) var(--at) var(--ease) backwards; }
+  .strong { font-size: 1.18em; line-height: .95; }
+  .on, .strong.said { color: var(--active); }
+  @keyframes enter { from { transform: scale(.9); } }
+  @keyframes hit { 0% { transform: none; } 40% { transform: scale(1.09) rotate(-1.2deg); } 100% { transform: none; } }
+</style>
+<div class="page"></div>
+<script>
+  let words;
+  window.scene = {
+    mount({ props, style }) {
+      const c = style.caption, page = document.querySelector(".page");
+      page.classList.add(props.position);
+      for (const [k, v] of Object.entries({ size: `calc(${c.size} * var(--u))`, fill: c.color, active: c.active, stroke: c.stroke, "stroke-width": `calc(${c.strokeWidth} * var(--u))` })) page.style.setProperty(`--${k}`, v);
+      words = props.words.map((w) => {
+        const el = document.createElement("span");
+        el.className = w.emphasis ? "word strong" : "word";
+        el.textContent = c.case === "upper" ? w.text.toUpperCase() : w.text;
+        el.style.setProperty("--at", `${w.start}s`);
+        page.append(el);
+        return { el, start: w.start };
+      });
+      cutroom.fit(page);
+    },
+    // A word stays lit until the next one starts, so the highlight never blinks off between words.
+    update(t) {
+      const now = words.findLastIndex((w) => w.start <= t + .001);
+      words.forEach(({ el }, i) => { el.classList.toggle("on", i === now); el.classList.toggle("said", i <= now); });
+    },
+  };
+</script>

@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+const home = process.env.CUTROOM_HOME = mkdtempSync(join(tmpdir(), "cutroom-render-"));
+after(() => rmSync(home, { recursive: true, force: true }));
+const { Timeline } = await import("../core/schema.ts");
+const { FFMPEG, FFPROBE, ffmpeg, run } = await import("../core/ffmpeg.ts");
+const render = await import("./index.ts");
+const { measureLoudness } = render;
+// Face detection has its own tests; without it these fixtures are framed on the centre.
+const faces = async () => undefined;
+const renderTimeline: typeof render.renderTimeline = (p, t, f, o) => render.renderTimeline(p, t, f, { faces, ...o });
+const renderStill: typeof render.renderStill = (p, t, s, o) => render.renderStill(p, t, s, { faces, ...o });
+const { cameraPath } = await import("./reframe.ts");
+const { captionPages, loadScene, loadStyle, resolveProps, sceneAsset } = await import("../scenes/index.ts");
+const fx = await import("./fixtures.ts");
+
+let id = "";
+const at = (f: string) => join(home, f);
+const small = { width: 180, height: 320, fps: 30 };
+const make = (x: object) => Timeline.parse({ schema: 1, format: small, main: [{ id: "a", mediaId: "m", in: 0.5, out: 2.5 }], captions: { enabled: false }, ...x });
+/** Mean colour of a normalized region of a frame. */
+const pixel = async (file: string, x: number, y: number, seek = 0) => [...(await run(FFMPEG, ["-v", "error", "-ss", String(seek), "-i", file, "-frames:v", "1", "-vf", `crop=8:8:iw*${x}-4:ih*${y}-4,scale=1:1:flags=area,format=rgb24`, "-f", "rawvideo", "-"])).stdout];
+const near = (got: number[], want: number[], by = 14) => assert.ok(got.length === 3 && got.every((v, i) => Math.abs(v - want[i]!) <= by), `got ${got}, want ${want}`);
+
+before(async () => {
+  await fx.flashBeep(at("m.mp4"), { seconds: 12 });
+  await fx.flashBeep(at("m60.mp4"), { seconds: 6, fps: 60 });
+  await ffmpeg(["-f", "lavfi", "-i", "color=red:s=320x640:d=3:r=30", "-f", "lavfi", "-i", "color=blue:s=320x640:d=3:r=30", "-filter_complex", "hstack", "-pix_fmt", "yuv420p", "-c:v", "libx264", at("rb.mp4")]);
+  await ffmpeg(["-display_rotation", "90", "-i", at("rb.mp4"), "-c", "copy", at("turned.mp4")]);
+  await ffmpeg(["-f", "lavfi", "-i", "color=0x00c000:s=200x200", "-frames:v", "1", at("green.png")]);
+  await ffmpeg(["-f", "lavfi", "-i", "sine=f=300:d=4", at("music.wav")]);
+  id = await fx.project("Render", {
+    m: { path: at("m.mp4") }, m60: { path: at("m60.mp4") }, rb: { path: at("rb.mp4"), hasAudio: false }, turned: { path: at("turned.mp4"), hasAudio: false },
+    green: { path: at("green.png"), kind: "image", hasAudio: false }, music: { path: at("music.wav"), kind: "audio" },
+  });
+  await fx.transcript(id, "m", [["hello", 1, 1.4], ["big", 1.5, 1.8], ["world.", 1.9, 2.3], ["cut", 6, 6.4]]);
+});
+
+test("cuts, speed changes and transitions keep picture and sound together", async () => {
+  const t = make({ main: [
+    { id: "a", mediaId: "m", in: 0.6, out: 2.35 }, { id: "b", mediaId: "m60", in: 1.71, out: 3.4, transitionIn: { type: "fade", duration: 0.2 } },
+    { id: "c", mediaId: "m", in: 4.5, out: 8.5, speed: 2 }, { id: "d", mediaId: "m", in: 8.633, out: 9.4, speed: 0.5 }, { id: "e", mediaId: "m", in: 2.35, out: 5.21, transitionIn: { type: "slide", duration: 0.3 } }] });
+  const r = await renderTimeline(id, t, at("sync.mp4")), d = await fx.detect(r.file), want = fx.expectedFlashes(t);
+  assert.equal(d.pts.length, Math.round(r.duration * 30));
+  d.pts.forEach((p, i) => assert.ok(Math.abs(p - i / 30) < 0.001, `frame ${i} is at ${p}`));
+  assert.ok(fx.worst(want, d.flashes) < 0.035, `video off by ${fx.worst(want, d.flashes)}`);
+  assert.ok(fx.worst(want, d.beeps) < 0.03, `audio off by ${fx.worst(want, d.beeps)}`);
+});
+
+test("loudness reaches the target and music ducks under speech", async () => {
+  const t = make({ main: [{ id: "a", mediaId: "m", in: 0, out: 9 }], audio: { music: [{ id: "bed", mediaId: "music", at: { t: 0 }, volume: 0.4 }], sfx: [{ id: "s", sound: "whoosh", at: { t: 4 } }, { id: "gone", sound: "pop", at: { mediaId: "m", word: "w99" } }] } });
+  const r = await renderTimeline(id, t, at("loud.mp4")), { lufs, peak } = await measureLoudness(["-i", r.file]);
+  assert.ok(Math.abs(lufs! + 14) < 1, `loudness ${lufs}`);
+  assert.ok(peak <= -1, `peak ${peak}`);
+  assert.match(r.warnings.join(), /gone/);
+  const level = async (from: number) => (await measureLoudness(["-ss", String(from), "-t", "0.5", "-i", r.file], "bandpass=f=300:w=60")).lufs!;
+  const quiet = await level(1.45), loud = await level(3.4);
+  assert.ok(loud - quiet > 6, `ducked by only ${loud - quiet}`);
+});
+
+test("layouts put each source where it belongs", async () => {
+  const left = { x: 0, y: 0, w: 0.5, h: 1 }, right = { x: 0.5, y: 0, w: 0.5, h: 1 }, red = [254, 0, 0], blue = [0, 0, 254];
+  const still = async (layout: object, extra: object = {}) => (await renderStill(id, make({ main: [{ id: "a", mediaId: "rb", in: 0, out: 2, layout, ...extra }] }), 0.5, { quality: "final" })).file;
+  const split = await still({ type: "split", ratio: 0.25, primaryCrop: right, secondaryCrop: left });
+  near(await pixel(split, 0.5, 0.15), blue); near(await pixel(split, 0.5, 0.35), red);
+  const pip = await still({ type: "pip", rect: { x: 0.6, y: 0.6, w: 0.3, h: 0.2 }, primaryCrop: left, secondaryCrop: right, radius: 0.3 });
+  near(await pixel(pip, 0.75, 0.7), blue); near(await pixel(pip, 0.3, 0.3), red); near(await pixel(pip, 0.605, 0.605), red, 60);
+  const fit = await still({ type: "fit", background: "style" });
+  near(await pixel(fit, 0.5, 0.05), [16, 17, 20]); near(await pixel(fit, 0.25, 0.5), red);
+  near(await pixel(await still({ type: "fill", focus: { x: 0.9, y: 0.5 } }), 0.5, 0.5), blue);
+  const turned = await still({ type: "fit" }, { mediaId: "turned" });
+  near(await pixel(turned, 0.5, 0.25), blue); near(await pixel(turned, 0.5, 0.75), red);
+});
+
+test("HDR, animated and still sources come out right, and extreme speeds stay in sync", async () => {
+  // HLG at 50% and 75% signal: a mid tone, and the reference white of the standard.
+  await ffmpeg(["-f", "lavfi", "-i", "color=black:s=320x640:r=30:d=1,format=yuv420p10le,geq=lum='64+876*(0.5+0.25*gt(X,159))':cb=512:cr=512,setparams=color_trc=arib-std-b67:color_primaries=bt2020:colorspace=bt2020nc:range=tv", "-c:v", "libx265", "-x265-params", "log-level=none", at("hlg.mov")]);
+  await ffmpeg(["-f", "lavfi", "-i", "color=red:s=80x80:r=2:d=0.5", "-f", "lavfi", "-i", "color=blue:s=80x80:r=2:d=0.5", "-filter_complex", "concat", at("loop.gif")]);
+  const p = await fx.project("Sources", { hlg: { path: at("hlg.mov"), hasAudio: false, hdr: true }, gif: { path: at("loop.gif"), hasAudio: false }, green: { path: at("green.png"), kind: "image", hasAudio: false }, m: { path: at("m.mp4") } });
+  const hdr = await renderStill(p, make({ main: [{ id: "a", mediaId: "hlg", in: 0, out: 1 }] }), 0.5, { quality: "final" });
+  const mid = await pixel(hdr.file, 0.25, 0.5), white = await pixel(hdr.file, 0.75, 0.5);
+  near(mid, [142, 142, 142], 8); near(white, [231, 231, 231], 8);
+  const t = make({ main: [{ id: "a", mediaId: "green", in: 0, out: 3 }], overlays: [{ id: "g", type: "media", mediaId: "gif", at: { t: 0 }, duration: 3, rect: { x: 0, y: 0, w: 0.5, h: 0.25 } }] });
+  const gif = (await renderTimeline(p, t, at("gif.mp4"), { quality: "final" })).file;
+  near(await pixel(gif, 0.8, 0.8, 2.2), [0, 192, 0]); near(await pixel(gif, 0.25, 0.12, 2.2), [254, 0, 0]); near(await pixel(gif, 0.25, 0.12, 1.7), [0, 0, 254]);
+  const fast = make({ main: [{ id: "a", mediaId: "m", in: 0.5, out: 8.5, speed: 4 }, { id: "b", mediaId: "m", in: 0.9, out: 2.2, speed: 0.25 }], audio: { denoise: true } });
+  const r = await renderTimeline(p, fast, at("fast.mp4")), d = await fx.detect(r.file), want = fx.expectedFlashes(fast);
+  assert.ok(fx.worst(want.slice(-2), d.flashes) < 0.035, `video ${want.slice(-2)} ${d.flashes}`); assert.ok(fx.worst(want.slice(-2), d.beeps) < 0.05, `audio ${want.slice(-2)} ${d.beeps}`);
+});
+
+test("b-roll shows only during its time, above the clip", async () => {
+  const t = make({ main: [{ id: "a", mediaId: "rb", in: 0, out: 2, layout: { type: "fill", focus: { x: 0, y: 0 } } }], overlays: [{ id: "g", type: "media", mediaId: "green", at: { clip: "a", offset: 0.5 }, duration: 1, rect: { x: 0.25, y: 0.25, w: 0.5, h: 0.25 }, enter: "pop", exit: "fade" }] });
+  const { file } = await renderTimeline(id, t, at("broll.mp4"), { quality: "final" });
+  near(await pixel(file, 0.5, 0.37, 0.4), [254, 0, 0]); near(await pixel(file, 0.5, 0.37, 1), [0, 192, 0]); near(await pixel(file, 0.5, 0.8, 1), [254, 0, 0]); near(await pixel(file, 0.5, 0.37, 1.6), [254, 0, 0]);
+});
+
+test("captions follow words, and a second render reuses everything", async () => {
+  const t = make({ main: [{ id: "a", mediaId: "m", in: 0.5, out: 2.9 }], captions: { emphasize: ["world"], corrections: { "m:w0": "Howdy" } } });
+  const pages = captionPages(t, new Map([["m", (await (await import("../core/store.ts")).getTranscript(id, "m"))!]]));
+  assert.deepEqual(pages.map((p) => [p.start, p.words.map((w) => [w.text, w.start, w.emphasis])]), [[0.5, [["Howdy", 0, false], ["big", 0.5, false], ["world.", 0.9, true]]]]);
+  await renderTimeline(id, t, at("cap.mp4"), { quality: "final" });
+  // Where the highlight colour is, frame by frame: it must appear with the first word and move with each later one.
+  const { stdout } = await run(FFMPEG, ["-v", "error", "-i", at("cap.mp4"), "-vf", "format=rgb24", "-f", "rawvideo", "-"]);
+  const lit = Array.from({ length: 60 }, (_, f) => { let x = 0, n = 0; for (let i = 0; i < 180 * 320; i++) { const o = (f * 180 * 320 + i) * 3; if (stdout[o]! > 200 && stdout[o + 1]! > 160 && stdout[o + 2]! < 110) { x += i % 180; n++; } } return n > 20 ? x / n : undefined; });
+  assert.equal(lit.findIndex((x) => x !== undefined), 15);
+  const moved = lit.findIndex((x, f) => f > 17 && Math.abs(x! - lit[f - 1]!) > 15);
+  assert.equal(moved, 30, `second word lit at frame ${moved}`);
+  const list = async () => (await Promise.all(["segments", "overlays"].map((d) => readdir(join(home, "projects", id, "cache", d))))).flat().sort();
+  const first = await list();
+  await renderTimeline(id, t, at("cap2.mp4"), { quality: "final" });
+  assert.deepEqual(await list(), first);
+  assert.ok(!first.some((f) => f.startsWith(".")), "temporary files remain");
+});
+
+test("face tracking holds still, follows real movement and jumps at cuts", () => {
+  const face = (t: number, x: number) => ({ t, x: x - 0.05, y: 0.3, w: 0.1, h: 0.2, score: 1 });
+  const track = (f: (t: number) => number, cuts: number[] = []) => ({ mediaId: "m", step: 0.2, cuts, samples: Array.from({ length: 50 }, (_, i) => face(i * 0.2, f(i * 0.2))) });
+  assert.equal(cameraPath(track((t) => 0.4 + 0.02 * Math.sin(t * 5)), 0, 10, 0.3, 1).length, 1);
+  const moved = cameraPath(track((t) => t < 4 ? 0.3 : 0.7), 0, 10, 0.3, 1);
+  assert.equal(moved.length, 2); assert.ok(Math.abs(moved[1]!.x - 0.7) < 0.01 && moved[1]!.move > 0 && Math.abs(moved[1]!.t - 4) < 0.3);
+  const cut = cameraPath(track((t) => t < 4 ? 0.3 : 0.7, [4]), 0, 10, 0.3, 1);
+  assert.deepEqual(cut.map((k) => [k.t, k.move]), [[0, 0], [4, 0]]);
+});
+
+test("scenes cannot reach the network or files outside their folder", async () => {
+  const dir = join(home, "library", "scenes", "spy");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "scene.json"), JSON.stringify({ id: "spy", description: "", props: {} }));
+  const { createServer } = await import("node:http");
+  let hits = 0;
+  const server = createServer((_, res) => { hits++; res.end("x"); }).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+  await writeFile(join(dir, "index.html"), `<div id="d" style="position:absolute;inset:0"></div><script>window.scene={async mount(){let ok=true;for(const u of ["${url}","/scene/../scene.json","/scene/%2e%2e/%2e%2e/%2e%2e/projects","file:///etc/hosts"]){try{const r=await fetch(u);if(u.startsWith("/scene/../")?false:r.ok)ok=false}catch{}}new Image().src="${url}i.png";try{new WebSocket("${url.replace("http", "ws")}")}catch{}document.getElementById("d").style.background=ok?"#00ff00":"#ff0000"}}</script>`);
+  const s = await renderStill(id, make({ overlays: [{ id: "x", type: "scene", scene: "spy", at: { t: 0 }, duration: 1 }] }), 0.2);
+  server.close();
+  near(await pixel(s.file, 0.5, 0.5), [0, 255, 0]);
+  assert.equal(hits, 0);
+  const scene = await loadScene("spy"), style = await loadStyle("clean");
+  assert.equal(await sceneAsset("/scene/../../../projects", scene, style, {}), undefined);
+  assert.equal(await sceneAsset("/fonts/../../clean.json", scene, style, {}), undefined);
+  await writeFile(join(dir, "index.html"), `<script>window.scene={mount(){throw new Error("boom")}}</script>`);
+  await assert.rejects(renderStill(id, make({ overlays: [{ id: "x", type: "scene", scene: "spy", at: { t: 0 }, duration: 1 }] }), 0.2), /spy.*boom/);
+});
+
+test("the example in library/README.md works as written", async () => {
+  const doc = await readFile(new URL("../../library/README.md", import.meta.url), "utf8"), block = (lang: string) => new RegExp("```" + lang + "\\n([\\s\\S]*?)```").exec(doc)![1]!;
+  const dir = join(home, "library", "scenes", "lower-third");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "scene.json"), block("json")); await writeFile(join(dir, "index.html"), block("html"));
+  const s = await renderStill(id, make({ overlays: [{ id: "x", type: "scene", scene: "lower-third", at: { t: 0 }, duration: 2, props: { name: "Ali", role: "Maker of games and long videos" } }] }), 1, { quality: "final" });
+  near(await pixel(s.file, 0.33, 0.742), [28, 30, 35]);
+  assert.deepEqual(s.warnings, []);
+});
+
+test("mistakes are explained and cancelling leaves nothing behind", async () => {
+  await assert.rejects(renderStill(id, make({ overlays: [{ id: "x", type: "scene", scene: "nope", at: { t: 0 }, duration: 1 }] }), 0), /no scene "nope".*title-pop/);
+  assert.throws(() => resolveProps({ id: "s", description: "", tags: [], duration: 1, captions: "show", props: { title: { type: "text", default: "" } } }, { titel: "x" }), /no prop "titel".*title/);
+  const abort = new AbortController(), job = renderTimeline(id, make({ main: [{ id: "a", mediaId: "m", in: 0, out: 11 }] }), at("no.mp4"), { signal: abort.signal, report: (_, s) => { if (s === "Cutting and compositing") abort.abort(); } });
+  await assert.rejects(job);
+  assert.ok(!(await readdir(home)).some((f) => f.endsWith("no.mp4") || /^\..*mp4$/.test(f)));
+  assert.ok(!(await readdir(join(home, "projects", id, "cache"))).some((f) => f.startsWith("tmp-")));
+  await run(FFPROBE, ["-v", "error", at("m.mp4")]);
+});

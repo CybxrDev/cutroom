@@ -1,0 +1,9 @@
+{
+  "id": "long",
+  "description": "Landscape long form for YouTube.",
+  "width": 1920, "height": 1080, "fps": 30,
+  "duration": { "min": 180, "max": 1800 },
+  "safe": { "top": 0.05, "right": 0.05, "bottom": 0.07, "left": 0.05 },
+  "captions": { "preset": "bold-pop", "position": "lower", "maxWords": 7 },
+  "pacing": ["State what the viewer gets in the first 15 seconds.", "Change something on screen every 5 to 10 seconds.", "Keep short breaths between ideas; remove pauses longer than about 0.7 seconds.", "Mark each new section with a title."]
+}
