@@ -1,22 +1,31 @@
 import { readFile, realpath } from "node:fs/promises";
 import { extname, join, sep } from "node:path";
-import type { Timeline } from "../core/schema.ts";
+import type { Rect, Timeline } from "../core/schema.ts";
 import type { FormatInfo, Scene, Style } from "./library.ts";
 
 export const RUNTIME_SOURCE = await readFile(join(import.meta.dirname, "runtime.js"), "utf8");
 
 export type SceneFormat = { width: number; height: number; fps: number; safe: { top: number; right: number; bottom: number; left: number } };
-export type SceneInput = { props: Record<string, unknown>; style: Omit<Style, "fontFiles" | "hash">; format: SceneFormat; duration: number };
+export type SceneInput = { props: Record<string, unknown>; style: Omit<Style, "fontFiles" | "hash">; format: SceneFormat; duration: number } & Surroundings;
+/** What else is on screen while the scene is up, as Rects of the frame (0..1). */
+export type Surroundings = { face: Rect | null; captions: Rect | null };
 
 /** Sizes and safe areas in pixels. Without a named format, platform-like margins are chosen from the shape. */
 export function sceneFormat(f: Timeline["format"], info?: FormatInfo): SceneFormat {
   const safe = info?.safe ?? (f.height > f.width ? { top: 0.13, right: 0.11, bottom: 0.21, left: 0.06 } : { top: 0.05, right: 0.05, bottom: 0.07, left: 0.05 });
   return { width: f.width, height: f.height, fps: f.fps, safe: { top: Math.round(safe.top * f.height), bottom: Math.round(safe.bottom * f.height), left: Math.round(safe.left * f.width), right: Math.round(safe.right * f.width) } };
 }
-export const sceneInput = (style: Style, format: SceneFormat, props: Record<string, unknown>, duration: number): SceneInput => {
+export const sceneInput = (style: Style, format: SceneFormat, props: Record<string, unknown>, duration: number, around: Surroundings = { face: null, captions: null }): SceneInput => {
   const { fontFiles: _files, hash: _hash, ...plain } = style;
-  return { props, style: plain, format, duration };
+  return { props, style: plain, format, duration, ...around };
 };
+
+/** The area two lines of captions take. An estimate: presets differ. */
+export function captionBand(style: Style, f: SceneFormat, position: Timeline["captions"]["position"]): Rect {
+  const h = style.caption.size * 2.5 * Math.min(f.width, f.height) / 1080, side = Math.max(f.safe.left, f.safe.right);
+  const y = position === "top" ? f.safe.top : position === "middle" ? (f.height - h) / 2 : f.height - f.safe.bottom - h - 40 * Math.min(f.width, f.height) / 1080;
+  return { x: side / f.width, y: y / f.height, w: 1 - 2 * side / f.width, h: h / f.height };
+}
 
 const css = (v: string) => v.replace(/[<>{};\\]/g, "");
 /** The scene's index.html with fonts, style variables and the runtime added. Serve it at /scene/ beside sceneAsset(). */

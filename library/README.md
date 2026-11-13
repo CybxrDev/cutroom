@@ -41,7 +41,7 @@ The exact fields are the zod schemas in `src/scenes/library.ts`. Mistakes are re
 <div class="box"><div class="name"></div><div class="role"></div></div>
 <script>
   window.scene = {
-    mount({ props, style, format, duration }) {
+    mount({ props, style, format, duration, face, captions }) {
       document.querySelector(".name").textContent = props.name;
       document.querySelector(".role").textContent = props.role;
     },
@@ -56,6 +56,8 @@ Use it in a timeline: `{ "id": "me", "type": "scene", "scene": "lower-third", "a
 ### What you get
 - **CSS variables**: `--u` (one design pixel: 1080 of them span the short side, so `calc(56 * var(--u))` looks right in every format), `--w`, `--h`, `--safe-top|right|bottom|left`, `--duration`, `--color-*` and `--font-*`/`--weight-*` from the style, `--radius`, `--ease`, `--pop`, `--pace` (multiply animation lengths by it).
 - **`cutroom.fit(element, { width, height })`** shrinks text until it fits. Call it at the end of `mount`; long titles will happen.
+- **`face` and `captions`** in `mount`: what else is on screen while the scene is up, each a `{ x, y, w, h }` in fractions of the frame, or `null`. `face` covers the main face with hair and chin for the scene's whole duration. `captions` is an estimate. Faces are looked for only when the page mentions `face` or `cutroom.place`, and not in gameplay or screen recordings.
+- **`cutroom.place(element, { prefer })`** moves an absolutely positioned element to the first clear place in the safe area. `prefer` is a list such as `["top", "bottom"]` or `["bottom-left", "bottom-right"]`; after those it tries right above and below the face and captions. It returns `{ position, clear }`. Call it after `fit`; when `clear` is false, make the element smaller and place it again, as `title-pop` does.
 - **Prop types**: `text`, `number`, `boolean`, `color`, `choice` (with `options`), `list`, `image`, `any`. An `image` prop takes the id of an imported image and arrives as a ready URL.
 - **Assets** in the scene folder, by relative path.
 

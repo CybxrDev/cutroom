@@ -53,3 +53,12 @@ export function cameraExpression(keys: CameraKey[], axis: "x" | "y", toLocal: (s
   }
   return out;
 }
+/** The window centre at a source time: what cameraExpression draws, as numbers. */
+export function cameraAt(keys: CameraKey[], t: number): { x: number; y: number } {
+  let { x, y } = keys[0]!;
+  for (const [i, k] of keys.slice(1).entries()) {
+    const p = k.move ? Math.min(1, Math.max(0, (t - k.t) / k.move)) : +(t >= k.t), s = p * p * (3 - 2 * p), before = keys[i]!;
+    x += (k.x - before.x) * s; y += (k.y - before.y) * s;
+  }
+  return { x, y };
+}

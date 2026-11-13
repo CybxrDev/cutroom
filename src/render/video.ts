@@ -4,7 +4,8 @@ import { outputToSource } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
 import type { Captured } from "./capture.ts";
 import type { Source } from "./probe.ts";
-import { cameraExpression, cameraPath } from "./reframe.ts";
+import { cameraAt, cameraExpression, cameraPath } from "./reframe.ts";
+import type { CameraKey } from "./reframe.ts";
 
 type MediaOverlay = Extract<Overlay, { type: "media" }>;
 /** Something drawn over the main picture. Frames are output frames, end exclusive. */
@@ -92,41 +93,99 @@ const scaleTo = (src: Source, w: number | string, h: number | string, alpha = fa
 };
 const ease = (kind: NonNullable<Clip["zoom"]>["ease"], p: string, seconds: number) =>
   kind === "linear" ? p : kind === "smooth" ? `(${p}*${p}*(3-2*${p}))` : `(1-pow(1-min(1,${p}*${n4(seconds / 0.35)}),3))`;
+/** The same curve as `ease`, as a number. */
+const zoomAt = (z: NonNullable<Clip["zoom"]>, p: number, seconds: number) => z.from + (z.to - z.from) * (z.ease === "linear" ? p : z.ease === "smooth" ? p * p * (3 - 2 * p) : 1 - (1 - Math.min(1, p * seconds / 0.35)) ** 3);
 /** Smooth sub-pixel zoom: z is an expression in the frame number `on`, and fx, fy the point that stays put. */
 const zoomFilter = (z: string, fx: number, fy: number) => {
   const k = `(1-1/(${z}))`, l = `W*${n4(fx)}*${k}`, t = `H*${n4(fy)}*${k}`, r = `W-W*${n4(1 - fx)}*${k}`, b = `H-H*${n4(1 - fy)}*${k}`;
   return `perspective=x0='${l}':y0='${t}':x1='${r}':y1='${t}':x2='${l}':y2='${b}':x3='${r}':y3='${b}':interpolation=linear:sense=source:eval=frame`;
 };
 
-/** Fills w by h from a region of a source, following a face unless a point or region is given. */
-function cover(g: Graph, span: Span, src: Source, label: string, at: number, w: number, h: number, o: { crop?: Rect; focus?: { x: number; y: number }; zoom?: Clip["zoom"] }): string {
-  const { speed } = span.clip, region = o.crop ?? { x: 0, y: 0, w: 1, h: 1 };
-  const rw = region.w * src.width, rh = region.h * src.height;
-  const still = o.zoom ? Math.min(o.zoom.from, o.zoom.to) : 1;
-  const fit = Math.min(rw / w, rh / h) / still;
-  const cw = Math.min(src.width, even(w * fit)), ch = Math.min(src.height, even(h * fit));
+/** Where one source lands in the frame, in output pixels. `from` is its source time at the clip's start. */
+type Panel = { src: Source; from: number; x: number; y: number; w: number; h: number; crop?: Rect; focus?: { x: number; y: number }; zoom?: Clip["zoom"]; whole?: boolean };
+function panels(c: VideoContext, clip: Clip): Panel[] {
+  const { width: W, height: H } = c, l = clip.layout, src = source(c, clip.mediaId), main = { src, from: clip.in, zoom: clip.zoom };
+  const second = () => ({ src: source(c, clip.secondary?.mediaId ?? clip.mediaId), from: clip.secondary?.in ?? clip.in });
+  if (l.type === "fill") return [{ ...main, x: 0, y: 0, w: W, h: H, focus: l.focus === "auto" ? undefined : l.focus }];
+  if (l.type === "split") {
+    const tall = H >= W, first = even((tall ? H : W) * l.ratio), rest = (tall ? H : W) - first;
+    return [{ ...main, x: 0, y: 0, w: tall ? W : first, h: tall ? first : H, crop: l.primaryCrop }, { ...second(), x: tall ? 0 : first, y: tall ? first : 0, w: tall ? W : rest, h: tall ? rest : H, crop: l.secondaryCrop }];
+  }
+  if (l.type === "pip") {
+    const down = (v: number) => Math.floor(v / 2) * 2;
+    return [{ ...main, x: 0, y: 0, w: W, h: H, crop: l.primaryCrop }, { ...second(), x: down(l.rect.x * W), y: down(l.rect.y * H), w: Math.min(W, even(l.rect.w * W)), h: Math.min(H, even(l.rect.h * H)), crop: l.secondaryCrop }];
+  }
+  const k = Math.min(W / src.width, H / src.height), w = Math.min(W, even(src.width * k)), h = Math.min(H, even(src.height * k));
+  return [{ ...main, x: (W - w) / 2, y: (H - h) / 2, w, h, whole: true }];
+}
+
+/** The part of the source a panel shows: window size in source pixels, its path, and the zoom already contained in it. */
+function windowOf(c: VideoContext, clip: Clip, p: Panel) {
+  const region = p.crop ?? { x: 0, y: 0, w: 1, h: 1 }, still = p.zoom ? Math.min(p.zoom.from, p.zoom.to) : 1;
+  const fit = Math.min(region.w * p.src.width / p.w, region.h * p.src.height / p.h) / still;
+  const cw = Math.min(p.src.width, even(p.w * fit)), ch = Math.min(p.src.height, even(p.h * fit));
   // A given region is centred; otherwise the window follows the face inside the whole frame.
-  const track = o.crop || o.focus ? undefined : g.c.faces.get(src.id);
-  const sourceEnd = at + (span.clip.out - span.clip.in);
-  const keys = o.focus ? [{ t: 0, move: 0, ...o.focus }] : o.crop ? [{ t: 0, move: 0, x: region.x + region.w / 2, y: region.y + region.h / 2 }] : cameraPath(track, span.clip.in, Math.max(span.clip.out, sourceEnd - at + span.clip.in), cw / src.width, ch / src.height);
+  const fixed = p.focus ?? (p.crop && { x: region.x + region.w / 2, y: region.y + region.h / 2 }), track = fixed ? undefined : c.faces.get(p.src.id);
+  const keys: CameraKey[] = fixed ? [{ t: 0, move: 0, ...fixed }] : cameraPath(track, p.from, p.from + clip.out - clip.in, cw / p.src.width, ch / p.src.height);
+  return { cw, ch, still, keys, track };
+}
+const topLeft = (v: number, size: number, window: number) => Math.min(size - window, Math.max(0, v * size - window / 2));
+
+/** Draws a panel at its size from a source's frames; `at` is the source time of the segment's first frame. */
+function cover(g: Graph, span: Span, p: Panel, label: string, at: number): string {
+  const { speed } = span.clip, { src, w, h } = p, { cw, ch, still, keys, track } = windowOf(g.c, span.clip, p);
   // Whether the camera moves inside this segment decides if a sharp, cheap static crop is enough.
   const end = at + g.frames / g.c.rate * speed;
   const now = keys.filter((k) => k.t <= at).at(-1) ?? keys[0]!;
   const settled = keys.every((k) => k === now || k.t >= end || k.t + k.move <= at) && now.t + now.move <= at + 1e-6;
-  const pos = (axis: "x" | "y", size: number, window: number) => (v: number) => Math.min(size - window, Math.max(0, v * size - window / 2));
   let out: string;
-  if (settled || keys.length === 1) out = g.one(label, `crop=${cw}:${ch}:${Math.floor(pos("x", src.width, cw)(now.x))}:${Math.floor(pos("y", src.height, ch)(now.y))},${scaleTo(src, w, h)}`);
+  if (settled || keys.length === 1) out = g.one(label, `crop=${cw}:${ch}:${Math.floor(topLeft(now.x, src.width, cw))}:${Math.floor(topLeft(now.y, src.height, ch))},${scaleTo(src, w, h)}`);
   else {
     const sw = even(src.width * w / cw), sh = even(src.height * h / ch), local = (t: number) => (t - at) / speed;
-    const x = cameraExpression(keys, "x", local, speed, pos("x", sw, w)), y = cameraExpression(keys, "y", local, speed, pos("y", sh, h));
+    const x = cameraExpression(keys, "x", local, speed, (v) => topLeft(v, sw, w)), y = cameraExpression(keys, "y", local, speed, (v) => topLeft(v, sh, h));
     out = g.one(label, `${scaleTo(src, sw, sh)},crop=${w}:${h}:x='${x}':y='${y}'`);
   }
-  const z = o.zoom;
+  const z = p.zoom;
   if (!z || z.from === z.to) return out;
-  const total = span.endFrame - span.startFrame, p = `clip((on+${g.start - span.startFrame})/${Math.max(1, total - 1)},0,1)`;
-  const amount = `(${n4(z.from / still)}+${n4((z.to - z.from) / still)}*${ease(z.ease, p, total / g.c.rate)})`;
-  const face = track ? { x: Math.min(1, Math.max(0, 0.5 + (now.x * src.width - (pos("x", src.width, cw)(now.x) + cw / 2)) / cw)), y: 0.42 } : { x: 0.5, y: 0.5 };
-  return g.one(out, zoomFilter(amount, face.x, face.y));
+  const total = span.endFrame - span.startFrame, progress = `clip((on+${g.start - span.startFrame})/${Math.max(1, total - 1)},0,1)`;
+  const amount = `(${n4(z.from / still)}+${n4((z.to - z.from) / still)}*${ease(z.ease, progress, total / g.c.rate)})`;
+  const pin = zoomPin(!!track);
+  return g.one(out, zoomFilter(amount, pin.x, pin.y));
+}
+/** The point that stays put while zooming: about where cameraPath keeps a face. */
+const zoomPin = (face: boolean) => face ? { x: 0.5, y: 0.42 } : { x: 0.5, y: 0.5 };
+
+/**
+ * Box around the main face, with hair and chin, over output frames [startFrame, endFrame), normalized to the frame.
+ * The largest face counts at each moment. Undefined when no face is on screen.
+ */
+export function faceBox(c: VideoContext, spans: Span[], startFrame: number, endFrame: number): Rect | undefined {
+  let l = 1, t = 1, r = 0, b = 0;
+  const step = Math.max(1, Math.round(c.rate * 0.2));
+  for (let f = startFrame; f < endFrame; f += step) {
+    const span = spans.find((s) => f >= s.startFrame && f < s.endFrame);
+    if (!span || c.layers.some((x) => x.kind === "media" && !x.overlay.rect && x.overlay.fit === "cover" && f >= x.startFrame && f < x.endFrame)) continue;
+    let best: { l: number; t: number; r: number; b: number; area: number } | undefined;
+    for (const p of panels(c, span.clip)) {
+      const track = c.faces.get(p.src.id), at = p.from + (f / c.rate - span.start) * span.clip.speed;
+      const face = track?.samples.filter((s) => s.t <= at + track.step && s.t > at - 1.5).at(-1);
+      if (!face) continue;
+      const view = p.whole ? undefined : windowOf(c, span.clip, p), cam = view ? cameraAt(view.keys, at) : { x: 0.5, y: 0.5 };
+      const cw = view?.cw ?? p.src.width, ch = view?.ch ?? p.src.height, x0 = topLeft(cam.x, p.src.width, cw), y0 = topLeft(cam.y, p.src.height, ch);
+      const pin = zoomPin(!!view?.track), z = p.zoom ? zoomAt(p.zoom, (f - span.startFrame) / Math.max(1, span.endFrame - span.startFrame - 1), (span.endFrame - span.startFrame) / c.rate) / (view?.still ?? 1) : 1;
+      const place = (v: number, start: number, size: number, hold: number, origin: number, length: number) => origin + length * (hold + ((v - start) / size - hold) * z);
+      const X = (v: number) => Math.min(p.x + p.w, Math.max(p.x, place(v * p.src.width, x0, cw, pin.x, p.x, p.w))) / c.width;
+      const Y = (v: number) => Math.min(p.y + p.h, Math.max(p.y, place(v * p.src.height, y0, ch, pin.y, p.y, p.h))) / c.height;
+      // Detectors box the face from brow to chin.
+      const box = { l: X(face.x - face.w * 0.15), r: X(face.x + face.w * 1.15), t: Y(face.y - face.h * 0.35), b: Y(face.y + face.h * 1.08) }, area = (box.r - box.l) * (box.b - box.t);
+      if (area > 0.002 && area > (best?.area ?? 0)) best = { ...box, area };
+    }
+    if (best) { l = Math.min(l, best.l); t = Math.min(t, best.t); r = Math.max(r, best.r); b = Math.max(b, best.b); }
+  }
+  if (r <= l || b <= t) return undefined;
+  // Whole percents, so tiny changes in detection do not redraw a scene.
+  const x = Math.floor(l * 100) / 100, y = Math.floor(t * 100) / 100;
+  return { x, y, w: Math.round((Math.ceil(r * 100) / 100 - x) * 100) / 100, h: Math.round((Math.ceil(b * 100) / 100 - y) * 100) / 100 };
 }
 
 const source = (c: VideoContext, id: string) => { const s = c.sources.get(id); if (!s) throw new Error(`Media "${id}" was not loaded.`); return s; };
@@ -136,29 +195,20 @@ function clipPicture(g: Graph, span: Span): string {
   const { clip } = span, { width: W, height: H, rate, background } = g.c, layout = clip.layout, src = source(g.c, clip.mediaId);
   const at = Math.max(0, outputToSource(span, g.start / rate));
   const main = g.play(src, at, clip.speed);
-  const second = () => {
-    const id = clip.secondary?.mediaId ?? clip.mediaId, s = source(g.c, id);
-    const t = (clip.secondary?.in ?? clip.in) + (at - clip.in);
-    return { src: s, at: t, label: g.play(s, Math.max(0, t), clip.speed) };
-  };
-  if (layout.type === "fill") return cover(g, span, src, main, at, W, H, { zoom: clip.zoom, focus: layout.focus === "auto" ? undefined : layout.focus });
-  if (layout.type === "split") {
-    const s = second(), tall = H >= W, first = even((tall ? H : W) * layout.ratio), rest = (tall ? H : W) - first;
-    const a = cover(g, span, src, main, at, tall ? W : first, tall ? first : H, { crop: layout.primaryCrop, zoom: clip.zoom });
-    const b = cover(g, span, s.src, s.label, s.at, tall ? W : rest, tall ? rest : H, { crop: layout.secondaryCrop });
-    return g.add([a, b], tall ? "vstack" : "hstack")[0]!;
-  }
-  if (layout.type === "pip") {
-    const s = second(), w = Math.min(W, even(layout.rect.w * W)), h = Math.min(H, even(layout.rect.h * H)), r = layout.radius * Math.min(w, h);
-    const a = cover(g, span, src, main, at, W, H, { crop: layout.primaryCrop, zoom: clip.zoom });
-    let b = cover(g, span, s.src, s.label, s.at, w, h, { crop: layout.secondaryCrop });
+  const views = panels(g.c, clip);
+  if (layout.type !== "fit") {
+    const drawn = views.map((p, i) => { const t = Math.max(0, p.from + at - clip.in); return cover(g, span, p, i ? g.play(p.src, t, clip.speed) : main, t); });
+    if (layout.type === "fill") return drawn[0]!;
+    if (layout.type === "split") return g.add(drawn, H >= W ? "vstack" : "hstack")[0]!;
+    const { x, y, w, h } = views[1]!, r = layout.radius * Math.min(w, h);
+    let b = drawn[1]!;
     if (r > 0) {
       const mask = g.add([], `color=white:s=${w}x${h}:r=1:d=1,format=gray,geq=lum='255*clip(${n4(r)}+0.5-hypot(max(0,abs(X+0.5-${w / 2})-${n4(w / 2 - r)}),max(0,abs(Y+0.5-${h / 2})-${n4(h / 2 - r)})),0,1)',loop=-1:1,fps=${g.c.fps},settb=1/90000`)[0]!;
       b = g.add([b, mask], "alphamerge")[0]!;
     }
-    return g.add([a, b], `overlay=${even(layout.rect.x * W + 1) - 2 || 0}:${even(layout.rect.y * H + 1) - 2 || 0}:shortest=1`)[0]!;
+    return g.add([drawn[0]!, b], `overlay=${x}:${y}:shortest=1`)[0]!;
   }
-  const s = Math.min(W / src.width, H / src.height), w = Math.min(W, even(src.width * s)), h = Math.min(H, even(src.height * s));
+  const { w, h } = views[0]!;
   let out: string;
   if (w === W && h === H) out = g.one(main, scaleTo(src, W, H));
   else if (layout.background === "style") out = g.one(main, `${scaleTo(src, w, h)},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=${background}`);

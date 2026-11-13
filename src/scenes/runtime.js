@@ -1,6 +1,6 @@
 // Runs inside every scene page, in the renderer and in Studio. Plain browser JavaScript.
 (() => {
-  let now = 0, seed = 1;
+  let now = 0, seed = 1, scene;
   const warnings = new Set();
   // Scenes must look the same every time frame t is drawn, so the wall clock and real randomness are replaced.
   Math.random = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
@@ -53,6 +53,7 @@
   window.cutroom = {
     async mount(input) {
       seed = 1;
+      scene = input;
       await settle();
       await window.scene?.mount?.(input);
       await settle();
@@ -79,6 +80,23 @@
         frames.push(i);
       }
       return { states, frames, box, warnings: [...warnings] };
+    },
+    /**
+     * Moves an absolutely positioned element to the first place inside the safe area that covers neither the face nor the captions.
+     * `prefer` lists places to try first: top, middle or bottom, with -left or -right added for a side. Then it tries right above and
+     * below the face and captions. Returns { position, clear }; when nothing is clear it takes the least bad place.
+     */
+    place(el, { prefer = ["top", "bottom", "middle"], gap = 24 } = {}) {
+      const { safe, width: W, height: H } = scene.format, m = gap * Math.min(W, H) / 1080, w = el.offsetWidth, h = el.offsetHeight;
+      const busy = [scene.face, scene.captions].filter(Boolean).map((r) => ({ l: r.x * W, t: r.y * H, r: (r.x + r.w) * W, b: (r.y + r.h) * H }));
+      const xs = { left: safe.left, right: W - safe.right - w, "": (W - w) / 2 }, ys = { top: safe.top, bottom: H - safe.bottom - h, middle: (H - h) / 2 };
+      const side = prefer[0].split("-")[1] ?? "";
+      const spots = [...prefer.map((name) => { const [v, s = ""] = name.split("-"); return { position: name, x: xs[s], y: ys[v] }; }),
+        ...busy.flatMap((b) => [{ position: "below", x: xs[side], y: b.b + m }, { position: "above", x: xs[side], y: b.t - m - h }]).filter((s) => s.y >= safe.top && s.y + h <= H - safe.bottom)];
+      const covered = (s) => busy.reduce((n, b) => n + Math.max(0, Math.min(s.x + w, b.r) - Math.max(s.x, b.l)) * Math.max(0, Math.min(s.y + h, b.b) - Math.max(s.y, b.t)), 0);
+      const best = spots.reduce((a, s) => covered(s) < covered(a) - 1 ? s : a);
+      Object.assign(el.style, { left: `${best.x}px`, top: `${best.y}px`, right: "auto", bottom: "auto", width: `${w}px`, translate: "none" });
+      return { position: best.position, clear: covered(best) < 1 };
     },
     /** Shrinks an element's font until it fits. Sizes default to the space of its parent. */
     fit(el, { width = el.parentElement.clientWidth, height = Infinity, min = 12 } = {}) {

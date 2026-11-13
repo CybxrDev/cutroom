@@ -62,6 +62,23 @@ test("loudness reaches the target and music ducks under speech", async () => {
   assert.ok(loud - quiet > 6, `ducked by only ${loud - quiet}`);
 });
 
+test("every audio track is heard once, whether or not one of them is already the mix", async () => {
+  const { soundTracks } = await import("./probe.ts"), mic = "aevalsrc='0.3*sin(2*PI*400*t)*lt(mod(t,1),0.5)':s=48000:d=6", game = "aevalsrc='0.2*sin(2*PI*1500*t)*lt(mod(t,0.7),0.4)':s=48000:d=6";
+  const file = (name: string, graph: string, maps: string[]) => ffmpeg(["-f", "lavfi", "-i", "color=gray:s=320x320:d=6:r=30", "-f", "lavfi", "-i", mic, "-f", "lavfi", "-i", game, "-filter_complex", graph, "-map", "0:v", ...maps.flatMap((m) => ["-map", m]), "-c:v", "libx264", "-c:a", "aac", at(name)]);
+  await file("apart.mkv", "[1:a]anull[a];[2:a]anull[b]", ["[a]", "[b]"]);
+  await file("mixed.mkv", "[1:a]asplit[a][a2];[2:a]asplit[b][b2];[a2][b2]amix=normalize=0[m]", ["[m]", "[a]", "[b]"]);
+  assert.deepEqual(await soundTracks(at("apart.mkv"), 2, 6), [0, 1]);
+  assert.deepEqual(await soundTracks(at("mixed.mkv"), 3, 6), [0]);
+  await file("partly.mkv", "[1:a]asplit[a][a2];[a2][2:a]amix=normalize=0[m]", ["[a]", "[m]"]);
+  assert.deepEqual(await soundTracks(at("partly.mkv"), 2, 6), [1]);
+  const p = await fx.project("Tracks", { apart: { path: at("apart.mkv") }, mixed: { path: at("mixed.mkv") } }), balance: number[] = [];
+  for (const mediaId of ["apart", "mixed"]) {
+    const { file } = await renderTimeline(p, make({ main: [{ id: "a", mediaId, in: 0, out: 6 }] }), at(`${mediaId}.mp4`)), level = async (f: number) => (await measureLoudness(["-i", file], `bandpass=f=${f}:w=80`)).lufs!;
+    balance.push(await level(400) - await level(1500));
+  }
+  assert.ok(Math.abs(balance[0]! - balance[1]!) < 1.5, `mic against game: ${balance}`);
+});
+
 test("layouts put each source where it belongs", async () => {
   const left = { x: 0, y: 0, w: 0.5, h: 1 }, right = { x: 0.5, y: 0, w: 0.5, h: 1 }, red = [254, 0, 0], blue = [0, 0, 254];
   const still = async (layout: object, extra: object = {}) => (await renderStill(id, make({ main: [{ id: "a", mediaId: "rb", in: 0, out: 2, layout, ...extra }] }), 0.5, { quality: "final" })).file;
@@ -124,6 +141,32 @@ test("face tracking holds still, follows real movement and jumps at cuts", () =>
   assert.equal(moved.length, 2); assert.ok(Math.abs(moved[1]!.x - 0.7) < 0.01 && moved[1]!.move > 0 && Math.abs(moved[1]!.t - 4) < 0.3);
   const cut = cameraPath(track((t) => t < 4 ? 0.3 : 0.7, [4]), 0, 10, 0.3, 1);
   assert.deepEqual(cut.map((k) => [k.t, k.move]), [[0, 0], [4, 0]]);
+});
+
+test("scenes are told where the face is in every layout, and titles keep clear of it", async () => {
+  await ffmpeg(["-f", "lavfi", "-i", "color=0x202020:s=640x360:d=4:r=30,drawbox=x=400:y=100:w=60:h=80:c=0x00ff00:t=fill", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "12", at("face.mp4")]);
+  const p = await fx.project("Faces", { cam: { path: at("face.mp4"), hasAudio: false }, rb: { path: at("rb.mp4"), hasAudio: false, role: "gameplay" } }), asked: string[] = [];
+  const track = async (_: string, mediaId: string) => { asked.push(mediaId); return { mediaId, step: 0.2, cuts: [], samples: Array.from({ length: 20 }, (_, i) => ({ t: i * 0.2, x: 400 / 640, y: 100 / 360, w: 60 / 640, h: 80 / 360, score: 1 })) }; };
+  const dir = join(home, "library", "scenes", "cover");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "scene.json"), JSON.stringify({ description: "", props: {} }));
+  await writeFile(join(dir, "index.html"), `<div id="d" style="position:absolute;background:#fff"></div><script>window.scene={mount({face,format}){const s=document.getElementById("d").style;s.left=face.x*format.width+"px";s.top=face.y*format.height+"px";s.width=face.w*format.width+"px";s.height=face.h*format.height+"px"}}</script>`);
+  const count = async (file: string) => { const { stdout: d } = await run(FFMPEG, ["-v", "error", "-i", file, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]); let green = 0, white = 0; for (let i = 0; i < d.length; i += 3) { if (d[i + 1]! > 150 && d[i]! < 110) green++; if (d[i]! > 220 && d[i + 1]! > 220 && d[i + 2]! > 220) white++; } return { green, white }; };
+  const cam = { id: "a", mediaId: "cam", in: 0, out: 3 }, game = { id: "a", mediaId: "rb", in: 0, out: 3, secondary: { mediaId: "cam", in: 0.5 } };
+  for (const [name, clip] of Object.entries({
+    fill: { ...cam }, zoom: { ...cam, zoom: { from: 1.1, to: 1.8 } }, fit: { ...cam, layout: { type: "fit" } }, point: { ...cam, layout: { type: "fill", focus: { x: 0.6, y: 0.5 } } },
+    split: { ...game, layout: { type: "split", ratio: 0.6 } }, pip: { ...game, layout: { type: "pip", rect: { x: 0.5, y: 0.1, w: 0.45, h: 0.3 }, secondaryCrop: { x: 0.5, y: 0.1, w: 0.4, h: 0.7 } } },
+  })) {
+    const main = [clip], bare = await count((await renderStill(p, make({ main }), 1.5, { quality: "final", faces: track })).file);
+    const covered = await count((await renderStill(p, make({ main, overlays: [{ id: "x", type: "scene", scene: "cover", at: { t: 1.45 }, duration: 0.1 }] }), 1.5, { quality: "final", faces: track })).file);
+    assert.ok(bare.green > 100, `${name}: the marker is not on screen`);
+    assert.ok(covered.green < bare.green * 0.02, `${name}: ${covered.green} of ${bare.green} face pixels are outside the box`);
+    assert.ok(covered.white < bare.green * 3.2, `${name}: the box is ${(covered.white / bare.green).toFixed(1)} times the face`);
+  }
+  assert.ok(!asked.includes("rb"), "gameplay was searched for faces");
+  // A face near the top: the automatic title goes elsewhere, a fixed one stays.
+  const title = async (position: string) => (await count((await renderStill(p, make({ main: [{ ...cam, layout: { type: "fill" }, zoom: { from: 1.6, to: 1.6 } }], overlays: [{ id: "x", type: "scene", scene: "title-pop", at: { t: 0 }, duration: 3, props: { title: "Keep the face clear", position } }] }), 1.5, { quality: "final", faces: track })).file)).green;
+  assert.ok(await title("middle") < await title("auto") * 0.97);
 });
 
 test("scenes cannot reach the network or files outside their folder", async () => {

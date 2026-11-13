@@ -52,7 +52,8 @@ export const FormatInfo = z.strictObject({
 export type SceneInfo = z.infer<typeof SceneInfo>;
 export type StyleInfo = z.infer<typeof StyleInfo>;
 export type FormatInfo = z.infer<typeof FormatInfo>;
-export type Scene = SceneInfo & { dir: string; hash: string };
+/** usesFace: the page reads `face` or `captions`, so they are worth working out. */
+export type Scene = SceneInfo & { dir: string; hash: string; usesFace: boolean };
 export type Style = StyleInfo & { fontFiles: Record<string, string>; hash: string };
 
 export const hashOf = (...parts: (string | Buffer)[]) => {
@@ -89,7 +90,8 @@ export async function loadScene(id: string): Promise<Scene> {
   if (!existsSync(join(dir, "index.html"))) throw new Error(`Scene "${id}" has no index.html in ${dir}.`);
   const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort();
   const parts = await Promise.all(files.map(async (f) => [relative(dir, f), await readFile(f)]));
-  return { ...value, dir, hash: hashOf(...parts.flat()) };
+  const code = parts.filter(([name]) => /\.(html|m?js)$/.test(String(name))).map(([, body]) => String(body)).join("\n");
+  return { ...value, dir, hash: hashOf(...parts.flat()), usesFace: /cutroom\.place|(?<!font-)\bface\b/.test(code) };
 }
 export async function loadStyle(id: string): Promise<Style> {
   const { raw, value } = await load("styles", id, StyleInfo);

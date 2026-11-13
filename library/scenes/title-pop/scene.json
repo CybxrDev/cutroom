@@ -6,6 +6,6 @@
   "props": {
     "title": { "type": "text", "default": "Your title", "description": "Two to six words read best" },
     "kicker": { "type": "text", "default": "", "description": "Small line above the title" },
-    "position": { "type": "choice", "options": ["top", "middle", "bottom"], "default": "top" }
+    "position": { "type": "choice", "options": ["auto", "top", "middle", "bottom"], "default": "auto", "description": "auto keeps clear of the face and the captions" }
   }
 }

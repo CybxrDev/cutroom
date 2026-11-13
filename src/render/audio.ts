@@ -24,6 +24,11 @@ const DENOISE_DELAY = 0.025;
 
 export type AudioContext = { timeline: Timeline; spans: Span[]; sources: Map<string, Source>; transcripts: Map<string, Transcript>; layers: Layer[]; dir: string; cacheDir: string; signal?: AbortSignal; warnings: string[] };
 
+/** Filters that turn an input's audio tracks into one stream, ready for more filters. */
+const soundOf = (input: number, src: Source) => src.tracks.length > 1
+  ? `${src.tracks.map((t) => `[${input}:a:${t}]`).join("")}amix=inputs=${src.tracks.length}:normalize=0:dropout_transition=0`
+  : `[${input}:a:${src.tracks[0] ?? 0}]anull`;
+
 /** One clip's sound: exactly as long as its picture, with short fades wherever the source jumps. */
 async function clipAudio(c: AudioContext, i: number): Promise<string> {
   const span = c.spans[i]!, { clip } = span, { denoise } = c.timeline.audio;
@@ -34,7 +39,7 @@ async function clipAudio(c: AudioContext, i: number): Promise<string> {
     if (!src.audio || !volume) return;
     const pre = Math.min(at, 0.5), n = mix.length;
     inputs.push("-ss", (at - pre).toFixed(6), "-t", (pre + (clip.out - clip.in) + 0.5).toFixed(6), "-i", src.soundPath);
-    chains.push(`[${n}:a:0]${[`aresample=${RATE}:async=1:first_pts=0`, `atrim=start_sample=${samples(pre)}`, "asetpts=PTS-STARTPTS", ...(clean ? ["highpass=f=70", "afftdn=nr=14:nf=-38:tn=1", "apad=pad_dur=0.1", `atrim=start=${DENOISE_DELAY}`, "asetpts=PTS-STARTPTS"] : []), ...tempo(clip.speed), "aformat=sample_fmts=fltp:channel_layouts=stereo", `volume=${volume}`].join(",")}[a${n}]`);
+    chains.push(`${soundOf(n, src)},${[`aresample=${RATE}:async=1:first_pts=0`, `atrim=start_sample=${samples(pre)}`, "asetpts=PTS-STARTPTS", ...(clean ? ["highpass=f=70", "afftdn=nr=14:nf=-38:tn=1", "apad=pad_dur=0.1", `atrim=start=${DENOISE_DELAY}`, "asetpts=PTS-STARTPTS"] : []), ...tempo(clip.speed), "aformat=sample_fmts=fltp:channel_layouts=stereo", `volume=${volume}`].join(",")}[a${n}]`);
     mix.push(`[a${n}]`);
   };
   add(clip.mediaId, clip.in, clip.volume, denoise);
@@ -78,7 +83,7 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
   await writeFile(voice, "");
   for (const f of files) { await pipeline(createReadStream(f), createWriteStream(voice, { flags: "a" })); await rm(f); }
 
-  type Item = { args: string[]; at: number; filters: string[]; duck?: boolean };
+  type Item = { args: string[]; at: number; filters: string[]; duck?: boolean; src?: Source };
   const items: Item[] = [];
   const place = (label: string, at: Parameters<typeof resolveAnchor>[1]) => {
     const s = resolveAnchor(t, at, c.transcripts);
@@ -92,20 +97,20 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
     const src = c.sources.get(m.mediaId)!;
     if (!src.audio) { c.warnings.push(`Music "${m.id}" was left out: "${m.mediaId}" has no sound.`); continue; }
     const length = Math.min(m.duration ?? Infinity, total - at), fade = Math.min(m.fade, length / 2);
-    items.push({ at, duck: m.duck, args: ["-stream_loop", "-1", "-ss", String(m.in), "-t", String(length + 0.5), "-i", src.soundPath], filters: [`atrim=end=${length}`, ...(fade ? [`afade=t=in:d=${fade}`, `afade=t=out:st=${length - fade}:d=${fade}`] : []), `volume=${m.volume}`] });
+    items.push({ at, src, duck: m.duck, args: ["-stream_loop", "-1", "-ss", String(m.in), "-t", String(length + 0.5), "-i", src.soundPath], filters: [`atrim=end=${length}`, ...(fade ? [`afade=t=in:d=${fade}`, `afade=t=out:st=${length - fade}:d=${fade}`] : []), `volume=${m.volume}`] });
   }
   for (const s of t.audio.sfx) {
     const at = place(`Sound "${s.id}"`, s.at);
     if (at === undefined) continue;
     const built = await sfxFile(s.sound, join(c.cacheDir, "sfx")), src = c.sources.get(s.sound);
     if (built) items.push({ at, args: ["-f", "f32le", "-ar", String(RATE), "-ac", "1", "-i", built], filters: ["pan=stereo|c0=c0|c1=c0", `volume=${s.volume}`] });
-    else if (src?.audio) items.push({ at, args: ["-i", src.soundPath], filters: [`volume=${s.volume}`] });
+    else if (src?.audio) items.push({ at, src, args: ["-i", src.soundPath], filters: [`volume=${s.volume}`] });
     else throw new Error(`Sound "${s.sound}" does not exist. Use ${SFX.join(", ")} or the id of an imported audio file.`);
   }
   for (const l of c.layers) {
     if (l.kind !== "media" || !l.overlay.volume || !c.sources.get(l.overlay.mediaId)!.audio) continue;
     const length = Math.min((l.endFrame - l.startFrame) / t.format.fps, total);
-    items.push({ at: l.startFrame / t.format.fps, args: ["-ss", String(l.overlay.in), "-t", String(length), "-i", c.sources.get(l.overlay.mediaId)!.soundPath], filters: [`afade=t=in:d=${FADE}`, `afade=t=out:st=${Math.max(0, length - 0.05)}:d=0.05`, `volume=${l.overlay.volume}`] });
+    items.push({ at: l.startFrame / t.format.fps, src: c.sources.get(l.overlay.mediaId)!, args: ["-ss", String(l.overlay.in), "-t", String(length), "-i", c.sources.get(l.overlay.mediaId)!.soundPath], filters: [`afade=t=in:d=${FADE}`, `afade=t=out:st=${Math.max(0, length - 0.05)}:d=0.05`, `volume=${l.overlay.volume}`] });
   }
 
   let bus = voice;
@@ -114,8 +119,9 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
     const words = outputWords(t, c.transcripts), speech: { start: number; end: number }[] = [];
     for (const w of words) { const last = speech.at(-1); if (last && w.start - last.end < 0.7) last.end = Math.max(last.end, w.end); else speech.push({ start: w.start, end: w.end }); }
     const curve = join(dir, "duck.f32"), ducking = items.some((i) => i.duck);
-    // Without a transcript, any sound in the main clips counts as speech.
-    const sidechain = ducking && !c.spans.some((s) => c.transcripts.has(s.clip.mediaId));
+    // When nothing audible has a transcript, any sound in the main clips counts as speech.
+    const heard = ({ clip }: Span) => clip.volume > 0 && c.transcripts.has(clip.mediaId) || !!clip.secondary?.volume && c.transcripts.has(clip.secondary.mediaId ?? clip.mediaId);
+    const sidechain = ducking && !c.spans.some(heard);
     if (ducking) await duckCurve(speech, total, curve);
     const gain = lufs === undefined ? 0 : Math.max(-20, Math.min(30, VOICE_LUFS - lufs));
     // Many effects are mixed in batches, so the number of open files stays small.
@@ -124,7 +130,7 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
       const args = read(bus), chains = [`[0:a]${first ? `volume=${gain.toFixed(2)}dB` : "anull"}${sidechain && ducked.length ? ",asplit[main][key]" : "[main]"}`], plain = ["[main]"], down: string[] = [];
       batch.forEach((item, i) => {
         args.push(...item.args);
-        chains.push(`[${i + 1}:a:0]${[`aresample=${RATE}:async=1:first_pts=0`, "aformat=sample_fmts=fltp:channel_layouts=stereo", ...item.filters, `adelay=${samples(item.at)}S:all=1`].join(",")}[i${i}]`);
+        chains.push(`${item.src ? soundOf(i + 1, item.src) : `[${i + 1}:a:0]anull`},${[`aresample=${RATE}:async=1:first_pts=0`, "aformat=sample_fmts=fltp:channel_layouts=stereo", ...item.filters, `adelay=${samples(item.at)}S:all=1`].join(",")}[i${i}]`);
         (item.duck ? down : plain).push(`[i${i}]`);
       });
       if (down.length) {

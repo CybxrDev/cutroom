@@ -16,7 +16,8 @@
 <script>
   window.scene = {
     mount({ props }) {
-      document.querySelector(".card").classList.add(props.position);
+      const card = document.querySelector(".card");
+      card.classList.add(props.position === "auto" ? "top" : props.position);
       const kicker = document.querySelector(".kicker"), title = document.querySelector(".title");
       if (props.kicker) kicker.textContent = props.kicker; else kicker.remove();
       props.title.split(/\s+/).forEach((word, i) => {
@@ -25,7 +26,12 @@
         span.style.setProperty("--i", i);
         title.append(span, " ");
       });
-      cutroom.fit(title, { height: innerHeight * .3 });
+      const height = cutroom.fit(title, { height: innerHeight * .3 }) && title.offsetHeight;
+      // A tight frame may only have room for a smaller title.
+      if (props.position === "auto") for (const size of [1, .8, .62]) {
+        cutroom.fit(title, { height: height * size });
+        if (cutroom.place(card).clear) break;
+      }
     },
   };
 </script>

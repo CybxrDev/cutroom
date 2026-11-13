@@ -11,14 +11,14 @@ import { Timeline as TimelineSchema } from "../core/schema.ts";
 import { getMedia, getProject, getTranscript } from "../core/store.ts";
 import { clipSpans, resolveAnchor } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
-import { captionPages, hashOf, loadFormat, loadScene, loadStyle, resolveProps, sceneFormat, sceneInput } from "../scenes/index.ts";
-import type { Scene } from "../scenes/index.ts";
+import { captionBand, captionPages, hashOf, loadFormat, loadScene, loadStyle, resolveProps, sceneFormat, sceneInput } from "../scenes/index.ts";
+import type { Scene, Surroundings } from "../scenes/index.ts";
 import { renderAudio } from "./audio.ts";
 import { captureAll } from "./capture.ts";
 import type { CaptureRequest } from "./capture.ts";
 import { probeWithProxy } from "./probe.ts";
 import type { Source } from "./probe.ts";
-import { planSegments, rational, segmentGraph } from "./video.ts";
+import { faceBox, planSegments, rational, segmentGraph } from "./video.ts";
 import type { Layer, Segment, VideoContext } from "./video.ts";
 
 export type FaceLookup = (projectId: string, mediaId: string, range: { start: number; end: number; signal?: AbortSignal }) => Promise<FaceTrack | undefined>;
@@ -44,8 +44,8 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
   const near = spans.filter((s, i) => o.only === undefined || shown(s.startFrame, s.endFrame) || spans[i + 1] && shown(spans[i + 1]!.startFrame, spans[i + 1]!.endFrame));
 
   const transcripts = new Map<string, Transcript>();
-  const mainIds = new Set(timeline.main.map((c) => c.mediaId));
-  for (const id of mainIds) { const t = await getTranscript(projectId, id); if (t) transcripts.set(id, t); }
+  const speakers = new Set(timeline.main.flatMap((c) => c.secondary?.mediaId ? [c.mediaId, c.secondary.mediaId] : [c.mediaId]));
+  for (const id of speakers) { const t = await getTranscript(projectId, id); if (t) transcripts.set(id, t); }
   if (timeline.captions.enabled && !transcripts.size) warnings.push("No captions: none of the clips has a transcript yet. Analyze the media first, or turn captions off.");
 
   const ids = new Set([
@@ -64,7 +64,9 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
 
   const layers: Layer[] = [], requests: CaptureRequest[] = [], pending: { layer: number; startFrame: number; request: number }[] = [];
   const hidden: [number, number][] = [];
-  const addScene = (scene: Scene, given: Record<string, unknown>, startFrame: number, endFrame: number, layer: number) => {
+  type Placed = { scene: Scene; given: Record<string, unknown>; startFrame: number; endFrame: number; layer: number };
+  const scenes: Placed[] = [], pages: [number, number][] = [];
+  const addScene = ({ scene, given, startFrame, endFrame, layer }: Placed, around?: Surroundings) => {
     const props = resolveProps(scene, given), images: Record<string, string> = {}, keys: string[] = [];
     for (const [key, spec] of Object.entries(scene.props)) {
       const value = props[key];
@@ -73,7 +75,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
       if (m.kind !== "image") throw new Error(`Prop "${key}" of scene "${scene.id}" needs an image, but "${value}" is ${m.kind}.`);
       images[value] = m.path; props[key] = `/media/${value}`; keys.push(m.path);
     }
-    const length = endFrame - startFrame, inputFor = sceneInput(style, sceneSize, props, Math.round(length / format.fps * 1000) / 1000);
+    const length = endFrame - startFrame, inputFor = sceneInput(style, sceneSize, props, Math.round(length / format.fps * 1000) / 1000, around);
     for (let from = 0; from < length; from += CHUNK_FRAMES) {
       let a = from, b = Math.min(length, from + CHUNK_FRAMES);
       if (!shown(startFrame + a, startFrame + b)) continue;
@@ -93,7 +95,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
     } else {
       const scene = await loadScene(x.scene);
       if (scene.captions === "hide") hidden.push([startFrame, endFrame]);
-      addScene(scene, x.props, startFrame, endFrame, x.layer);
+      scenes.push({ scene, given: x.props, startFrame, endFrame, layer: x.layer });
     }
   }
   if (timeline.captions.enabled && transcripts.size) {
@@ -101,25 +103,45 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
     if (!scene.props.words) throw new Error(`"${scene.id}" is not a caption preset: it has no "words" prop.`);
     for (const p of captionPages(timeline, transcripts)) {
       const startFrame = Math.round(p.start * format.fps), endFrame = Math.min(totalFrames, Math.max(startFrame + 1, Math.round(p.end * format.fps))), mid = (startFrame + endFrame) / 2;
-      if (startFrame < totalFrames && !hidden.some(([a, b]) => mid >= a && mid < b)) addScene(scene, { words: p.words, ...(scene.props.position ? { position: timeline.captions.position } : {}) }, startFrame, endFrame, CAPTION_LAYER);
+      if (startFrame >= totalFrames || hidden.some(([a, b]) => mid >= a && mid < b)) continue;
+      pages.push([startFrame, endFrame]);
+      scenes.push({ scene, given: { words: p.words, ...(scene.props.position ? { position: timeline.captions.position } : {}) }, startFrame, endFrame, layer: CAPTION_LAYER });
     }
   }
 
   const faces = new Map<string, FaceTrack>(), lookup: FaceLookup = o.faces ?? faceTrack;
-  const wanted = new Map<string, { start: number; end: number }>();
-  const want = (id: string, start: number, end: number) => { const w = wanted.get(id); wanted.set(id, w ? { start: Math.min(w.start, start), end: Math.max(w.end, end) } : { start, end }); };
-  for (const { clip } of near) {
-    const l = clip.layout, s = sources.get(clip.mediaId)!, sameShape = Math.abs(s.width / s.height - format.width / format.height) < 0.02;
-    // Looking for faces in gameplay and screen recordings is slow and finds game characters.
-    if (["gameplay", "screen"].includes(getMedia(project, clip.mediaId).role) || s.kind === "image" || l.type === "fit" || l.type === "fill" && (l.focus !== "auto" || sameShape && !clip.zoom) || (l.type === "split" || l.type === "pip") && l.primaryCrop) continue;
-    want(clip.mediaId, clip.in, clip.out);
+  const wanted = new Map<string, { start: number; end: number }[]>(), curious = scenes.filter((x) => x.scene.usesFace && shown(x.startFrame, x.endFrame));
+  for (const span of near) {
+    const { clip } = span, l = clip.layout, watched = curious.some((x) => x.startFrame < span.endFrame && x.endFrame > span.startFrame);
+    const second = l.type === "split" || l.type === "pip" ? { id: clip.secondary?.mediaId ?? clip.mediaId, from: clip.secondary?.in ?? clip.in, crop: l.secondaryCrop } : undefined;
+    for (const p of [{ id: clip.mediaId, from: clip.in, crop: l.type === "split" || l.type === "pip" ? l.primaryCrop : undefined }, ...(second ? [second] : [])]) {
+      const s = sources.get(p.id)!, sameShape = Math.abs(s.width / s.height - format.width / format.height) < 0.02;
+      // Looking for faces in gameplay and screen recordings is slow and finds game characters.
+      if (s.kind === "image" || ["gameplay", "screen"].includes(getMedia(project, p.id).role)) continue;
+      const framing = !p.crop && l.type !== "fit" && !(l.type === "fill" && (l.focus !== "auto" || sameShape && !clip.zoom));
+      if (framing || watched) wanted.set(p.id, [...(wanted.get(p.id) ?? []), { start: p.from, end: p.from + clip.out - clip.in }]);
+    }
   }
-  for (const [id, range] of wanted) {
-    const track = await lookup(projectId, id, { ...range, signal }).catch((e: Error) => { signal?.throwIfAborted(); warnings.push(`Faces were not tracked in "${id}", so it is framed on the centre. (${e.message.split("\n")[0]})`); return undefined; });
-    if (track) faces.set(id, track);
+  for (const [id, ranges] of wanted) {
+    // Clips picked from all over a long recording must not cause everything between them to be searched.
+    const merged: { start: number; end: number }[] = [];
+    for (const r of ranges.sort((a, b) => a.start - b.start)) { const last = merged.at(-1); if (last && r.start - last.end < 30) last.end = Math.max(last.end, r.end); else merged.push({ ...r }); }
+    try {
+      const parts: FaceTrack[] = [];
+      for (const r of merged) { const part = await lookup(projectId, id, { ...r, signal }); if (part) parts.push(part); }
+      if (parts.length) faces.set(id, { ...parts[0]!, samples: parts.flatMap((x) => x.samples), cuts: parts.flatMap((x) => x.cuts) });
+    } catch (e) {
+      signal?.throwIfAborted();
+      warnings.push(`Faces were not tracked in "${id}", so it is framed on the centre. (${(e as Error).message.split("\n")[0]})`);
+    }
   }
 
   const context: VideoContext = { timeline, width: format.width * scale, height: format.height * scale, fps: rational(format.fps), rate: format.fps, background: `0x${style.colors.bg.slice(1)}`, sources, faces, layers };
+  for (const x of scenes) {
+    const face = x.scene.usesFace && shown(x.startFrame, x.endFrame) ? faceBox(context, spans, x.startFrame, x.endFrame) : undefined;
+    const captioned = x.layer !== CAPTION_LAYER && pages.some(([a, b]) => a < x.endFrame && b > x.startFrame);
+    addScene(x, x.scene.usesFace ? { face: face ?? null, captions: captioned ? captionBand(style, sceneSize, timeline.captions.position) : null } : undefined);
+  }
   /** Draws the graphics and puts every layer in stacking order. */
   const drawGraphics = async (stop = signal, onProgress?: (f: number) => void) => {
     const { captured } = await captureAll(requests, join(cacheDir, "overlays"), { signal: stop, onProgress });
