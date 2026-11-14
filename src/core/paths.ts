@@ -14,6 +14,8 @@ export const projectDir = (p: string) => join(home(), "projects", safe(p));
 export const analysisDir = (p: string, media: string) => join(projectDir(p), "analysis", safe(media));
 export const assetsDir = (p: string) => join(projectDir(p), "assets");
 export const outputDir = (p: string, out: string) => join(projectDir(p), "outputs", safe(out));
+/** Rendered pieces, safe to delete. Outside the project folder, so a project from someone else cannot bring its own. */
+export const renderCacheDir = (p: string) => join(home(), "cache", "projects", safe(p));
 export const versionName = (n: number) => `v${String(n).padStart(3, "0")}`;
 
 export type LibraryKind = "scenes" | "styles" | "formats" | "rules";

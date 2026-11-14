@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { faceTrack, getProxy } from "../analyze/index.ts";
 import type { FaceTrack } from "../analyze/types.ts";
 import { FFPROBE, ffmpeg, run } from "../core/ffmpeg.ts";
-import { projectDir } from "../core/paths.ts";
+import { renderCacheDir } from "../core/paths.ts";
 import type { Timeline, Transcript } from "../core/schema.ts";
 import { Timeline as TimelineSchema } from "../core/schema.ts";
 import { getMedia, getProject, getTranscript } from "../core/store.ts";
@@ -35,7 +35,7 @@ const SEGMENTS_AT_ONCE = { draft: 3, final: 2 };
 async function prepare(projectId: string, input: Timeline, o: RenderOptions & { scale: number; only?: number }) {
   const timeline = TimelineSchema.parse(input), { format } = timeline, { signal, scale } = o, warnings: string[] = [];
   const project = await getProject(projectId), spans = clipSpans(timeline), totalFrames = spans.at(-1)!.endFrame;
-  const cacheDir = join(projectDir(projectId), "cache");
+  const cacheDir = renderCacheDir(projectId);
   const style = await loadStyle(timeline.style);
   const info = format.id ? await loadFormat(format.id).catch((e: Error) => { warnings.push(`${e.message} Default safe areas were used.`); return undefined; }) : undefined;
   const sceneSize = sceneFormat(format, info);

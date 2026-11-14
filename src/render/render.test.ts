@@ -219,7 +219,7 @@ test("captions follow words, and a second render reuses everything", async () =>
   assert.equal(lit.findIndex((x) => x !== undefined), 15);
   const moved = lit.findIndex((x, f) => f > 17 && Math.abs(x! - lit[f - 1]!) > 15);
   assert.equal(moved, 30, `second word lit at frame ${moved}`);
-  const list = async () => (await Promise.all(["segments", "overlays"].map((d) => readdir(join(home, "projects", id, "cache", d))))).flat().sort();
+  const list = async () => (await Promise.all(["segments", "overlays"].map((d) => readdir(join(home, "cache", "projects", id, d))))).flat().sort();
   const first = await list();
   await renderTimeline(id, t, at("cap2.mp4"), { quality: "final" });
   assert.deepEqual(await list(), first);
@@ -292,7 +292,7 @@ test("scenes cannot reach the network or files outside their folder", async () =
 });
 
 test("a project from a stranger cannot reach files through its cache", async () => {
-  const p = await fx.project("Stranger", { m: { path: at("m.mp4") } }), cache = join(home, "projects", p, "cache"), victim = at("victim.txt");
+  const p = await fx.project("Stranger", { m: { path: at("m.mp4") } }), cache = join(home, "cache", "projects", p), victim = at("victim.txt");
   const t = make({ overlays: [{ id: "x", type: "scene", scene: "title-pop", at: { t: 0 }, duration: 1, props: { title: "Hi" } }] });
   const first = await renderStill(p, t, 0.6, { quality: "final" }), good = await readFile(first.file);
   const [entry] = await readdir(join(cache, "overlays")), manifest = join(cache, "overlays", entry!, "manifest.json"), real = JSON.parse(await readFile(manifest, "utf8"));
@@ -366,6 +366,6 @@ test("mistakes are explained and cancelling leaves nothing behind", async () => 
   const abort = new AbortController(), job = renderTimeline(id, make({ main: [{ id: "a", mediaId: "m", in: 0, out: 11 }] }), at("no.mp4"), { signal: abort.signal, report: (_, s) => { if (s === "Cutting and compositing") abort.abort(); } });
   await assert.rejects(job);
   assert.ok(!(await readdir(home)).some((f) => f.endsWith("no.mp4") || /^\..*mp4$/.test(f)));
-  assert.ok(!(await readdir(join(home, "projects", id, "cache"))).some((f) => f.startsWith("tmp-")));
+  assert.ok(!(await readdir(join(home, "cache", "projects", id))).some((f) => f.startsWith("tmp-")));
   await run(FFPROBE, ["-v", "error", at("m.mp4")]);
 });
