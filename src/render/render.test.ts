@@ -67,16 +67,44 @@ test("every audio track is heard once, whether or not one of them is already the
   const file = (name: string, graph: string, maps: string[]) => ffmpeg(["-f", "lavfi", "-i", "color=gray:s=320x320:d=6:r=30", "-f", "lavfi", "-i", mic, "-f", "lavfi", "-i", game, "-filter_complex", graph, "-map", "0:v", ...maps.flatMap((m) => ["-map", m]), "-c:v", "libx264", "-c:a", "aac", at(name)]);
   await file("apart.mkv", "[1:a]anull[a];[2:a]anull[b]", ["[a]", "[b]"]);
   await file("mixed.mkv", "[1:a]asplit[a][a2];[2:a]asplit[b][b2];[a2][b2]amix=normalize=0[m]", ["[m]", "[a]", "[b]"]);
-  assert.deepEqual(await soundTracks(at("apart.mkv"), 2, 6), [0, 1]);
-  assert.deepEqual(await soundTracks(at("mixed.mkv"), 3, 6), [0]);
   await file("partly.mkv", "[1:a]asplit[a][a2];[a2][2:a]amix=normalize=0[m]", ["[a]", "[m]"]);
-  assert.deepEqual(await soundTracks(at("partly.mkv"), 2, 6), [1]);
-  const p = await fx.project("Tracks", { apart: { path: at("apart.mkv") }, mixed: { path: at("mixed.mkv") } }), balance: number[] = [];
-  for (const mediaId of ["apart", "mixed"]) {
-    const { file } = await renderTimeline(p, make({ main: [{ id: "a", mediaId, in: 0, out: 6 }] }), at(`${mediaId}.mp4`)), level = async (f: number) => (await measureLoudness(["-i", file], `bandpass=f=${f}:w=80`)).lufs!;
-    balance.push(await level(400) - await level(1500));
-  }
-  assert.ok(Math.abs(balance[0]! - balance[1]!) < 1.5, `mic against game: ${balance}`);
+  const mixed = await soundTracks(at("mixed.mkv"), 3, 6), partly = await soundTracks(at("partly.mkv"), 2, 6);
+  assert.deepEqual(await soundTracks(at("apart.mkv"), 2, 6), { count: 2 });
+  assert.equal(mixed.mix, 0); for (const i of [1, 2]) assert.ok(Math.abs(mixed.levels!.get(i)! - 1) < 0.1);
+  assert.equal(partly.mix, 1); assert.equal(partly.levels, undefined);
+  const p = await fx.project("Tracks", { apart: { path: at("apart.mkv"), voiceTrack: 0 }, mixed: { path: at("mixed.mkv"), voiceTrack: 1 }, partly: { path: at("partly.mkv"), voiceTrack: 0 } });
+  /** Microphone level minus game level, in dB. */
+  const balance = async (mediaId: string, trackVolumes?: object, audio: object = {}) => {
+    const { file } = await renderTimeline(p, make({ main: [{ id: "a", mediaId, in: 0, out: 6, trackVolumes }], audio }), at("tracks.mp4")), level = async (f: number) => (await measureLoudness(["-i", file], `bandpass=f=${f}:w=80`)).lufs ?? -70;
+    return await level(400) - await level(1500);
+  };
+  const plain = await balance("apart"), close = (got: number, want: number, what: string) => assert.ok(Math.abs(got - want) < 1.5, `${what}: ${got.toFixed(1)}dB, want ${want.toFixed(1)}`);
+  close(await balance("mixed"), plain, "mix used alone"); close(await balance("partly"), plain, "partial mix used alone");
+  close(await balance("apart", { 0: 2 }), plain + 6, "louder microphone"); close(await balance("mixed", { 1: 2 }), plain + 6, "louder microphone beside a mix"); close(await balance("partly", { 0: 2 }), plain + 6, "louder microphone inside a partial mix");
+  assert.ok(await balance("mixed", { 2: 0 }) > plain + 25, "muted game is still heard"); assert.ok(await balance("apart", { 0: 0 }) < plain - 25, "muted microphone is still heard");
+  close(await balance("mixed", undefined, { denoise: true }), plain, "denoise keeps the balance");
+  await assert.rejects(balance("apart", { 5: 1 }), /no audio track 5.*numbered 0 to 1/);
+});
+
+test("music ducks under a voice that comes from a separate facecam", async () => {
+  const main = [{ id: "a", mediaId: "rb", in: 0, out: 3, layout: { type: "pip", rect: { x: 0.6, y: 0.1, w: 0.3, h: 0.2 } }, secondary: { mediaId: "m", in: 0.5, volume: 1 } }];
+  const { file } = await renderTimeline(id, make({ main, audio: { music: [{ id: "bed", mediaId: "music", at: { t: 0 }, volume: 0.4, fade: 0 }] } }), at("cam.mp4"));
+  const level = async (from: number) => (await measureLoudness(["-ss", String(from), "-t", "0.45", "-i", file], "bandpass=f=300:w=60")).lufs!;
+  // The words run from 0.5 to 1.8 here.
+  assert.ok(await level(2.5) - await level(1.2) > 6, `ducked by ${await level(2.5) - await level(1.2)}`);
+});
+
+test("a tight cut keeps the word's first and last sound, without clicks", async () => {
+  // A steady tone from 1.0 to 2.0, cut exactly at its edges, between silent clips; then tone against tone at unrelated phases.
+  await ffmpeg(["-f", "lavfi", "-i", "color=gray:s=320x320:d=6:r=30", "-f", "lavfi", "-i", "aevalsrc='0.4*sin(2*PI*220*t)*(between(t,1,2)+between(t,3,6))':s=48000:d=6", "-c:v", "libx264", "-c:a", "pcm_s16le", at("tone.mov")]);
+  const p = await fx.project("Tight", { tone: { path: at("tone.mov") } }), pcm = async (main: object[]) => { const { file } = await renderTimeline(p, make({ main }), at("tight.mp4")), { stdout: d } = await run(FFMPEG, ["-v", "error", "-i", file, "-ac", "1", "-f", "f32le", "-"]); return new Float32Array(d.buffer.slice(d.byteOffset, d.byteOffset + (d.length & ~3))); };
+  const clip = (id: string, a: number, b: number) => ({ id, mediaId: "tone", in: a, out: b });
+  const s = await pcm([clip("x", 0.2, 0.7), clip("y", 1, 2), clip("z", 2.2, 2.7)]), rms = (from: number, to: number) => { let n = 0; for (let i = Math.round(from * 48000); i < Math.round(to * 48000); i++) n += s[i]! ** 2; return Math.sqrt(n / Math.round((to - from) * 48000)); };
+  const steady = rms(0.9, 1.1);
+  assert.ok(rms(0.5, 0.509) > steady * 0.85, `start at ${(rms(0.5, 0.509) / steady).toFixed(2)} of full level`); assert.ok(rms(1.491, 1.5) > steady * 0.85, `end at ${(rms(1.491, 1.5) / steady).toFixed(2)} of full level`);
+  const joined = await pcm([clip("a", 3.0013, 3.7), clip("b", 4.5021, 5.2), clip("c", 3.9037, 4.4)]);
+  const step = (from: number, to: number) => { let m = 0; for (let i = Math.round(from * 48000); i < Math.round(to * 48000); i++) m = Math.max(m, Math.abs(joined[i]! - joined[i - 1]!)); return m; };
+  for (const cut of [21 / 30, 42 / 30]) assert.ok(step(cut - 0.05, cut + 0.05) < step(0.2, 0.5) * 2.3, `click at ${cut}: ${(step(cut - 0.05, cut + 0.05) / step(0.2, 0.5)).toFixed(1)} times the tone's own slope`);
 });
 
 test("layouts put each source where it belongs", async () => {

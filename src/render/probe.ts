@@ -7,33 +7,53 @@ export async function probeWithProxy(m: Media, proxy: string | undefined, signal
   const original = await probeSource(m, signal);
   if (!proxy || !original.video || m.kind !== "video") return original;
   const small = await probeSource({ ...m, path: proxy }, signal).catch(() => undefined);
-  return small?.video ? { ...small, duration: Math.min(small.duration, original.duration), soundPath: m.path, audio: original.audio, tracks: original.tracks, loops: false, key: `${original.key}|${small.key}` } : original;
+  return small?.video ? { ...small, duration: Math.min(small.duration, original.duration), soundPath: m.path, audio: original.audio, tracks: original.tracks, voiceTrack: original.voiceTrack, loops: false, key: `${original.key}|${small.key}` } : original;
 }
-export type Source = { id: string; path: string; /** The original file, even when `path` is a preview copy. */ soundPath: string; kind: Media["kind"]; width: number; height: number; duration: number; video: boolean; audio: boolean; /** Audio streams to mix, by position. */ tracks: number[]; /** Transfer curve of HDR footage. */ hdr?: "smpte2084" | "arib-std-b67"; loops: boolean; key: string };
+export type Source = { id: string; path: string; /** The original file, even when `path` is a preview copy. */ soundPath: string; kind: Media["kind"]; width: number; height: number; duration: number; video: boolean; audio: boolean; tracks: SoundTracks; /** Where analysis heard the speech. */ voiceTrack?: number; /** Transfer curve of HDR footage. */ hdr?: "smpte2084" | "arib-std-b67"; loops: boolean; key: string };
 
-const chosen = new Map<string, Promise<number[]>>();
 /**
- * Which audio tracks make up the full sound. Recorders such as OBS can store microphone and game separately, sometimes
- * beside a track that already mixes them; that one is then enough, and adding the others would double every voice.
+ * count: audio tracks in the file. mix: the track that already contains others, if any. levels: how loud each other
+ * track is inside it, when together they make up all of it; absent when it also holds sound found nowhere else.
  */
-export function soundTracks(path: string, count: number, duration: number, key = path): Promise<number[]> {
-  const all = Array.from({ length: count }, (_, i) => i);
-  if (count < 2) return Promise.resolve(all);
-  let found = chosen.get(key);
-  if (!found) chosen.set(key, found = (async () => {
+export type SoundTracks = { count: number; mix?: number; levels?: Map<number, number> };
+/** Least squares: the weights that rebuild track `i` from the others, given every pairwise product. */
+function rebuild(products: number[][], i: number): Map<number, number> {
+  const others = products.map((_, j) => j).filter((j) => j !== i && products[j]![j]! > 0), m = others.map((j) => [...others.map((k) => products[j]![k]! + (j === k ? products[j]![j]! * 1e-6 : 0)), products[j]![i]!]);
+  for (let c = 0; c < m.length; c++) for (let r = 0; r < m.length; r++) if (r !== c) { const f = m[r]![c]! / m[c]![c]!; for (let k = c; k <= m.length; k++) m[r]![k]! -= f * m[c]![k]!; }
+  return new Map(others.map((j, r) => [j, m[r]![m.length]! / m[r]![r]!]));
+}
+const known = new Map<string, Promise<SoundTracks>>();
+/** Recorders such as OBS can store microphone and game separately, sometimes beside a track that already mixes them. */
+export function soundTracks(path: string, count: number, duration: number, key = path): Promise<SoundTracks> {
+  if (count < 2) return Promise.resolve({ count });
+  let found = known.get(key);
+  if (!found) known.set(key, found = (async () => {
     // Forty seconds from the middle are enough to tell a mix from its parts.
-    const at = Math.max(0, duration / 2 - 20), RATE = 8000, SPAN = 40;
+    const all = Array.from({ length: count }, (_, i) => i), at = Math.max(0, duration / 2 - 20), RATE = 8000, SPAN = 40;
     const { stdout } = await run(FFMPEG, ["-v", "error", "-ss", String(at), "-t", String(SPAN), "-i", path, "-filter_complex", `${all.map((i) => `[0:a:${i}]aresample=${RATE}:async=1:first_pts=0,aformat=sample_fmts=flt:channel_layouts=mono,apad,atrim=end=${SPAN}[t${i}]`).join(";")};${all.map((i) => `[t${i}]`).join("")}amerge=inputs=${count}[o]`, "-map", "[o]", "-f", "f32le", "-"]);
     const d = new Float32Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + (stdout.length - stdout.length % (4 * count))));
-    const dot = (f: (k: number) => number, g: (k: number) => number) => { let n = 0; for (let k = 0; k < d.length; k += count) n += f(k) * g(k); return n; };
-    const energy = all.map((i) => dot((k) => d[k + i]!, (k) => d[k + i]!)), i = energy.indexOf(Math.max(...energy));
-    // The loudest track is a mix when it contains the others: independent recordings share almost nothing.
-    const own = (k: number) => d[k + i]!, rest = (k: number) => { let n = 0; for (const j of all) if (j !== i) n += d[k + j]!; return n; };
-    const others = dot(rest, rest), shared = dot(own, rest);
-    if (others > 0 && (shared / others > 0.5 || shared > 0 && shared * shared / (energy[i]! * others) > 0.9)) return [i];
-    return all;
-  })().catch(() => { chosen.delete(key); return all; }));
+    const products = all.map((i) => all.map((j) => { let n = 0; for (let k = 0; k < d.length; k += count) n += d[k + i]! * d[k + j]!; return n; }));
+    const energy = all.map((i) => products[i]![i]!), mix = energy.indexOf(Math.max(...energy)), levels = rebuild(products, mix);
+    // Independent recordings share almost nothing; a mix contains the others at a clear level.
+    if (![...levels.values()].some((v) => v > 0.3)) return { count };
+    const left = 1 - [...levels].reduce((n, [j, v]) => n + v * products[j]![mix]!, 0) / energy[mix]!;
+    return { count, mix, ...(left < 0.08 && { levels }) };
+  })().catch(() => { known.delete(key); return { count }; }));
   return found;
+}
+/** The tracks to add up, with their gains, so that every sound is heard once. `volumes` are the editor's wishes per track. */
+export function trackGains(src: Source, volumes?: Record<string, number>, apart = false): [track: number, gain: number][] {
+  const { count, mix, levels } = src.tracks, all = Array.from({ length: count }, (_, i) => i), wish = (i: number) => volumes?.[i] ?? 1;
+  const unknown = Object.keys(volumes ?? {}).find((k) => +k >= count);
+  if (unknown !== undefined) throw new Error(`"${src.id}" has no audio track ${unknown}. It has ${count === 1 ? "one, track 0" : `${count}, numbered 0 to ${count - 1}`}.`);
+  const gains = (): [number, number][] => {
+    if (mix === undefined || volumes && Object.hasOwn(volumes, mix)) return all.map((i) => [i, wish(i)]);
+    // With the parts at hand the mix can be left out. `apart` keeps the balance it had.
+    if (levels && (volumes || apart)) return all.filter((i) => i !== mix).map((i) => [i, volumes ? wish(i) : levels.get(i) ?? 0]);
+    // Some of its sound exists nowhere else, so it stays, and a raised track adds only what the mix lacks.
+    return all.map((i) => [i, i === mix ? 1 : Math.max(0, volumes?.[i] === undefined ? 0 : wish(i) - 1)]);
+  };
+  return gains().filter(([, g]) => g > 0);
 }
 
 /** What the renderer must know about a file, read from the file itself so stale project data cannot break a render. */
@@ -50,7 +70,7 @@ export async function probeSource(m: Media, signal?: AbortSignal): Promise<Sourc
   const sar = sn && sd ? (turned ? sd / sn : sn / sd) : 1;
   const duration = Number(v?.duration ?? 0) || Number(data.format?.duration ?? 0) || m.duration;
   return {
-    id: m.id, path: m.path, soundPath: m.path, kind: m.kind, width: Math.round((w ?? 0) * sar), height: h ?? 0, duration, video: !!v, audio: a.length > 0, tracks: await soundTracks(m.path, a.length, duration, key),
+    id: m.id, path: m.path, soundPath: m.path, kind: m.kind, width: Math.round((w ?? 0) * sar), height: h ?? 0, duration, video: !!v, audio: a.length > 0, tracks: await soundTracks(m.path, a.length, duration, key), voiceTrack: m.voiceTrack,
     hdr: v?.color_transfer === "smpte2084" || v?.color_transfer === "arib-std-b67" ? v.color_transfer : undefined,
     loops: /gif|webp|apng/.test(String(data.format?.format_name)), key,
   };

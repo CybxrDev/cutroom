@@ -1,21 +1,26 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { open, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { ffmpeg } from "../core/ffmpeg.ts";
 import type { Timeline, Transcript } from "../core/schema.ts";
 import { outputWords, resolveAnchor } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
+import { trackGains } from "./probe.ts";
 import type { Source } from "./probe.ts";
 import { RATE, SFX, sfxFile } from "./sfx.ts";
 import type { Layer } from "./video.ts";
 
 const RAW = ["-f", "f32le", "-ar", String(RATE), "-ac", "2"];
+/** Clicks at cuts are avoided outside the clip: it is heard at full level from its first sample to its last, while a little
+ * of the source before and after it fades under its neighbours. The longer tail also saves word ends that were marked early. */
+const LEAD = 0.012, TAIL = 0.03, EDGE = 0.004;
 const FADE = 0.008, DUCK = 0.32;
 /** Music levels are set against speech at this loudness. */
 const VOICE_LUFS = -16;
 /** Leaves room for the overshoot AAC adds, so the finished file stays under -1 dBTP. */
 const CEILING_DB = -1.8;
+const n6 = (v: number) => String(+v.toFixed(6));
 const samples = (seconds: number) => Math.round(seconds * RATE);
 /** The short window keeps word onsets within a few milliseconds; the default one smears them. */
 const tempo = (speed: number) => speed === 1 ? [] : [`rubberband=tempo=${speed}:transients=crisp:window=short`];
@@ -25,32 +30,83 @@ const DENOISE_DELAY = 0.025;
 export type AudioContext = { timeline: Timeline; spans: Span[]; sources: Map<string, Source>; transcripts: Map<string, Transcript>; layers: Layer[]; dir: string; cacheDir: string; signal?: AbortSignal; warnings: string[] };
 
 /** Filters that turn an input's audio tracks into one stream, ready for more filters. */
-const soundOf = (input: number, src: Source) => src.tracks.length > 1
-  ? `${src.tracks.map((t) => `[${input}:a:${t}]`).join("")}amix=inputs=${src.tracks.length}:normalize=0:dropout_transition=0`
-  : `[${input}:a:${src.tracks[0] ?? 0}]anull`;
+const soundOf = (input: number, src: Source) => {
+  const tracks = trackGains(src);
+  return tracks.length > 1 ? `${tracks.map(([t]) => `[${input}:a:${t}]`).join("")}amix=inputs=${tracks.length}:normalize=0:dropout_transition=0` : `[${input}:a:${tracks[0]?.[0] ?? 0}]anull`;
+};
 
-/** One clip's sound: exactly as long as its picture, with short fades wherever the source jumps. */
-async function clipAudio(c: AudioContext, i: number): Promise<string> {
-  const span = c.spans[i]!, { clip } = span, { denoise } = c.timeline.audio;
-  const length = samples(span.end) - samples(span.start), out = join(c.dir, `a${i}.f32`);
+type Voice = { id: string; from: number; volume: number; tracks?: Record<string, number> };
+/** The sources heard in a clip. trackVolumes belong to the clip's own media. */
+const voices = ({ clip }: Span): Voice[] => [
+  { id: clip.mediaId, from: clip.in, volume: clip.volume, tracks: clip.trackVolumes },
+  ...(clip.secondary && (clip.layout.type === "split" || clip.layout.type === "pip") ? [{ id: clip.secondary.mediaId ?? clip.mediaId, from: clip.secondary.in ?? clip.in, volume: clip.secondary.volume }] : []),
+].filter((v) => v.volume > 0);
+/** True when b simply carries on where a stops, so the cut cannot be heard. */
+const continues = (a?: Span, b?: Span) => {
+  if (!a || !b || a.clip.speed !== b.clip.speed) return false;
+  const x = voices(a), y = voices(b), length = a.clip.out - a.clip.in;
+  return x.length === y.length && x.every((v, i) => v.id === y[i]!.id && v.volume === y[i]!.volume && JSON.stringify(v.tracks) === JSON.stringify(y[i]!.tracks) && Math.abs(v.from + length - y[i]!.from) < 0.002);
+};
+
+type Piece = { file: string; lead: number; length: number; tail: number };
+/** One clip's sound: exactly as long as its picture, plus a faded lead and tail for its neighbours to overlap. In samples. */
+async function clipAudio(c: AudioContext, i: number, speaker: string | undefined): Promise<Piece> {
+  const span = c.spans[i]!, { clip } = span, { denoise } = c.timeline.audio, first = i === 0, last = i === c.spans.length - 1;
+  const length = samples(span.end) - samples(span.start), file = join(c.dir, `a${i}.f32`), heard = voices(span).filter((v) => c.sources.get(v.id)!.audio);
   const inputs: string[] = [], chains: string[] = [], mix: string[] = [];
-  const add = (id: string, at: number, volume: number, clean: boolean) => {
-    const src = c.sources.get(id)!;
-    if (!src.audio || !volume) return;
-    const pre = Math.min(at, 0.5), n = mix.length;
-    inputs.push("-ss", (at - pre).toFixed(6), "-t", (pre + (clip.out - clip.in) + 0.5).toFixed(6), "-i", src.soundPath);
-    chains.push(`${soundOf(n, src)},${[`aresample=${RATE}:async=1:first_pts=0`, `atrim=start_sample=${samples(pre)}`, "asetpts=PTS-STARTPTS", ...(clean ? ["highpass=f=70", "afftdn=nr=14:nf=-38:tn=1", "apad=pad_dur=0.1", `atrim=start=${DENOISE_DELAY}`, "asetpts=PTS-STARTPTS"] : []), ...tempo(clip.speed), "aformat=sample_fmts=fltp:channel_layouts=stereo", `volume=${volume}`].join(",")}[a${n}]`);
+  const before = first || continues(c.spans[i - 1], span) ? 0 : samples(LEAD), after = last || continues(span, c.spans[i + 1]) ? 0 : samples(TAIL);
+  for (const v of heard) {
+    const src = c.sources.get(v.id)!, clean = denoise && v.id === (speaker ?? clip.mediaId), gains = trackGains(src, v.tracks, clean && src.voiceTrack !== undefined && src.voiceTrack !== src.tracks.mix);
+    if (!gains.length) continue;
+    const pre = Math.min(v.from, 0.5), n = inputs.filter((a) => a === "-i").length, ready: string[] = [];
+    inputs.push("-ss", (v.from - pre).toFixed(6), "-t", (pre + clip.out - clip.in + 0.6 + TAIL * clip.speed).toFixed(6), "-i", src.soundPath);
+    // Only the voice is cleaned: on game sound or music the filter does harm.
+    const cleaned = (t: number) => clean && (src.voiceTrack === undefined || gains.length === 1 || t === src.voiceTrack);
+    for (const [t, gain] of gains) {
+      ready.push(`[t${n}_${t}]`);
+      chains.push(`[${n}:a:${t}]${[`aresample=${RATE}:async=1:first_pts=0`, ...(cleaned(t) ? ["highpass=f=70", "afftdn=nr=14:nf=-38:tn=1", "apad=pad_dur=0.1", `atrim=start=${DENOISE_DELAY}`, "asetpts=PTS-STARTPTS"] : []), "aformat=sample_fmts=fltp:channel_layouts=stereo", `volume=${n6(gain * v.volume)}`].join(",")}[t${n}_${t}]`);
+    }
+    // The lead starts before the clip; at the very start of a file its missing part is silence.
+    const start = samples(pre) - Math.round(before * clip.speed), silent = Math.max(0, -start);
+    chains.push(`${ready.join("")}${ready.length > 1 ? `amix=inputs=${ready.length}:normalize=0:dropout_transition=0,` : ""}${[`atrim=start_sample=${Math.max(0, start)}`, "asetpts=PTS-STARTPTS", ...(silent ? [`adelay=${silent}S:all=1`] : []), ...tempo(clip.speed)].join(",")}[a${n}]`);
     mix.push(`[a${n}]`);
-  };
-  add(clip.mediaId, clip.in, clip.volume, denoise);
-  if (clip.secondary && (clip.layout.type === "split" || clip.layout.type === "pip")) add(clip.secondary.mediaId ?? clip.mediaId, clip.secondary.in ?? clip.in, clip.secondary.volume, false);
-  if (!mix.length) { await writeFile(out, new Uint8Array(length * 8)); return out; }
-  const joins = (a?: Span, b?: Span) => !!a && !!b && a.clip.mediaId === b.clip.mediaId && a.clip.speed === b.clip.speed && a.clip.volume === b.clip.volume && Math.abs(a.clip.out - b.clip.in) < 0.002;
-  const fade = Math.min(FADE, length / RATE / 4), ends = length / RATE - fade;
-  const fades = [...(joins(c.spans[i - 1], span) ? [] : [`afade=t=in:d=${fade}`]), ...(joins(span, c.spans[i + 1]) ? [] : [`afade=t=out:st=${ends}:d=${fade}`])];
-  chains.push(`${mix.join("")}${mix.length > 1 ? `amix=inputs=${mix.length}:normalize=0,` : ""}${["apad", `atrim=end_sample=${length}`, ...fades].join(",")}[out]`);
-  await ffmpeg([...inputs, "-filter_complex", chains.join(";"), "-map", "[out]", ...RAW, out], { signal: c.signal });
-  return out;
+  }
+  if (!mix.length) { await writeFile(file, new Uint8Array(length * 8)); return { file, lead: 0, length, tail: 0 }; }
+  const whole = before + length + after, at = (n: number) => n6(n / RATE), edge = Math.min(samples(EDGE), Math.floor(length / 4));
+  const fades = [
+    ...(before ? [`afade=t=in:d=${at(before)}`] : first ? [`afade=t=in:d=${at(edge)}`] : []),
+    ...(after ? [`afade=t=out:st=${at(whole - after)}:d=${at(after)}`] : last ? [`afade=t=out:st=${at(whole - edge)}:d=${at(edge)}`] : []),
+  ];
+  chains.push(`${mix.join("")}${mix.length > 1 ? `amix=inputs=${mix.length}:normalize=0,` : ""}${["apad", `atrim=end_sample=${whole}`, ...fades].join(",")}[out]`);
+  await ffmpeg([...inputs, "-filter_complex", chains.join(";"), "-map", "[out]", ...RAW, file], { signal: c.signal });
+  return { file, lead: before, length, tail: after };
+}
+
+const FRAME = 8;
+/** Lays the pieces end to end, then adds each lead and tail over the neighbouring clip. */
+async function joinPieces(pieces: Piece[], out: string) {
+  const overlaps: { at: number; data: Buffer }[] = [];
+  let at = 0;
+  await writeFile(out, "");
+  for (const p of pieces) {
+    const part = async (from: number, count: number) => { const f = await open(p.file); try { const data = Buffer.alloc(count * FRAME); await f.read(data, 0, data.length, from * FRAME); return data; } finally { await f.close(); } };
+    if (p.lead) overlaps.push({ at: at - p.lead, data: await part(0, p.lead) });
+    if (p.tail) overlaps.push({ at: at + p.length, data: await part(p.lead + p.length, p.tail) });
+    await pipeline(createReadStream(p.file, { start: p.lead * FRAME, end: (p.lead + p.length) * FRAME - 1 }), createWriteStream(out, { flags: "a" }));
+    await rm(p.file);
+    at += p.length;
+  }
+  const f = await open(out, "r+");
+  try {
+    for (const o of overlaps) {
+      const skip = Math.max(0, -o.at), count = Math.min(o.data.length / FRAME - skip, at - o.at - skip);
+      if (count <= 0) continue;
+      const under = Buffer.alloc(count * FRAME), pos = (o.at + skip) * FRAME;
+      await f.read(under, 0, under.length, pos);
+      for (let i = 0; i < under.length; i += 4) under.writeFloatLE(under.readFloatLE(i) + o.data.readFloatLE(skip * FRAME + i), i);
+      await f.write(under, 0, under.length, pos);
+    }
+  } finally { await f.close(); }
 }
 
 /** Integrated loudness in LUFS and true peak in dBTP. Loudness is undefined for silence. */
@@ -77,11 +133,11 @@ async function duckCurve(speech: { start: number; end: number }[], duration: num
 export async function renderAudio(c: AudioContext): Promise<string[]> {
   const { timeline: t, signal, dir } = c, total = c.spans.at(-1)!.end, read = (file: string) => [...RAW, "-i", file];
   const voice = join(dir, "voice.f32");
+  const words = outputWords(t, c.transcripts), speaker = new Map(words.map((w) => [w.clipId, w.mediaId]));
   let next = 0;
-  const files: string[] = [];
-  await Promise.all([0, 1, 2].map(async () => { for (let i; (i = next++) < c.spans.length;) { files[i] = await clipAudio(c, i); } }));
-  await writeFile(voice, "");
-  for (const f of files) { await pipeline(createReadStream(f), createWriteStream(voice, { flags: "a" })); await rm(f); }
+  const pieces: Piece[] = [];
+  await Promise.all([0, 1, 2].map(async () => { for (let i; (i = next++) < c.spans.length;) pieces[i] = await clipAudio(c, i, speaker.get(c.spans[i]!.clip.id)); }));
+  await joinPieces(pieces, voice);
 
   type Item = { args: string[]; at: number; filters: string[]; duck?: boolean; src?: Source };
   const items: Item[] = [];
@@ -116,12 +172,15 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
   let bus = voice;
   if (items.length) {
     const { lufs } = await measureLoudness(read(voice), undefined, signal);
-    const words = outputWords(t, c.transcripts), speech: { start: number; end: number }[] = [];
-    for (const w of words) { const last = speech.at(-1); if (last && w.start - last.end < 0.7) last.end = Math.max(last.end, w.end); else speech.push({ start: w.start, end: w.end }); }
+    const speech: { start: number; end: number }[] = [];
+    // Words on a track that the editor muted are not heard, so nothing ducks for them.
+    const muted = new Set(c.spans.filter(({ clip }) => { const v = c.sources.get(clip.mediaId)!.voiceTrack; return v !== undefined && clip.trackVolumes?.[v] === 0; }).map((s) => `${s.clip.id} ${s.clip.mediaId}`));
+    for (const w of words) {
+      if (muted.has(`${w.clipId} ${w.mediaId}`)) continue;
+      const last = speech.at(-1); if (last && w.start - last.end < 0.7) last.end = Math.max(last.end, w.end); else speech.push({ start: w.start, end: w.end }); }
     const curve = join(dir, "duck.f32"), ducking = items.some((i) => i.duck);
     // When nothing audible has a transcript, any sound in the main clips counts as speech.
-    const heard = ({ clip }: Span) => clip.volume > 0 && c.transcripts.has(clip.mediaId) || !!clip.secondary?.volume && c.transcripts.has(clip.secondary.mediaId ?? clip.mediaId);
-    const sidechain = ducking && !c.spans.some(heard);
+    const sidechain = ducking && !c.spans.some((s) => voices(s).some((v) => c.transcripts.has(v.id)));
     if (ducking) await duckCurve(speech, total, curve);
     const gain = lufs === undefined ? 0 : Math.max(-20, Math.min(30, VOICE_LUFS - lufs));
     // Many effects are mixed in batches, so the number of open files stays small.
