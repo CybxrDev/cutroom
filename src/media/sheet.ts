@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { FFMPEG, run } from "../core/ffmpeg.ts";
 import { download } from "./net.ts";
-import { cacheDir, hash } from "./search.ts";
+import { cacheDir, hash, inPairs, loadPreview } from "./preview.ts";
+import { findItem } from "./search.ts";
 import type { StockResult } from "./types.ts";
 import { verifyMedia } from "./verify.ts";
 
@@ -24,9 +25,13 @@ export async function previewSheet(results: StockResult[], o: { signal?: AbortSi
     const text = `drawtext=${font}text='${i + 1}':fontsize=34:fontcolor=white:box=1:boxcolor=black@0.8:boxborderw=8:x=10:y=10,drawtext=${font}text='${label}':fontsize=19:fontcolor=white:x=10:y=${H + 8}`;
     const fit = `scale=${W}:${H}:force_original_aspect_ratio=decrease,setsar=1,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=0x202020,pad=${W}:${H + LINE}:0:0:color=black`;
     try {
-      await download(r.previewUrl, raw, { maxBytes: 12e6, timeoutMs: 15_000, ...signal });
-      await verifyMedia(raw, o.signal);
-      await run(FFMPEG, ["-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file", "-i", raw, "-frames:v", "1", "-vf", `${fit},format=rgb24,${text}`, out], signal);
+      let picture: string | undefined = raw;
+      if (r.source === "giphy") { // may not be stored
+        await download(r.previewUrl, raw, { maxBytes: 12e6, timeoutMs: 15_000, ...signal });
+        await verifyMedia(raw, o.signal);
+      } else picture = await loadPreview(r, await findItem(r.ref).catch(() => undefined), o.signal);
+      if (!picture) throw new Error("no preview");
+      await run(FFMPEG, ["-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file", "-i", picture, "-frames:v", "1", "-vf", `${fit},format=rgb24,${text}`, out], signal);
     } catch {
       o.signal?.throwIfAborted();
       missing.push(i + 1);
@@ -35,9 +40,7 @@ export async function previewSheet(results: StockResult[], o: { signal?: AbortSi
     await rm(raw, { force: true });
   };
   try {
-    // Two at a time is the most Wikimedia allows for media.
-    const queue = shown.map((r, i) => [r, i] as const);
-    await Promise.all([1, 2].map(async () => { for (let next = queue.shift(); next; next = queue.shift()) await tile(...next); }));
+    await inPairs(shown, tile);
     const columns = Math.min(4, shown.length), part = join(tmp, "sheet.jpg"), file = join(cacheDir(), `sheet-${hash(shown.map((r) => r.ref).join("\n"))}.jpg`);
     await run(FFMPEG, ["-v", "error", "-nostdin", "-y", "-i", join(tmp, "%03d.png"), "-vf", `tile=${columns}x${Math.ceil(shown.length / columns)}:padding=6:margin=6`, "-frames:v", "1", "-q:v", "4", part], signal);
     await rename(part, file);

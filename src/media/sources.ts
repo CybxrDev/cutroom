@@ -28,6 +28,11 @@ const OpenverseItem = z.object({
   license: z.string(), license_version: z.string().nullish(), license_url: z.string().nullish(), width: n.nullish(), height: n.nullish(),
   tags: z.array(z.object({ name: z.string() })).nullish(), mature: z.boolean().nullish(), filetype: z.string().nullish(),
 });
+/** Openverse's own thumbnail service answers 424 for files hosted by Wikimedia, so those use Wikimedia's thumbnail. */
+const openversePreview = (x: { url: string; thumbnail: string }, width: number) => {
+  const m = /^(https:\/\/upload\.wikimedia\.org\/wikipedia\/commons)\/(\w\/\w\w)\/([^/?]+\.(?:jpe?g|png|webp))$/i.exec(x.url);
+  return m && width > 500 ? `${m[1]}/thumb/${m[2]}/${m[3]}/500px-${m[3]}` : x.thumbnail;
+};
 async function openverse(q: SourceQuery) {
   const { data, headers } = await getJson(`https://api.openverse.org/v1/images/?${params({
     q: terms(q.query).join(" "), page_size: 20, license_type: "commercial,modification", extension: "jpg,png,webp",
@@ -37,7 +42,7 @@ async function openverse(q: SourceQuery) {
     if (x.mature || !x.width || !x.height || x.filetype === "svg") return undefined;
     const free = x.license === "cc0" || x.license === "pdm";
     return {
-      source: "openverse", id: x.id, kind: "image", title: clean(x.title) || "Untitled", ...(x.creator && { author: clean(x.creator, 80) }), previewUrl: x.thumbnail, pageUrl: x.foreign_landing_url,
+      source: "openverse", id: x.id, kind: "image", title: clean(x.title) || "Untitled", ...(x.creator && { author: clean(x.creator, 80) }), previewUrl: openversePreview(x, x.width), pageUrl: x.foreign_landing_url,
       width: x.width, height: x.height, license: x.license === "cc0" ? "CC0 1.0" : free ? "Public domain" : `CC ${x.license.toUpperCase()} ${x.license_version ?? ""}`.trim(),
       ...(x.license_url && { licenseUrl: x.license_url }), creditRequired: !free, ...(x.license === "by-sa" && { notes: [SHARE_ALIKE] }),
       variants: [{ url: x.url, width: x.width, height: x.height }], tags: (x.tags ?? []).map((t) => t.name).join(" "),

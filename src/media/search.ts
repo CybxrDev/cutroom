@@ -1,18 +1,15 @@
-import { createHash } from "node:crypto";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { home } from "../core/paths.ts";
 import { readJson, writeJson } from "../core/store.ts";
 import { HttpError } from "./net.ts";
+import { cacheDir, hash, inPairs, loadPreview } from "./preview.ts";
 import { SOURCES } from "./sources.ts";
 import type { SourceQuery } from "./sources.ts";
 import { coverage, terms } from "./text.ts";
 import type { Item, Orientation, SearchOptions, SearchResponse, SourceName, StockKind, StockResult } from "./types.ts";
 
 const DAY = 86_400_000;
-export const cacheDir = () => join(home(), "cache", "stock");
-export const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 const Cached = z.object({ at: z.number(), items: z.array(z.custom<Item>((x) => typeof x === "object" && x !== null)) });
 const fresh = async (name: string) => {
   const c = await readJson(join(cacheDir(), `${name}.json`), Cached).catch(() => undefined); // a damaged cache is an empty one
@@ -121,12 +118,20 @@ export async function searchStock(o: SearchOptions): Promise<SearchResponse> {
   }));
   await Promise.all(calls);
   o.signal?.throwIfAborted();
-  const results = rank(lists, query, { orientation: o.orientation, minDuration: o.minDuration, limit });
+  let results = rank(lists, query, { orientation: o.orientation, minDuration: o.minDuration, limit });
   const items = new Map(lists.flat().map((i) => [refOf(i), i]));
   if (inMemory.size > 500) inMemory.clear();
   await mkdir(cacheDir(), { recursive: true });
   await prune();
   await Promise.all(results.map((r) => { const item = items.get(r.ref)!; return SOURCES[r.source].cache ? keep(`item-${hash(r.ref)}`, [item]) : void inMemory.set(r.ref, { at: Date.now(), item }); }));
+  // Loaded now, not by the sheet, so that a result nobody can look at is ranked last.
+  const blind = new Set<string>(), limitAll = AbortSignal.any([AbortSignal.timeout(30_000), ...(o.signal ? [o.signal] : [])]);
+  await inPairs(results.filter((r) => SOURCES[r.source].cache), async (r) => { if (!(await loadPreview(r, items.get(r.ref), limitAll))) blind.add(r.ref); });
+  o.signal?.throwIfAborted();
+  if (blind.size) {
+    results = [...results.filter((r) => !blind.has(r.ref)), ...results.filter((r) => blind.has(r.ref))];
+    warnings.push(`${blind.size} of ${results.length} results have no preview that could be loaded, so they are listed last. Prefer one you can see.`);
+  }
   const missing = kinds.filter((k) => !results.some((r) => r.kind === k));
   if (missing.length) warnings.push(`Nothing suitable for ${missing.join(", ")}. Use fewer or more common words that name what is visible${off.length ? `, or add a key for ${off.map((x) => x.source).join(", ")}` : ""}.`);
   else if (results.length < 3 && terms(query).length > 2) warnings.push("Few results. These sources need every word to match: try one or two words that name what is visible.");

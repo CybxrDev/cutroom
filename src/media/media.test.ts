@@ -87,6 +87,18 @@ test("a repeated search is answered from the cache", async () => {
   await searchStock({ query: "City  at night!", kinds: ["image"], orientation: "portrait" });
   assert.equal(calls.length, 0);
 });
+test("a dead preview falls back to the source picture; with neither, the result goes last and is reported", async () => {
+  const thumbnail = `${base}/dead.jpg`, wiki = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Barn.jpg";
+  hooks.json = () => ({ results: [
+    { ...openverse("p1", "Red barn", 1080, 1920), thumbnail, url: `${base}/dead.jpg` }, { ...openverse("p2", "Red barn door", 1080, 1920), thumbnail }, { ...openverse("p3", "Red barn roof", 1080, 1920), thumbnail, url: wiki }] });
+  hooks.resolve = async () => ["10.0.0.1"]; // Wikimedia cannot be reached here
+  const r = await searchStock({ query: "red barn", kinds: ["image"], sources: ["openverse"] });
+  assert.equal(r.results[0]!.id, "p2");
+  assert.equal(r.results.find((x) => x.id === "p3")!.previewUrl, "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Barn.jpg/500px-Barn.jpg");
+  assert.match(r.warnings.join(), /2 of 3 results have no preview/);
+  served = [];
+  assert.deepEqual([(await previewSheet(r.results)).missing, served], [[2, 3], []]); // nothing is tried twice
+});
 test("one failing source is a warning, and its pause is respected", async () => {
   hooks.json = (url) => { calls.push({ url, headers: {} }); if (url.hostname.includes("openverse")) throw new HttpError("api.openverse.org", 429, 600); return api(url); };
   const r = await searchStock({ query: "city night lights", kinds: ["image"] });
@@ -126,7 +138,7 @@ test("memes are found by feeling, and short clips are left out", async () => {
 });
 test("the preview sheet keeps every number, even without a picture", async () => {
   const { results } = await searchStock({ query: "city at night", kinds: ["image"], orientation: "portrait" });
-  const s = await previewSheet([...results, { ...results[0]!, previewUrl: "http://10.0.0.1/x.png" }]);
+  const s = await previewSheet([...results, { ...results[0]!, ref: "openverse:gone", previewUrl: "http://10.0.0.1/x.png" }]);
   assert.deepEqual([s.tiles.length, readFileSync(s.file).subarray(0, 2).toString("hex")], [results.length + 1, "ffd8"]);
   assert.ok(s.missing.includes(results.length + 1));
 });
