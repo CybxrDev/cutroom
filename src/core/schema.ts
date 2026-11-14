@@ -28,6 +28,10 @@ export const Media = z.object({
   id, path: z.string(), kind: z.enum(["video", "audio", "image"]), name: z.string(),
   duration: seconds, width: z.number().int().optional(), height: z.number().int().optional(),
   fps: z.number().optional(), hasAudio: z.boolean(), hdr: z.boolean().default(false),
+  /** Set when a file has more than one audio track, such as OBS with microphone and game apart. index counts audio tracks from 0. */
+  audioTracks: z.array(z.object({ index: z.number().int().min(0), title: z.string().optional() })).optional(),
+  /** The track analysis found the speech on; transcription uses it. */
+  voiceTrack: z.number().int().min(0).optional(),
   role: z.enum(["talking", "gameplay", "screen", "broll", "music", "sfx", "other"]).default("other"),
   attribution: z.object({
     source: z.string(), url: z.string().optional(), author: z.string().optional(),
@@ -48,6 +52,8 @@ export const Clip = z.object({
   id, mediaId: id, in: seconds, out: seconds,
   speed: z.number().min(0.25).max(8).default(1),
   volume: z.number().min(0).max(4).default(1),
+  /** Audio track index to volume, on top of volume. Unlisted tracks play at 1. When set, tracks are always mixed individually. */
+  trackVolumes: z.record(z.string().regex(/^\d{1,2}$/), z.number().min(0).max(4)).optional(),
   layout: Layout.default({ type: "fill", focus: "auto" }),
   /** Second picture for split and pip. Omit mediaId to reuse this clip's media. */
   secondary: z.object({ mediaId: id.optional(), in: seconds.optional(), volume: z.number().min(0).max(4).default(0) }).optional(),
