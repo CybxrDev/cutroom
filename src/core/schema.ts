@@ -65,10 +65,16 @@ export const Anchor = z.union([
   z.strictObject({ t: seconds }),
   z.strictObject({ clip: id, offset: z.number().default(0) }),
   /** Follows a spoken word; dropped with a warning if that word is cut. */
-  z.strictObject({ mediaId: id, word: z.string(), offset: z.number().default(0) }),
+  z.strictObject({ mediaId: id, word: z.string(), offset: z.number().default(0),
+    /** Which use of the word, when the footage appears more than once. Without it, or when that clip no longer has the word: the first use. */
+    clip: id.optional() }),
 ]);
 
-const overlayBase = { id, at: Anchor, duration: z.number().gt(0), layer: z.number().int().default(0) };
+const overlayBase = {
+  id, at: Anchor, duration: z.number().gt(0), layer: z.number().int().default(0),
+  /** The word the overlay was asked to last through. Duration is what plays; whoever changes the cut recomputes it from this. */
+  until: z.strictObject({ mediaId: id, word: z.string(), clip: id.optional() }).optional(),
+};
 export const Overlay = z.discriminatedUnion("type", [
   z.object({ ...overlayBase, type: z.literal("scene"), scene: id, props: z.record(z.string(), z.unknown()).default({}) }),
   z.object({
@@ -111,6 +117,8 @@ export const Note = z.object({
   id, start: seconds, end: seconds.optional(), rect: Rect.optional(), text: z.string().min(1),
   status: z.enum(["open", "addressed", "dismissed"]).default("open"),
   addressedIn: z.number().int().optional(), reply: z.string().optional(), createdAt: z.string(),
+  /** Set when the user changes the note, so an answer to the old wording can be refused. */
+  editedAt: z.string().optional(),
 });
 export const Version = z.object({ n: z.number().int().min(1), createdAt: z.string(), summary: z.string(), render: z.object({ file: z.string(), quality: z.enum(["draft", "final"]) }).optional() });
 export const Output = z.object({ id, title: z.string(), versions: z.array(Version) });

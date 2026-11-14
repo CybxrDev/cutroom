@@ -17,6 +17,23 @@ export const sourceToOutput = (s: Span, source: number) => s.start + (source - s
 export const outputToSource = (s: Span, out: number) => s.clip.in + (out - s.start) * s.clip.speed;
 
 export type OutputWord = Word & { mediaId: string; clipId: string; sourceStart: number };
+type Index = { byId: Map<string, Word>; mids: Float64Array; sorted: boolean };
+const indexes = new WeakMap<Word[], Index>();
+/** Transcripts are never changed in place, so each is indexed once. */
+function indexOf(words: Word[]): Index {
+  let x = indexes.get(words);
+  if (!x) {
+    const mids = Float64Array.from(words, (w) => (w.start + w.end) / 2);
+    indexes.set(words, x = { byId: new Map(words.map((w) => [w.id, w])), mids, sorted: mids.every((m, i) => i === 0 || m >= mids[i - 1]!) });
+  }
+  return x;
+}
+function wordsBetween(words: Word[], from: number, to: number): Word[] {
+  const { mids, sorted } = indexOf(words);
+  if (!sorted) return words.filter((_, i) => mids[i]! >= from && mids[i]! < to);
+  const first = (t: number) => { let a = 0, b = mids.length; while (a < b) { const m = (a + b) >> 1; if (mids[m]! < t) a = m + 1; else b = m; } return a; };
+  return words.slice(first(from), first(to));
+}
 /** The one source whose speech carries a clip: the louder of its two, preferring one that has words. Muted sources never count. */
 function speech(clip: Clip, transcripts: Map<string, Transcript>) {
   const two = clip.layout.type === "split" || clip.layout.type === "pip" ? clip.secondary : undefined;
@@ -27,26 +44,37 @@ function speech(clip: Clip, transcripts: Map<string, Transcript>) {
     .filter((s) => s.volume > 0 && s.words.length)
     .sort((a, b) => b.volume - a.volume)[0];
 }
+/** Media ids whose transcripts this edit needs, including separate facecams. */
+export const spokenMedia = (t: Timeline) => [...new Set(t.main.flatMap((c) => [c.mediaId, ...(c.secondary?.mediaId ? [c.secondary.mediaId] : [])]))];
 /** Audible words that survive the cut, in output time. A word belongs to a clip when its midpoint is inside. */
 export function outputWords(t: Timeline, transcripts: Map<string, Transcript>): OutputWord[] {
   return clipSpans(t).flatMap((s) => {
     const from = speech(s.clip, transcripts);
     if (!from) return [];
-    return from.words
-      .filter((w) => { const mid = (w.start + w.end) / 2 - from.shift; return mid >= s.clip.in && mid < s.clip.out; })
-      .map((w) => ({
-        ...w, mediaId: from.mediaId, clipId: s.clip.id, sourceStart: w.start,
-        start: Math.max(s.start, sourceToOutput(s, w.start - from.shift)), end: Math.min(s.end, sourceToOutput(s, w.end - from.shift)),
-      }));
+    return wordsBetween(from.words, s.clip.in + from.shift, s.clip.out + from.shift).map((w) => ({
+      ...w, mediaId: from.mediaId, clipId: s.clip.id, sourceStart: w.start,
+      start: Math.max(s.start, sourceToOutput(s, w.start - from.shift)), end: Math.min(s.end, sourceToOutput(s, w.end - from.shift)),
+    }));
+  });
+}
+/** Every use of one word in the edit, in output order. */
+export function wordUses(t: Timeline, mediaId: string, word: string, transcripts: Map<string, Transcript>): { clipId: string; start: number; end: number }[] {
+  const w = transcripts.get(mediaId) && indexOf(transcripts.get(mediaId)!.words).byId.get(word);
+  if (!w) return [];
+  return clipSpans(t).flatMap((s) => {
+    if (s.clip.mediaId !== mediaId && s.clip.secondary?.mediaId !== mediaId) return [];
+    const from = speech(s.clip, transcripts), mid = (w.start + w.end) / 2 - (from?.shift ?? 0);
+    if (from?.mediaId !== mediaId || mid < s.clip.in || mid >= s.clip.out) return [];
+    return [{ clipId: s.clip.id, start: Math.max(s.start, sourceToOutput(s, w.start - from.shift)), end: Math.min(s.end, sourceToOutput(s, w.end - from.shift)) }];
   });
 }
 /** Output time for an anchor, or undefined when its clip or word is no longer in the edit. */
 export function resolveAnchor(t: Timeline, at: Anchor, transcripts: Map<string, Transcript>): number | undefined {
   if ("t" in at) return at.t;
-  if ("clip" in at) {
-    const s = clipSpans(t).find((x) => x.clip.id === at.clip);
-    return s && Math.max(0, s.start + at.offset);
+  if ("word" in at) {
+    const uses = wordUses(t, at.mediaId, at.word, transcripts), use = uses.find((u) => u.clipId === at.clip) ?? uses[0];
+    return use && Math.max(0, use.start + at.offset);
   }
-  const w = outputWords(t, transcripts).find((x) => x.mediaId === at.mediaId && x.id === at.word);
-  return w && Math.max(0, w.start + at.offset);
+  const s = clipSpans(t).find((x) => x.clip.id === at.clip);
+  return s && Math.max(0, s.start + at.offset);
 }

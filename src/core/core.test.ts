@@ -60,3 +60,36 @@ test("captions follow a separate facecam when it is the voice", () => {
   assert.deepEqual(said(clip(0, 0)), []);
   assert.deepEqual(said(clip(0.3, 1, "fit")), [["npc", "game", 0.5]]);
 });
+test("a word used twice resolves to the clip the anchor names", () => {
+  const twice = Timeline.parse({ ...tl, main: [{ id: "tease", mediaId: "m", in: 2, out: 4 }, { id: "x", mediaId: "m", in: 10, out: 12 }, { id: "body", mediaId: "m", in: 2, out: 6 }] });
+  const at = (clip?: string) => time.resolveAnchor(twice, { mediaId: "m", word: "w1", offset: 0, ...(clip && { clip }) }, tr);
+  assert.deepEqual([at("body"), at("tease"), at(), at("gone")], [5, 1, 1, 1]);
+  assert.deepEqual(time.wordUses(twice, "m", "w1", tr).map((u) => u.clipId), ["tease", "body"]);
+});
+test("a revision made from an outdated version is refused", async () => {
+  const p = await store.createProject("race"), { outputId } = await store.createOutput(p.id, "Short", tl, "first");
+  const both = await Promise.allSettled([1, 2].map(() => store.addVersion(p.id, outputId, tl, "edit", 1)));
+  assert.deepEqual(both.map((x) => x.status).sort(), ["fulfilled", "rejected"]);
+  assert.equal((await store.getProject(p.id)).outputs[0]!.versions.length, 2);
+});
+test("an hour of words with 600 clips and 60 anchors resolves quickly and like a plain search", () => {
+  const words = Array.from({ length: 9500 }, (_, i) => ({ id: `w${i}`, text: "x", start: i * 0.37, end: i * 0.37 + 0.3 }));
+  const big = new Map([["m", { mediaId: "m", language: "en", model: "x", phrases: [], words }]]);
+  const long = Timeline.parse({ ...tl, main: Array.from({ length: 600 }, (_, i) => ({ id: `c${i}`, mediaId: "m", in: i * 5, out: i * 5 + 4 })) });
+  const t0 = performance.now(), out = time.outputWords(long, big);
+  for (let i = 0; i < 60; i++) { const id = out[i * 100]!.id; assert.equal(time.resolveAnchor(long, { mediaId: "m", word: id, offset: 0 }, big), out.find((w) => w.id === id)!.start); }
+  assert.ok(performance.now() - t0 < 400, `${performance.now() - t0}ms`);
+  assert.equal(out.length, words.filter((w) => { const m = (w.start + w.end) / 2; return m < 3000 && m % 5 < 4; }).length);
+});
+test("a process killed while holding a lock does not block others or lose updates", async () => {
+  const { spawn } = await import("node:child_process");
+  const p = await store.createProject("crash"), url = (f: string) => JSON.stringify(new URL(f, import.meta.url).href);
+  const holder = spawn(process.execPath, ["--input-type=module", "-e", `const s=await import(${url("./store.ts")});s.serialize("project:${p.id}",()=>{console.log("held");return new Promise(()=>{setInterval(()=>{},1e3)})})`], { stdio: ["ignore", "pipe", "ignore"] });
+  await new Promise((r) => holder.stdout.once("data", r));
+  const { run } = await import("./ffmpeg.ts");
+  const code = `const s=await import(${url("./store.ts")});for(let i=0;i<10;i++)await s.updateProject("${p.id}",x=>{x.rules.push("r")})`;
+  const writers = [1, 2, 3, 4].map(() => run(process.execPath, ["--input-type=module", "-e", code]));
+  setTimeout(() => holder.kill("SIGKILL"), 300);
+  await Promise.all(writers);
+  assert.equal((await store.getProject(p.id)).rules.length, 40);
+});

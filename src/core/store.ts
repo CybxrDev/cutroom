@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { z } from "zod";
+import { takeLock } from "./lock.ts";
 import { home, outputDir, projectDir, versionName, analysisDir } from "./paths.ts";
 import { Note, Project, Timeline, Transcript } from "./schema.ts";
 import type { Media, Output } from "./schema.ts";
@@ -21,22 +22,10 @@ export async function readJson<S extends z.ZodType>(file: string, schema: S): Pr
   return schema.parse(JSON.parse(raw));
 }
 
-/** Lock directories are refreshed while held, so an old one means its owner died. */
-const STALE_MS = 10_000;
 async function withFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const lock = join(home(), ".locks", key.replace(/[^\w-]+/g, "_"));
-  await mkdir(dirname(lock), { recursive: true });
-  for (const deadline = Date.now() + 30_000; ;) {
-    try { await mkdir(lock); break; } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      const age = await stat(lock).then((x) => Date.now() - x.mtimeMs, () => 0);
-      if (age > STALE_MS) { await rm(lock, { recursive: true, force: true }); continue; }
-      if (Date.now() > deadline) throw new Error("Another Cutroom process is holding this project. Try again shortly.");
-      await new Promise((r) => setTimeout(r, 25));
-    }
-  }
-  const beat = setInterval(() => { const now = new Date(); utimes(lock, now, now).catch(() => {}); }, 2_000);
-  try { return await fn(); } finally { clearInterval(beat); await rm(lock, { recursive: true, force: true }); }
+  const deadline = Date.now() + 30_000;
+  const release = await takeLock(key, { pollMs: 15, onWait: () => { if (Date.now() > deadline) throw new Error("Another Cutroom process is holding this project. Try again shortly."); } });
+  try { return await fn(); } finally { release(); }
 }
 /** Serializes read-modify-write per key, across the several server processes that different harnesses may start. */
 const chains = new Map<string, Promise<unknown>>();
@@ -98,12 +87,14 @@ export async function createOutput(p: string, title: string, timeline: Timeline,
   await updateProject(p, (pr) => { id = unique(slug(title), pr.outputs.map((o) => o.id)); pr.outputs.push({ id, title, versions: [] }); });
   return { outputId: id, version: await addVersion(p, id, timeline, summary) };
 }
-/** Versions are immutable: every edit is a new one. Returns its number. */
-export async function addVersion(p: string, o: string, timeline: Timeline, summary: string): Promise<number> {
+/** Versions are immutable: every edit is a new one. Returns its number. Pass `after` (the latest version the edit knew of) to refuse when someone else has added one since. */
+export async function addVersion(p: string, o: string, timeline: Timeline, summary: string, after?: number): Promise<number> {
   const valid = Timeline.parse(timeline);
   let n = 0;
   await serialize(`output:${p}/${o}`, async () => {
-    n = (getOutput(await getProject(p), o).versions.at(-1)?.n ?? 0) + 1;
+    const latest = getOutput(await getProject(p), o).versions.at(-1)?.n ?? 0;
+    if (after !== undefined && latest !== after) throw new Error(`Version ${latest} of "${o}" was made while this change was being prepared from version ${after}. Nothing was saved. Read version ${latest}, then apply the change to it.`);
+    n = latest + 1;
     await writeJson(timelineFile(p, o, n), valid);
     await updateProject(p, (pr) => { getOutput(pr, o).versions.push({ n, createdAt: new Date().toISOString(), summary }); });
   });
