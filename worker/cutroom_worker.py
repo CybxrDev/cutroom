@@ -10,6 +10,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -67,7 +68,9 @@ def threshold(env, speech):
         loud = float(np.percentile(near[v], 80)) if v.sum() > 100 else everywhere
         points.append(at)
         levels.append(floor + max(3.0, 0.3 * (loud - floor)))
-    return np.interp(np.arange(len(env)), points, levels).astype(np.float32)
+    out = np.interp(np.arange(len(env)), points, levels).astype(np.float32)
+    # Without a voice to compare with, only real quiet counts: steady wind or music is not silence.
+    return out if voiced.any() else np.minimum(out, -45)
 
 
 def runs(mask):
@@ -198,8 +201,9 @@ def model_path(repo):
         sys.exit(f"could not download the speech model {repo}. Check the internet connection and the model name, then retry. ({type(e).__name__})")
 
 
-# Written the way we want to be answered: Whisper then keeps hesitations and restarts instead of tidying them.
-VERBATIM = "Um, so, uh, I was, I was gonna say, like, hmm... Okay, um, let me, let me start again."
+# Whisper copies the style of its prompt, so this one makes it keep hesitations. It also makes it loop or skip
+# speech now and then, which is why hear() checks the result. Keep it short and free of repeats.
+VERBATIM = "Um, uh, okay, so, hmm."
 
 
 def transcribe(path, audio_file, model):
@@ -217,29 +221,47 @@ def transcribe(path, audio_file, model):
     whisper.encoder = Remember(whisper.encoder)
     env = envelope(pcm)
     packed = windows(speech, env)
-    results, language, done = {}, None, 0.0
     lengths = [sum(e - s for s, e in p) for p in packed]
-    # The fullest window goes first: it gives the most reliable language guess for the rest.
-    for i in sorted(range(len(packed)), key=lambda k: (k != int(np.argmax(lengths)), k)):
-        sound = np.concatenate([as_float(pcm[int(s * SR):int(e * SR)]) for s, e in packed[i]])
-        if language is None:
-            language = detect_language(sound, whisper)
+    sound = lambda pieces: np.concatenate([as_float(pcm[int(s * SR):int(e * SR)]) for s, e in pieces])
+    sounding = np.zeros(len(env), bool)
+    for s, e in speech:
+        sounding[int(s * 100):int(e * 100)] = True
+    sounding &= env >= threshold(env, speech)
+    # The fullest window gives the most reliable language guess for the whole file.
+    language = detect_language(sound(packed[int(np.argmax(lengths))]), whisper)
+
+    def attempt(pieces, prompt, temperatures):
         r = mlx_whisper.transcribe(
-            sound, path_or_hf_repo=repo, language=language, word_timestamps=True, condition_on_previous_text=False,
-            initial_prompt=VERBATIM if language == "en" else None)
-        found = results[i] = []
-        for w in (w for s in r["segments"] if believable(s) for w in s["words"]):
-            text, end = w["word"].strip(), to_source(packed[i], w["end"], True)
-            if not text:
-                continue
+            sound(pieces), path_or_hf_repo=repo, language=language, word_timestamps=True, condition_on_previous_text=False,
+            temperature=temperatures, initial_prompt=prompt)
+        said = [w for s in r["segments"] if believable(s) for w in s["words"] if w["word"].strip()]
+        found = []
+        for w in said:
+            text, end = w["word"].strip(), to_source(pieces, w["end"], True)
             if found and w["word"][0] == "-" and len(text) > 1:  # "behind", "-the", "-scenes" is one word
                 found[-1]["text"] += text
                 found[-1]["end"] = end
                 continue
-            found.append({"text": text, "start": to_source(packed[i], w["start"]), "end": end, "confidence": min(1.0, float(w["probability"]))})
-        done += lengths[i]
+            found.append({"text": text, "start": to_source(pieces, w["start"]), "end": end, "confidence": min(1.0, float(w["probability"]))})
+        return missed(found, pieces, sounding) + (5 if crammed(said) else 0), found
+
+    def hear(pieces, whole=True):
+        """The first answer that accounts for all the voice in the window, else the best of several."""
+        tries = []
+        if language == "en" and whole:
+            tries.append(attempt(pieces, VERBATIM, (0.0,)))
+        if not tries or tries[-1][0] > 1.2:
+            tries.append(attempt(pieces, None, (0.0, 0.2, 0.4, 0.6)))
+        if tries[-1][0] > 1.2 and whole and sum(e - s for s, e in pieces) > 6:
+            halves = [hear(half, whole=False) for half in split(pieces, env)]
+            tries.append((max(h[0] for h in halves), halves[0][1] + halves[1][1]))
+        return min(tries, key=lambda t: t[0])
+
+    words, done = [], 0.0
+    for pieces, length in zip(packed, lengths):
+        words += hear(pieces)[1]
+        done += length
         progress(done / sum(lengths))
-    words = [w for i in sorted(results) for w in results[i]]
     if not os.environ.get("CUTROOM_RAW_WORDS"):  # for measuring what refine() gains
         words = [w for w in words if plausible(w)]
         words = refine(words, env, threshold(env, speech), speech)
@@ -275,7 +297,15 @@ def detect_language(sound, model):
     return max(scores[0], key=scores[0].get)
 
 
+# What Whisper says when it hears nothing it knows: phrases that ended many of its training videos.
+BOILERPLATE = {"thank you", "thanks for watching", "thank you for watching", "thank you so much for watching", "you", "bye", "bye bye",
+               "please subscribe", "subtitles by the amara org community", "music", "applause"}
+
+
 def believable(segment):
+    said = re.sub(r"[^a-z]+", " ", segment["text"].lower()).strip()
+    if said in BOILERPLATE and min((w["probability"] for w in segment["words"]), default=0) < 0.4:
+        return False
     if segment["compression_ratio"] > 2.6:  # a loop
         return False
     return not (segment["no_speech_prob"] > 0.6 and segment["avg_logprob"] < -0.7)
@@ -288,7 +318,7 @@ def refine(words, env, thr, speech):
     """Moves word edges onto the sound: out of silence, and to the dip between joined words."""
     if not words:
         return words
-    words = spread(words)
+    words = within_speech(spread(words), speech)
     n, quiet = len(env), env < thr
     for a, b in runs(~quiet):
         if b - a <= 3 and a > 0 and b < n:
@@ -339,11 +369,22 @@ def refine(words, env, thr, speech):
         # Neither word may lose more than 40% of its length to the other.
         lo = starts[i] + math.ceil(0.6 * 100 * (words[i]["end"] - words[i]["start"]))
         hi = guess + 1 + int(0.4 * 100 * (words[i + 1]["end"] - words[i + 1]["start"]))
+        apart = starts[i + 1] - ends[i] > 15
         gap = pause(a, b, guess, lo, hi)
-        if gap:
+        # When the words already stand apart, only a quiet stretch covering the whole gap is better evidence;
+        # a dip in background music is not.
+        if gap and (not apart or (gap[0] <= ends[i] + 10 and gap[1] >= starts[i + 1] - 10)):
             ends[i], starts[i + 1] = gap
             continue
-        if starts[i + 1] - ends[i] > 15:  # noise or music in the gap: trust the model
+        if apart:
+            while ends[i] > a + 1 and quiet[ends[i] - 1]:
+                ends[i] -= 1
+            while starts[i + 1] < b and quiet[starts[i + 1]]:
+                starts[i + 1] += 1
+            x, y = ends[i], starts[i + 1]
+            if 0 < y - x < 40 and voiced[x:y].all() and quiet[x:y].mean() < 0.3:
+                # Sound between two words belongs to them, not to a pause: meet at its quietest point.
+                ends[i] = starts[i + 1] = x + int(np.argmin(env[x:y]))
             continue
         lo, hi = max(a + 1, guess - 5, lo), min(b, guess + 6, hi)
         if hi > lo:
@@ -374,6 +415,58 @@ def spread(words):
         a["end"] = b["start"] = s + (e - s) * len(a["text"]) / (len(a["text"]) + len(b["text"]))
         b["end"] = e
     return words
+
+
+def within_speech(words, speech):
+    """Trims a word that was stretched across a pause to the stretch of voice it mostly lies in.
+    This is what places edges when music under the voice hides the silence."""
+    out = []
+    for w in words:
+        s, e = w["start"] + LAG, w["end"] + LAG
+        overlap, a, b = max(((min(e, b) - max(s, a), a, b) for a, b in speech), default=(0, s, e))
+        if overlap > 0:
+            s, e = max(s, a), min(e, b)
+        out.append({**w, "start": s - LAG, "end": e - LAG})
+    return out
+
+
+def crammed(words):
+    """Several words in a row with no length: the text was made up, or part of the sound was skipped."""
+    row = 0
+    for w in words:
+        row = row + 1 if w["end"] - w["start"] < 0.03 else 0
+        if row == 3:
+            return True
+    return False
+
+
+def missed(words, pieces, sounding):
+    """Longest stretch of voice, in seconds, that no word accounts for."""
+    open_ = np.zeros(len(sounding), bool)
+    for s, e in pieces:
+        open_[int(s * 100):int(e * 100)] = sounding[int(s * 100):int(e * 100)]
+    for w in words:  # a word stretched over other speech covers only its end
+        open_[max(0, int(max(w["start"], w["end"] - 1.2) * 100) - 10):int(w["end"] * 100) + 25] = False
+    longest = run = still = 0
+    for on in open_[int(pieces[0][0] * 100):int(pieces[-1][1] * 100)].tolist():
+        if on:
+            run, still = run + 1, 0
+        else:
+            still += 1
+            if still > 30:
+                run = 0
+        longest = max(longest, run)
+    return longest / 100
+
+
+def split(pieces, env):
+    """Two halves of a window, cut at the quietest instant near its middle."""
+    frames = np.concatenate([np.arange(int(s * 100), min(len(env), int(e * 100))) for s, e in pieces])
+    a, b = int(len(frames) * 0.3), int(len(frames) * 0.7)
+    cut = frames[a + int(np.argmin(np.convolve(env[frames[a:b]], np.ones(9) / 9, "same")[4:-4])) + 4] / 100
+    left = [[s, min(e, cut)] for s, e in pieces if s < cut]
+    right = [[max(s, cut), e] for s, e in pieces if e > cut]
+    return left, right
 
 
 def plausible(word):

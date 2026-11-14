@@ -30,6 +30,7 @@ test("reworded retakes of a long line are found", () => {
 });
 test("false starts join the finished line", () => {
   assert.deepEqual(groups("So the first thing I ~0.8 The first thing I want to talk about is sound. ~1 Sound matters more than picture."), [[0, 1]]);
+  assert.deepEqual(groups("So today I want to. ~1 So today I want to show you my editor."), [[0, 1]]);
   assert.deepEqual(groups("This inventory sys- ~0.6 This inventory system was the hardest part."), [[0, 1]]);
   assert.deepEqual(groups("I want to I want to show you the final boss."), [[0, 1]]);
   assert.deepEqual(groups("We shipped the- we shipped the update on Friday."), [[0, 1]]);

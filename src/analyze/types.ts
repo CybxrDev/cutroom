@@ -19,7 +19,8 @@ export const Analysis = z.object({
 export type Analysis = z.infer<typeof Analysis>;
 
 export type AnalyzeOptions = {
-  /** "turbo" (default), "small" (faster, less accurate) or a full mlx-community repo id. Omitted: an existing transcript is kept whatever model made it. */
+  /** "turbo" (default), "small" (faster, less accurate) or a full mlx-community repo id. Omitted: an existing transcript is kept whatever model made it.
+   * Changing models numbers the words afresh, so overlays anchored to words in earlier edits may move or vanish. */
   model?: string;
   signal?: AbortSignal;
   report?: (progress: number, stage?: string) => void;

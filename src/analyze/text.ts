@@ -11,6 +11,8 @@ const STOP = new Set(("a an the and or but so if then than that this these those
   + "gonna going go get got let let's lets also actually basically kind sort thing things know mean think want said say right much more most").split(" "));
 /** Openers that change freely between attempts. */
 const OPENER = new Set("so okay ok and but well now alright right yeah yes no like hey hi guys anyway actually again sorry wait".split(" "));
+/** A line ending here was abandoned, even when the recognizer closed it with a full stop. */
+const DANGLING = new Set("a an the and or but so if of to for with from my your our their his her its i we they is are was were because gonna like".split(" "));
 const DIGITS: Record<string, string> = { zero: "0", one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9", ten: "10" };
 
 const bare = (s: string) => s.toLowerCase().replace(/’/g, "'").replace(/[^\p{L}\p{N}'-]+/gu, "").replace(/^['-]+|['-]+$/g, "");
@@ -131,7 +133,7 @@ export function groupTakes(phrases: Phrase[], words: Word[]): Phrase[] {
     let from = 0;
     while (from < all.length - 2 && OPENER.has(all[from]!)) from++;
     const last = spoken.at(-1);
-    return { words: all.slice(from), start: p.start, end: p.end, whole: !!last && endsSentence(last.text) && !brokenOff(last.text) };
+    return { words: all.slice(from), start: p.start, end: p.end, whole: !!last && endsSentence(last.text) && !brokenOff(last.text) && !DANGLING.has(bare(last.text)) };
   });
   const root = lines.map((_, i) => i);
   const find = (i: number): number => (root[i] === i ? i : (root[i] = find(root[i]!)));
