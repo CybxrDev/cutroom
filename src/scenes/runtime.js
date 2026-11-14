@@ -12,7 +12,7 @@
   const collect = () => { for (const a of document.getAnimations()) { if (!animations.has(a)) { a.pause(); animations.add(a); } } };
   const settle = async () => {
     await Promise.all([...document.fonts].map((f) => f.load().catch(() => {})));
-    await Promise.all([...document.images].map((i) => i.decode().catch(() => warnings.add(`could not load image ${i.getAttribute("src")}`))));
+    await Promise.all([...document.images].filter((i) => i.getAttribute("src")).map((i) => i.decode().catch(() => warnings.add(`could not load image ${i.getAttribute("src")}`))));
   };
   const seek = (t) => {
     now = t;

@@ -133,6 +133,14 @@ test("captions follow words, and a second render reuses everything", async () =>
   assert.ok(!first.some((f) => f.startsWith(".")), "temporary files remain");
 });
 
+test("a separate facecam in pip supplies the captions", async () => {
+  const t = make({ main: [{ id: "a", mediaId: "rb", in: 0, out: 2, layout: { type: "pip", rect: { x: 0.6, y: 0.1, w: 0.3, h: 0.2 } }, secondary: { mediaId: "m", in: 0.9, volume: 1 } }], captions: {} });
+  const s = await renderStill(id, t, 0.3, { quality: "final" }), bare = await renderStill(id, { ...t, captions: { ...t.captions, enabled: false } }, 0.3, { quality: "final" });
+  assert.deepEqual(s.warnings, []);
+  const { stderr } = await ffmpeg(["-i", s.file, "-i", bare.file, "-lavfi", "crop=iw:ih/3:0:ih*0.6,format=gray[a];[1:v]crop=iw:ih/3:0:ih*0.6,format=gray[b];[a][b]psnr", "-f", "null", "-"]);
+  assert.ok(Number(/average:([\d.]+)/.exec(stderr)?.[1]) < 25, "no caption is visible");
+});
+
 test("face tracking holds still, follows real movement and jumps at cuts", () => {
   const face = (t: number, x: number) => ({ t, x: x - 0.05, y: 0.3, w: 0.1, h: 0.2, score: 1 });
   const track = (f: (t: number) => number, cuts: number[] = []) => ({ mediaId: "m", step: 0.2, cuts, samples: Array.from({ length: 50 }, (_, i) => face(i * 0.2, f(i * 0.2))) });

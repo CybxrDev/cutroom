@@ -223,7 +223,7 @@ function clipPicture(g: Graph, span: Span): string {
   return g.one(out, zoomFilter(`(${z.from}+${n4(z.to - z.from)}*${ease(z.ease, p, total / rate)})`, 0.5, 0.5));
 }
 
-const TRANSITIONS = { fade: "fade", slide: "slideleft", wipe: "smoothleft", zoom: "zoomin", flash: "fadewhite" } as const;
+const TRANSITIONS = { fade: "fade", slide: "slideleft", wipe: "smoothleft", zoom: "fade", flash: "fadewhite" } as const;
 
 function mediaLayer(g: Graph, base: string, l: Layer & { kind: "media" }): string {
   const { overlay: o } = l, { width: W, height: H, rate, fps } = g.c, src = source(g.c, o.mediaId);
@@ -301,7 +301,14 @@ export function segmentGraph(c: VideoContext, s: Segment): SegmentGraph {
   if (s.from) {
     const total = Math.max(1, Math.round(s.span.clip.transitionIn!.duration * c.rate));
     const a = s.from === "black" ? g.add([], `color=black:s=${c.width}x${c.height}:r=${c.fps}:d=${n4(g.frames / c.rate + 1)},format=yuv420p,trim=end_frame=${g.frames},settb=1/90000`)[0]! : clipPicture(g, s.from);
-    v = g.add([a, v], `xfade=transition=${TRANSITIONS[s.span.clip.transitionIn!.type]}:duration=${n4(Math.min(total, g.frames) / c.rate)}:offset=0`)[0]!;
+    let before = a;
+    if (s.span.clip.transitionIn!.type === "zoom") {
+      // Both pictures push forward while they cross; ffmpeg's own zoom passes through a flat single-colour frame.
+      const p = `(on/${Math.max(1, g.frames - 1)})`;
+      before = g.one(a, zoomFilter(`(1+0.6*${p}*${p})`, 0.5, 0.5));
+      v = g.one(v, zoomFilter(`(1+0.35*pow(1-${p},2))`, 0.5, 0.5));
+    }
+    v = g.add([before, v], `xfade=transition=${TRANSITIONS[s.span.clip.transitionIn!.type]}:duration=${n4(Math.min(total, g.frames) / c.rate)}:offset=0`)[0]!;
   }
   for (const l of c.layers) {
     if (l.startFrame >= s.endFrame || l.endFrame <= s.startFrame) continue;
