@@ -1,0 +1,80 @@
+/** The simple forms a caller writes. They are turned into a timeline by build.ts. Kept flat: some clients mishandle nested unions. */
+import { z } from "zod";
+import { SFX } from "../render/sfx.ts";
+
+/** Seconds, or a phrase or word id. Numbers sent as text are fine. */
+export const When = z.union([z.number(), z.string()]);
+const Box = z.array(z.number().min(0).max(1)).length(4);
+
+export const ClipForm = z.strictObject({
+  media: z.string().optional().describe("Media id such as m1. Default: same as the previous clip"),
+  from: When.optional().describe('Phrase or word id ("p12", "w340"), or source seconds'),
+  to: When.optional().describe("End, inclusive for ids. Default: the end of `from`'s phrase or word"),
+  tighten: z.boolean().optional().describe("Cut fillers and long pauses inside. Default: true for ids, false for seconds"),
+  speed: z.number().min(0.25).max(8).optional(),
+  volume: z.number().min(0).max(4).optional(),
+  game_volume: z.number().min(0).max(4).optional().describe("Lowers the game against the voice in one recording that keeps them on separate audio tracks. For a separate game file use second.volume"),
+  zoom: z.string().optional().describe('"in" or "out" (slow), "punch" (closer), "snap" (quick jump closer), "none", or scales such as "1-1.4"'),
+  transition: z.enum(["none", "fade", "slide", "wipe", "zoom", "flash"]).optional().describe("Into this clip. Default none: a hard cut"),
+  layout: z.enum(["fill", "fit", "split", "pip"]).optional().describe("fill: crop to the frame, following the face. fit: whole picture on a blurred background. split: this clip above (or left of) `second`. pip: this clip as a small inset over `second`, for a facecam over gameplay"),
+  second: z.strictObject({
+    media: z.string().optional().describe("Default: this clip's own file, in sync"),
+    from: z.number().min(0).optional().describe("Source seconds. Default: carry on from the previous clip that used it"),
+    crop: Box.optional(), volume: z.number().min(0).max(4).optional().describe("Default: low under speech"),
+  }).optional().describe("The other picture, for split and pip"),
+  crop: Box.optional().describe("Region of this clip to show in split or pip, as [x, y, width, height] from 0 to 1"),
+  box: Box.optional().describe("Where the pip inset sits in the frame"),
+  ratio: z.number().min(0.2).max(0.8).optional().describe("Share of a split this clip gets"),
+  focus: z.array(z.number().min(0).max(1)).length(2).optional().describe("Fixed crop centre [x, y] for fill, instead of the face"),
+});
+export type ClipForm = z.infer<typeof ClipForm>;
+
+const at = When.describe('When: "p12" or "w340" (as it is said), "c3" (clip start), either with an offset like "p12+0.5", or output seconds');
+export const OverlayForm = z.strictObject({
+  scene: z.string().optional().describe("Scene id from `library`. Give scene or media"),
+  props: z.record(z.string(), z.unknown()).optional().describe("Scene props"),
+  media: z.string().optional().describe("Media id, for b-roll or an image"),
+  at,
+  until: When.optional().describe("End, same forms as at: the end of that phrase, word or clip. Or give seconds"),
+  seconds: z.number().positive().optional(),
+  from: z.number().min(0).optional().describe("Media start, in source seconds"),
+  box: Box.optional().describe("[x, y, width, height] from 0 to 1. Default: full frame"),
+  fit: z.enum(["cover", "contain"]).optional(),
+  motion: z.enum(["none", "push-in", "pull-out", "pan"]).optional(),
+  enter: z.enum(["cut", "fade", "pop", "slide"]).optional(), exit: z.enum(["cut", "fade", "pop", "slide"]).optional(),
+  volume: z.number().min(0).max(4).optional().describe("Default 0: silent"),
+  layer: z.number().int().optional(),
+});
+export type OverlayForm = z.infer<typeof OverlayForm>;
+export const MusicForm = z.strictObject({
+  media: z.string(), at: When.optional().describe("Default 0"), from: z.number().min(0).optional(), seconds: z.number().positive().optional().describe("Default: to the end"),
+  volume: z.number().min(0).max(2).optional().describe("Default 0.25"), duck: z.boolean().optional().describe("Lower it under speech. Default true"), fade: z.number().min(0).optional(),
+});
+export type MusicForm = z.infer<typeof MusicForm>;
+export const SfxForm = z.strictObject({ sound: z.string().describe(`${SFX.join(", ")}, or a media id`), at, volume: z.number().min(0).max(4).optional() });
+export type SfxForm = z.infer<typeof SfxForm>;
+export const CaptionsForm = z.strictObject({
+  enabled: z.boolean().optional(), preset: z.string().optional().describe("Caption scene from `library`"),
+  position: z.enum(["top", "middle", "lower"]).optional(), max_words: z.number().int().min(1).max(12).optional(),
+  hide_fillers: z.boolean().optional(),
+  emphasize: z.array(z.string()).optional().describe("Spoken words or word ids to highlight"),
+  fix: z.record(z.string(), z.string()).optional().describe('Spelling fixes, by word id or by misheard word: {"w12": "Cutroom", "cutrum": "Cutroom"}'),
+});
+export type CaptionsForm = z.infer<typeof CaptionsForm>;
+
+export const OPS = ["insert", "replace", "remove", "move", "trim", "cut", "change", "add", "set"] as const;
+export const Operation = z.strictObject({
+  op: z.enum(OPS),
+  ids: z.array(z.string()).optional().describe('Clip, overlay, music or sfx ids. "c3" means the whole clip with all its pieces'),
+  after: z.string().optional().describe('A clip id, "start" or "end"'),
+  clips: z.array(ClipForm).optional(),
+  from: When.optional(), to: When.optional(),
+  start: z.number().optional(), end: z.number().optional(),
+  overlays: z.array(OverlayForm).optional(), music: z.array(MusicForm).optional(), sfx: z.array(SfxForm).optional(),
+  set: z.record(z.string(), z.unknown()).optional(),
+});
+export type Operation = z.infer<typeof Operation>;
+export const SetEdit = z.strictObject({
+  style: z.string().optional(), format: z.string().optional(), captions: CaptionsForm.optional(),
+  denoise: z.boolean().optional(), loudness: z.number().min(-30).max(-8).optional(),
+});
