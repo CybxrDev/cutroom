@@ -38,6 +38,13 @@ export function planSegments(spans: Span[], fps: number): Segment[] {
   });
 }
 
+/**
+ * Timestamps for frames laid over the main picture, counted from frame numbers. setpts truncates, so they are rounded, and
+ * never derived by adding or subtracting seconds: one tick too late and the main frame is shown bare or with the previous overlay frame. A quarter
+ * frame early is safe, because the newest overlay frame that is not in the future is used.
+ */
+const onFrames = (first: number, fps: string) => `settb=1/90000,setpts=round((N+${first}-0.25)/(${fps})/TB)`;
+
 class Graph {
   inputs: string[] = []; files: string[] = []; lists: SegmentGraph["lists"] = [];
   private chains: string[] = []; private labels = 0; private inputCount = 0;
@@ -61,16 +68,18 @@ class Graph {
       let label: string;
       if (src.kind === "image" && !src.loops) label = `${this.input(["-loop", "1", "-framerate", fps, "-t", n4(this.frames / rate + 1), "-i", src.path])}:v:0`;
       else {
-        const from = loop && src.duration ? at % src.duration : Math.min(at, Math.max(0, src.duration - 0.1));
+        const from = loop && src.duration ? at % src.duration : at, over = !loop && from >= src.duration - 0.001;
         const pre = Math.min(from, 0.5), wraps = loop && from + this.frames / rate * speed > src.duration - 0.05;
         // The hardware decoder is nearly twice as fast for 4K and slower for 1080p; ffmpeg falls back by itself if it cannot be used.
         const decode = process.platform === "darwin" && src.kind === "video" && src.width * src.height > 3e6 ? ["-hwaccel", "videotoolbox"] : [];
         if (wraps) label = this.one(`${this.input([...decode, "-stream_loop", "-1", "-t", n4(from + this.frames / rate * speed + 1), "-i", src.path])}:v:0`, `trim=start=${n4(from)},setpts=PTS+${n4(pre - from)}/TB`);
+        // Past the end of the footage the last frame is held, exactly as tpad does for a segment that runs over the end.
+        else if (over) label = this.one(`${this.input([...decode, "-ss", Math.max(0, src.duration - 0.4).toFixed(6), "-i", src.path])}:v:0`, `reverse,trim=end_frame=1,setpts=PTS-STARTPTS`);
         else label = `${this.input([...decode, "-ss", from - pre ? (from - pre).toFixed(6) : "0", "-t", n4(pre + this.frames / rate * speed + 1), "-i", src.path])}:v:0`;
         // Sample and hold: the 4ms allowance absorbs timestamps rounded to milliseconds.
-        label = this.one(label, `setpts=(PTS-${(pre + 0.004).toFixed(6)}/TB)/${speed},fps=${fps}:round=up:start_time=0`);
+        if (!over) label = this.one(label, `setpts=(PTS-${(pre + 0.004).toFixed(6)}/TB)/${speed},fps=${fps}:round=up:start_time=0`);
       }
-      label = this.one(label, `tpad=stop=${this.frames}:stop_mode=clone,trim=end_frame=${this.frames},setpts=N/(${fps})/TB,settb=1/90000,setsar=1`);
+      label = this.one(label, `tpad=stop=${this.frames}:stop_mode=clone,trim=end_frame=${this.frames},settb=1/90000,setpts=round(N/(${fps})/TB),setsar=1`);
       this.shared.set(key, entry = { label, users: [] });
     }
     const user = `s${this.labels++}`;
@@ -248,7 +257,8 @@ function mediaLayer(g: Graph, base: string, l: Layer & { kind: "media" }): strin
   const local = `setpts=(N+${offset})/(${fps})/TB`;
   const fades = [["in", 0, usesIn("fade") || usesIn("pop")], ["out", length - d, usesOut("fade") || usesOut("pop")]] as const;
   const fade = fades.filter((f) => f[2]).map(([dir, st]) => `fade=t=${dir}:st=${n4(st)}:d=${n4(d)}:alpha=1`);
-  v = g.one(v, [local, ...fade, `setpts=PTS-${n4(off)}/TB`].join(","));
+  if (fade.length) v = g.one(v, [local, ...fade].join(","));
+  v = g.one(v, `setpts=round(N/(${fps})/TB)`);
   const back = (p: string) => `(1+2.2*pow(${p}-1,3)+1.2*pow(${p}-1,2))`;
   if (usesIn("pop") || usesOut("pop")) {
     const s = `(${usesIn("pop") ? `(0.6+0.4*${back(entering(off))})` : "1"}*${usesOut("pop") ? `(0.6+0.4*${leaving(off)})` : "1"})`;
@@ -256,9 +266,12 @@ function mediaLayer(g: Graph, base: string, l: Layer & { kind: "media" }): strin
   }
   const rise = (p: string) => `(H-${n4(y)})*pow(1-${p},3)`, main = off - delay / rate;
   const slide = [...(usesIn("slide") ? [rise(entering(main))] : []), ...(usesOut("slide") ? [rise(leaving(main))] : [])];
-  v = g.one(v, `setpts=PTS+${delay}/(${fps})/TB,settb=1/90000`);
-  return g.add([base, v], `overlay=x='${n4(x + w / 2)}-w/2':y='${[`${n4(y + h / 2)}-h/2`, ...slide].join("+")}':eof_action=pass:enable='between(n,${delay},${delay + count - 1})'`)[0]!;
+  v = g.one(v, onFrames(delay, fps));
+  return g.add([base, v], `overlay=x='${n4(x + w / 2)}-w/2':y='${[`${n4(y + h / 2)}-h/2`, ...slide].join("+")}':eof_action=repeat:enable='between(n,${delay},${delay + count - 1})'`)[0]!;
 }
+
+/** Still images are otherwise timed in steps of 1/25s, which shows many frames late. */
+const CLOCK = "option framerate 90000";
 
 function sceneLayer(g: Graph, base: string, l: Layer & { kind: "scene" }): string {
   const { captured: c } = l, first = Math.max(g.start, l.startFrame), last = Math.min(g.start + g.frames, l.endFrame);
@@ -279,18 +292,18 @@ function sceneLayer(g: Graph, base: string, l: Layer & { kind: "scene" }): strin
     }
     const file = r.file ?? lastFile ?? runs.find((x) => x.file)?.file;
     if (!file) return base;
-    lines.push(`file ${file}`, `duration ${(r.frames / g.c.rate).toFixed(6)}`);
+    lines.push(`file ${file}`, CLOCK, `duration ${(r.frames / g.c.rate).toFixed(6)}`);
     lastFile = file; shown += r.frames;
   }
   if (!lastFile) return base;
-  lines.push(`file ${lastFile}`);
+  lines.push(`file ${lastFile}`, CLOCK);
   // Neighbouring runs merge so the expression stays short.
   const merged: [number, number][] = [];
   for (const m of on.map((s) => s.match(/\d+/g)!.map(Number) as [number, number])) { const p = merged.at(-1); if (p && p[1] + 1 === m[0]) p[1] = m[1]; else merged.push([...m]); }
   const input = g.input(["-f", "concat", "-safe", "0", "-i", `LIST${g.lists.length}`]);
   g.lists.push({ dir: c.dir, text: lines.join("\n") });
-  // 2ms early, so rounded durations can never show a picture one frame late.
-  const v = g.one(`${input}:v:0`, `settb=1/90000,setpts=PTS+${n4((first - g.start) / g.c.rate - 0.002)}/TB,scale=${c.w}:${c.h}:out_color_matrix=bt709:out_range=tv,format=yuva420p`);
+  // Early by the same quarter frame as onFrames; here one picture can last many frames, so durations carry the time.
+  const v = g.one(`${input}:v:0`, `settb=1/90000,setpts=PTS+${n4((first - g.start - 0.25) / g.c.rate)}/TB,scale=${c.w}:${c.h}:out_color_matrix=bt709:out_range=tv,format=yuva420p`);
   return g.add([base, v], `overlay=${c.x}:${c.y}:eof_action=repeat:enable='${merged.map(([a, b]) => `between(n,${a},${b})`).join("+")}'`)[0]!;
 }
 

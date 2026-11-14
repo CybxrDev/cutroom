@@ -143,6 +143,32 @@ test("b-roll shows only during its time, above the clip", async () => {
   near(await pixel(file, 0.5, 0.37, 0.4), [254, 0, 0]); near(await pixel(file, 0.5, 0.37, 1), [0, 192, 0]); near(await pixel(file, 0.5, 0.8, 1), [254, 0, 0]); near(await pixel(file, 0.5, 0.37, 1.6), [254, 0, 0]);
 });
 
+test("overlays are on every one of their frames and on no other, each frame in step", async () => {
+  // Brightness is the frame number, so a missing, late or repeated frame shows as a wrong level.
+  const level = (k: number) => 70 + (k % 30) * 6, dir = join(home, "library", "scenes", "count");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "scene.json"), JSON.stringify({ description: "", props: {} }));
+  await writeFile(join(dir, "index.html"), `<div style="position:absolute;left:50%;top:0;width:50%;height:100%"></div><script>let f;window.scene={mount(i){f=i.format.fps},update(t){const v=70+Math.round(t*f)%30*6;document.querySelector("div").style.background="rgb("+v+","+v+","+v+")"}}</script>`);
+  await ffmpeg(["-f", "lavfi", "-i", "color=black:s=128x128:d=20:r=30", "-c:v", "libx264", at("dark.mp4")]);
+  const problems: string[] = [];
+  for (const fps of [24, 29.97, 30, 60]) {
+    const file = at(`count${fps}.mkv`), exact = fps === 29.97 ? "30000/1001" : String(fps);
+    await ffmpeg(["-f", "lavfi", "-i", `color=black:s=64x128:d=12:r=${exact},format=gray,geq=lum='70+mod(N,30)*6'`, "-c:v", "ffv1", "-pix_fmt", "gray", file]);
+    const p = await fx.project(`Count ${fps}`, { dark: { path: at("dark.mp4"), hasAudio: false }, count: { path: file, hasAudio: false } });
+    const lengths = [0.337, 1.013, 0.721, 2.489, 0.1, 9.3], main = lengths.map((d, i) => ({ id: `c${i}`, mediaId: "dark", in: 0.1 * i, out: 0.1 * i + d }));
+    const t = Timeline.parse({ schema: 1, format: { width: 128, height: 128, fps }, main, captions: { enabled: false }, overlays: [
+      ...[[0.193, 1.777], [2.031, 1.111], [3.3667, 8.0133]].flatMap(([from, length], i) => [
+        { id: `m${i}`, type: "media", mediaId: "count", at: { t: from }, duration: length, rect: { x: 0, y: 0, w: 0.5, h: 1 } }, { id: `s${i}`, type: "scene", scene: "count", at: { t: from }, duration: length }])] });
+    const { file: out } = await renderTimeline(p, t, at("count.mp4"), { quality: "final" });
+    const { stdout: d } = await run(FFMPEG, ["-v", "error", "-i", out, "-vf", "scale=2:1:flags=area,format=gray", "-f", "rawvideo", "-fps_mode", "passthrough", "-"]);
+    for (let f = 0; f < d.length / 2; f++) {
+      const o = t.overlays.find((x) => { const a = Math.round((x.at as { t: number }).t * fps); return f >= a && f < a + Math.round(x.duration * fps); }), want = o ? level(f - Math.round((o.at as { t: number }).t * fps)) : 0;
+      for (const [side, name] of ["b-roll", "scene"].entries()) if (Math.abs(d[f * 2 + side]! - want) > 3) problems.push(`${fps}fps ${name} frame ${f}: ${d[f * 2 + side]}, want ${want}`);
+    }
+  }
+  assert.deepEqual(problems.slice(0, 12), [], `${problems.length} wrong frames`);
+});
+
 test("captions follow words, and a second render reuses everything", async () => {
   const t = make({ main: [{ id: "a", mediaId: "m", in: 0.5, out: 2.9 }], captions: { emphasize: ["world"], corrections: { "m:w0": "Howdy" } } });
   const pages = captionPages(t, new Map([["m", (await (await import("../core/store.ts")).getTranscript(id, "m"))!]]));
