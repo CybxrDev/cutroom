@@ -9,7 +9,7 @@
 import { chromium } from "playwright-core";
 import type { Browser, Page } from "playwright-core";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -137,10 +137,12 @@ const difference = async (a: Buffer, b: Buffer) => a.equals(b) ? 0 : judge.evalu
     const i = new Image(); i.src = `data:image/png;base64,${f}`; await i.decode();
     const w = Math.round(i.width / 4), h = Math.round(i.height / 4), c = new OffscreenCanvas(w, h).getContext("2d")!;
     c.imageSmoothingQuality = "high"; c.drawImage(i, 0, 0, w, h);
-    return c.getImageData(0, 0, w, h).data;
+    return { w, d: c.getImageData(0, 0, w, h).data };
   }));
+  const differs = (i: number) => [0, 1, 2, 3].some((k) => Math.abs((x!.d[i * 4 + k] ?? 0) - (y!.d[i * 4 + k] ?? 0)) > 40);
+  // A single row or column is an edge that was rounded to the next pixel. Only solid areas count.
   let n = 0;
-  for (let i = 0; i < x!.length; i += 4) if ([0, 1, 2, 3].some((k) => Math.abs(x![i + k]! - y![i + k]!) > 40)) n++;
+  for (let i = 0; i < x!.d.length / 4; i++) if (differs(i) && differs(i + 1) && differs(i + x!.w) && differs(i + x!.w + 1)) n++;
   return n;
 }, [a.toString("base64"), b.toString("base64")]);
 
@@ -159,12 +161,13 @@ function inspect({ busy }: { busy: { name: string; x: number; y: number; w: numb
     if (size < 24 * u) found.add(`text too small to read on a phone (${(size / u).toFixed(0)} units): ${name}`);
     for (const b of range.getClientRects()) {
       if (!b.width) continue;
-      // Line boxes are taller than the letters.
-      const slack = size * .22, r = { el, text, l: b.left, t: b.top + slack, r: b.right, b: b.bottom - slack };
-      if (getComputedStyle(el).textOverflow !== "ellipsis" && (r.l < safe.l - 2 || r.r > safe.r + 2 || r.t < safe.t - 2 || r.b > safe.b + 2)) found.add(`text outside the safe area: ${name}`);
+      if (getComputedStyle(el).textOverflow === "ellipsis") break; // Shortened on purpose.
+      // Text boxes are taller than the letters, by an amount that depends on the font.
+      const slack = Math.max(0, (b.height - size * .9) / 2), r = { el, text, l: b.left, t: b.top + slack, r: b.right, b: b.bottom - slack };
+      if (r.l < safe.l - 2 || r.r > safe.r + 2 || r.t < safe.t - 2 || r.b > safe.b + 2) found.add(`text outside the safe area: ${name}`);
       for (let e = el; e !== document.body && e; e = e.parentElement!) {
         const s = getComputedStyle(e);
-        if (s.overflow === "visible" || s.textOverflow === "ellipsis") continue;
+        if (s.overflow === "visible") continue;
         const c = e.getBoundingClientRect();
         if (r.l < c.left - 2 || r.r > c.right + 2 || r.t < c.top - 2 || r.b > c.bottom + 2) found.add(`text cut off by its container: ${name}`);
       }
@@ -216,7 +219,7 @@ async function checkScene(scene: Scene, styles: string[], formats: string[]) {
       try {
         const first = new Map<number, Buffer>();
         for (const t of times) first.set(t, await o.shoot(t, 360));
-        for (const t of [...times].reverse()) { const b = await again.shoot(t, 360), n = await difference(first.get(t)!, b); if (n > 15 && process.env.KEEP) for (const [k, f] of [first.get(t)!, b].entries()) await writeFile(join(OUT, `diff-${scene.id}-${t}-${k}.png`), f); if (n > 15) add(`frame at ${t.toFixed(2)}s depends on the frames drawn before it (${n} spots)`); }
+        for (const t of [...times].reverse()) { const n = await difference(first.get(t)!, await again.shoot(t, 360)); if (n > 3) add(`frame at ${t.toFixed(2)}s depends on the frames drawn before it (${n} spots)`); }
       } finally { await again.close(); }
     } finally { await o.close(); }
   }

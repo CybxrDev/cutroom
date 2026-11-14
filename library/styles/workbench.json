@@ -10,5 +10,5 @@
   },
   "radius": 6,
   "motion": {"ease": "cubic-bezier(.3,.9,.3,1)", "pop": "cubic-bezier(.3,.9,.3,1)", "pace": 0.85},
-  "caption": {"size": 80, "case": "none", "color": "#ffffff", "active": "#ff9a4d", "stroke": "#14191c", "strokeWidth": 12}
+  "caption": {"size": 80, "case": "none", "color": "#ffffff", "active": "#ff9a4d", "stroke": "#14191c", "strokeWidth": 14}
 }

@@ -47,6 +47,8 @@
         const height = room * scale - edge - bar - (props.caption ? caption.offsetHeight + 20 * u : 0), shape = Math.max(ratio, props.frame === "phone" ? .46 : .8);
         const w = Math.min(full * scale - edge, height * shape, 1500 * u);
         picture.style.width = `${w}px`; picture.style.height = `${w / shape}px`;
+        // The picture decides the width, not a long address.
+        frame.style.width = `${w + edge}px`;
       };
 
       // Stay between the top of the safe area and the captions. On auto, find a clear place, smaller if need be.
