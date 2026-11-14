@@ -112,8 +112,21 @@ const zoomFilter = (z: string, fx: number, fy: number) => {
 
 /** Where one source lands in the frame, in output pixels. `from` is its source time at the clip's start. */
 type Panel = { src: Source; from: number; x: number; y: number; w: number; h: number; crop?: Rect; focus?: { x: number; y: number }; zoom?: Clip["zoom"]; whole?: boolean };
+/**
+ * What a clip shows. A voice-over clip has sound-only media: its secondary, if that has a picture, then fills the clip in
+ * any layout, and undefined means only the background is seen.
+ */
+export function clipView(sources: Map<string, Source>, clip: Clip): { layout: Clip["layout"]; id: string; from: number } | undefined {
+  if (sources.get(clip.mediaId)?.video) return { layout: clip.layout, id: clip.mediaId, from: clip.in };
+  const other = clip.secondary?.mediaId;
+  if (!other || !sources.get(other)?.video) return undefined;
+  // Split and pip need two pictures.
+  return { layout: clip.layout.type === "split" || clip.layout.type === "pip" ? { type: "fill", focus: "auto" } : clip.layout, id: other, from: clip.secondary?.in ?? clip.in };
+}
 function panels(c: VideoContext, clip: Clip): Panel[] {
-  const { width: W, height: H } = c, l = clip.layout, src = source(c, clip.mediaId), main = { src, from: clip.in, zoom: clip.zoom };
+  const view = clipView(c.sources, clip);
+  if (!view) return [];
+  const { width: W, height: H } = c, l = view.layout, src = source(c, view.id), main = { src, from: view.from, zoom: clip.zoom };
   const second = () => ({ src: source(c, clip.secondary?.mediaId ?? clip.mediaId), from: clip.secondary?.in ?? clip.in });
   if (l.type === "fill") return [{ ...main, x: 0, y: 0, w: W, h: H, focus: l.focus === "auto" ? undefined : l.focus }];
   if (l.type === "split") {
@@ -201,12 +214,13 @@ const source = (c: VideoContext, id: string) => { const s = c.sources.get(id); i
 
 /** The main picture of one clip for this segment. After the clip's own end it keeps running, for transitions. */
 function clipPicture(g: Graph, span: Span): string {
-  const { clip } = span, { width: W, height: H, rate, background } = g.c, layout = clip.layout, src = source(g.c, clip.mediaId);
-  const at = Math.max(0, outputToSource(span, g.start / rate));
-  const main = g.play(src, at, clip.speed);
-  const views = panels(g.c, clip);
+  const { clip } = span, { width: W, height: H, rate, fps, background } = g.c, view = clipView(g.c.sources, clip), views = panels(g.c, clip);
+  if (!view) return g.add([], `color=${background}:s=${W}x${H}:r=${fps}:d=${n4(g.frames / rate + 1)},format=yuv420p,trim=end_frame=${g.frames},settb=1/90000`)[0]!;
+  // Source time passed since the clip began.
+  const layout = view.layout, src = views[0]!.src, gone = outputToSource(span, g.start / rate) - clip.in, time = (p: Panel) => Math.max(0, p.from + gone);
+  const main = g.play(src, time(views[0]!), clip.speed);
   if (layout.type !== "fit") {
-    const drawn = views.map((p, i) => { const t = Math.max(0, p.from + at - clip.in); return cover(g, span, p, i ? g.play(p.src, t, clip.speed) : main, t); });
+    const drawn = views.map((p, i) => cover(g, span, p, i ? g.play(p.src, time(p), clip.speed) : main, time(p)));
     if (layout.type === "fill") return drawn[0]!;
     if (layout.type === "split") return g.add(drawn, H >= W ? "vstack" : "hstack")[0]!;
     const { x, y, w, h } = views[1]!, r = layout.radius * Math.min(w, h);

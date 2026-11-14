@@ -36,15 +36,15 @@ const soundOf = (input: number, src: Source) => {
 };
 
 type Voice = { id: string; from: number; volume: number; tracks?: Record<string, number> };
-/** The sources heard in a clip. trackVolumes belong to the clip's own media. */
-const voices = ({ clip }: Span): Voice[] => [
+/** The sources heard in a clip. trackVolumes belong to the clip's own media. In a voice-over the secondary is the picture, whatever the layout. */
+const voices = (c: AudioContext, { clip }: Span): Voice[] => [
   { id: clip.mediaId, from: clip.in, volume: clip.volume, tracks: clip.trackVolumes },
-  ...(clip.secondary && (clip.layout.type === "split" || clip.layout.type === "pip") ? [{ id: clip.secondary.mediaId ?? clip.mediaId, from: clip.secondary.in ?? clip.in, volume: clip.secondary.volume }] : []),
+  ...(clip.secondary && (clip.layout.type === "split" || clip.layout.type === "pip" || clip.secondary.mediaId && !c.sources.get(clip.mediaId)!.video) ? [{ id: clip.secondary.mediaId ?? clip.mediaId, from: clip.secondary.in ?? clip.in, volume: clip.secondary.volume }] : []),
 ].filter((v) => v.volume > 0);
 /** True when b simply carries on where a stops, so the cut cannot be heard. */
-const continues = (a?: Span, b?: Span) => {
+const continues = (c: AudioContext, a?: Span, b?: Span) => {
   if (!a || !b || a.clip.speed !== b.clip.speed) return false;
-  const x = voices(a), y = voices(b), length = a.clip.out - a.clip.in;
+  const x = voices(c, a), y = voices(c, b), length = a.clip.out - a.clip.in;
   return x.length === y.length && x.every((v, i) => v.id === y[i]!.id && v.volume === y[i]!.volume && JSON.stringify(v.tracks) === JSON.stringify(y[i]!.tracks) && Math.abs(v.from + length - y[i]!.from) < 0.002);
 };
 
@@ -52,9 +52,9 @@ type Piece = { file: string; lead: number; length: number; tail: number };
 /** One clip's sound: exactly as long as its picture, plus a faded lead and tail for its neighbours to overlap. In samples. */
 async function clipAudio(c: AudioContext, i: number, speaker: string | undefined): Promise<Piece> {
   const span = c.spans[i]!, { clip } = span, { denoise } = c.timeline.audio, first = i === 0, last = i === c.spans.length - 1;
-  const length = samples(span.end) - samples(span.start), file = join(c.dir, `a${i}.f32`), heard = voices(span).filter((v) => c.sources.get(v.id)!.audio);
+  const length = samples(span.end) - samples(span.start), file = join(c.dir, `a${i}.f32`), heard = voices(c, span).filter((v) => c.sources.get(v.id)!.audio);
   const inputs: string[] = [], chains: string[] = [], mix: string[] = [];
-  const before = first || continues(c.spans[i - 1], span) ? 0 : samples(LEAD), after = last || continues(span, c.spans[i + 1]) ? 0 : samples(TAIL);
+  const before = first || continues(c, c.spans[i - 1], span) ? 0 : samples(LEAD), after = last || continues(c, span, c.spans[i + 1]) ? 0 : samples(TAIL);
   for (const v of heard) {
     const src = c.sources.get(v.id)!, clean = denoise && v.id === (speaker ?? clip.mediaId), gains = trackGains(src, v.tracks, clean && src.voiceTrack !== undefined && src.voiceTrack !== src.tracks.mix);
     if (!gains.length) continue;
@@ -180,7 +180,7 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
       const last = speech.at(-1); if (last && w.start - last.end < 0.7) last.end = Math.max(last.end, w.end); else speech.push({ start: w.start, end: w.end }); }
     const curve = join(dir, "duck.f32"), ducking = items.some((i) => i.duck);
     // When nothing audible has a transcript, any sound in the main clips counts as speech.
-    const sidechain = ducking && !c.spans.some((s) => voices(s).some((v) => c.transcripts.has(v.id)));
+    const sidechain = ducking && !c.spans.some((s) => voices(c, s).some((v) => c.transcripts.has(v.id)));
     if (ducking) await duckCurve(speech, total, curve);
     const gain = lufs === undefined ? 0 : Math.max(-20, Math.min(30, VOICE_LUFS - lufs));
     // Many effects are mixed in batches, so the number of open files stays small.

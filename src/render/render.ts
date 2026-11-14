@@ -18,7 +18,7 @@ import { captureAll } from "./capture.ts";
 import type { CaptureRequest } from "./capture.ts";
 import { probeWithProxy } from "./probe.ts";
 import type { Source } from "./probe.ts";
-import { faceBox, planSegments, rational, segmentGraph } from "./video.ts";
+import { clipView, faceBox, planSegments, rational, segmentGraph } from "./video.ts";
 import type { Layer, Segment, VideoContext } from "./video.ts";
 
 export type FaceLookup = (projectId: string, mediaId: string, range: { start: number; end: number; signal?: AbortSignal }) => Promise<FaceTrack | undefined>;
@@ -57,9 +57,12 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
   // Drafts read the analysis proxy: it seeks fast and is already upright and tone mapped.
   for (const id of ids) { const m = getMedia(project, id); sources.set(id, await probeWithProxy(m, scale < 1 && m.kind === "video" ? await getProxy(projectId, id).catch(() => undefined) : undefined, signal)); }
   for (const { clip } of near) {
-    const s = sources.get(clip.mediaId)!;
-    if (!s.video) throw new Error(`Clip "${clip.id}" uses "${s.id}", which has no picture. Main clips need video or an image; add audio as music instead.`);
-    if (s.kind !== "image" && clip.out > s.duration + 0.25) warnings.push(`Clip "${clip.id}" ends at ${clip.out.toFixed(2)}s but "${s.id}" is only ${s.duration.toFixed(2)}s long. The last frame is held.`);
+    const own = sources.get(clip.mediaId)!, view = clipView(sources, clip), length = clip.out - clip.in, split = clip.layout.type === "split" || clip.layout.type === "pip";
+    const short = (s: Source, end: number, what: string) => { if (s.kind !== "image" && !s.loops && end > s.duration + 0.25) warnings.push(`Clip "${clip.id}" runs to ${end.toFixed(2)}s of "${s.id}", which is only ${s.duration.toFixed(2)}s long. ${what}`); };
+    if (!own.video && clip.secondary && !view) warnings.push(`Clip "${clip.id}" is a voice-over, but its secondary has no picture either. The background is shown.`);
+    short(own, clip.out, own.video ? "The last frame is held." : "The rest is silent.");
+    if (view && view.id !== own.id) short(sources.get(view.id)!, view.from + length, "The last frame is held.");
+    else if (split && view) short(sources.get(clip.secondary?.mediaId ?? clip.mediaId)!, (clip.secondary?.in ?? clip.in) + length, "The last frame of the second picture is held.");
   }
 
   const layers: Layer[] = [], requests: CaptureRequest[] = [], pending: { layer: number; startFrame: number; request: number }[] = [];
@@ -112,9 +115,11 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
   const faces = new Map<string, FaceTrack>(), lookup: FaceLookup = o.faces ?? faceTrack;
   const wanted = new Map<string, { start: number; end: number }[]>(), curious = scenes.filter((x) => x.scene.usesFace && shown(x.startFrame, x.endFrame));
   for (const span of near) {
-    const { clip } = span, l = clip.layout, watched = curious.some((x) => x.startFrame < span.endFrame && x.endFrame > span.startFrame);
+    const { clip } = span, view = clipView(sources, clip);
+    if (!view) continue;
+    const l = view.layout, watched = curious.some((x) => x.startFrame < span.endFrame && x.endFrame > span.startFrame);
     const second = l.type === "split" || l.type === "pip" ? { id: clip.secondary?.mediaId ?? clip.mediaId, from: clip.secondary?.in ?? clip.in, crop: l.secondaryCrop } : undefined;
-    for (const p of [{ id: clip.mediaId, from: clip.in, crop: l.type === "split" || l.type === "pip" ? l.primaryCrop : undefined }, ...(second ? [second] : [])]) {
+    for (const p of [{ id: view.id, from: view.from, crop: l.type === "split" || l.type === "pip" ? l.primaryCrop : undefined }, ...(second ? [second] : [])]) {
       const s = sources.get(p.id)!, sameShape = Math.abs(s.width / s.height - format.width / format.height) < 0.02;
       // Looking for faces in gameplay and screen recordings is slow and finds game characters.
       if (s.kind === "image" || ["gameplay", "screen"].includes(getMedia(project, p.id).role)) continue;

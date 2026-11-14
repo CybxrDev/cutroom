@@ -12,10 +12,10 @@ export async function probeWithProxy(m: Media, proxy: string | undefined, signal
 export type Source = { id: string; path: string; /** The original file, even when `path` is a preview copy. */ soundPath: string; kind: Media["kind"]; width: number; height: number; duration: number; video: boolean; audio: boolean; tracks: SoundTracks; /** Where analysis heard the speech. */ voiceTrack?: number; /** Transfer curve of HDR footage. */ hdr?: "smpte2084" | "arib-std-b67"; loops: boolean; key: string };
 
 /**
- * count: audio tracks in the file. mix: the track that already contains others, if any. levels: how loud each other
+ * count: audio tracks in the file. usable: those this ffmpeg can decode; iPhones add a spatial one it cannot. mix: the track that already contains others, if any. levels: how loud each other
  * track is inside it, when together they make up all of it; absent when it also holds sound found nowhere else.
  */
-export type SoundTracks = { count: number; mix?: number; levels?: Map<number, number> };
+export type SoundTracks = { count: number; usable: number[]; mix?: number; levels?: Map<number, number> };
 /** Least squares: the weights that rebuild track `i` from the others, given every pairwise product. */
 function rebuild(products: number[][], i: number): Map<number, number> {
   const others = products.map((_, j) => j).filter((j) => j !== i && products[j]![j]! > 0), m = others.map((j) => [...others.map((k) => products[j]![k]! + (j === k ? products[j]![j]! * 1e-6 : 0)), products[j]![i]!]);
@@ -25,27 +25,33 @@ function rebuild(products: number[][], i: number): Map<number, number> {
 const known = new Map<string, Promise<SoundTracks>>();
 /** Recorders such as OBS can store microphone and game separately, sometimes beside a track that already mixes them. */
 export function soundTracks(path: string, count: number, duration: number, key = path): Promise<SoundTracks> {
-  if (count < 2) return Promise.resolve({ count });
+  if (!count) return Promise.resolve({ count, usable: [] });
   let found = known.get(key);
   if (!found) known.set(key, found = (async () => {
+    const works = (i: number) => run(FFMPEG, ["-v", "error", "-nostdin", "-xerror", "-i", path, "-map", `0:a:${i}`, "-frames:a", "1", "-f", "null", "-"]).then(() => true, () => false);
+    const tried = await Promise.all(Array.from({ length: count }, (_, i) => works(i))), all = tried.flatMap((ok, i) => ok ? [i] : []);
+    return { usable: all, ...(all.length > 1 ? await findMix(path, all, duration).catch(() => ({})) : {}), count };
+  })());
+  return found;
+}
+/** The numbers in `all` are track indexes; places in the arrays below follow the order of `all`. */
+async function findMix(path: string, all: number[], duration: number): Promise<Pick<SoundTracks, "mix" | "levels">> {
     // Forty seconds from the middle are enough to tell a mix from its parts.
-    const all = Array.from({ length: count }, (_, i) => i), at = Math.max(0, duration / 2 - 20), RATE = 8000, SPAN = 40;
+    const count = all.length, at = Math.max(0, duration / 2 - 20), RATE = 8000, SPAN = 40;
     const { stdout } = await run(FFMPEG, ["-v", "error", "-ss", String(at), "-t", String(SPAN), "-i", path, "-filter_complex", `${all.map((i) => `[0:a:${i}]aresample=${RATE}:async=1:first_pts=0,aformat=sample_fmts=flt:channel_layouts=mono,apad,atrim=end=${SPAN}[t${i}]`).join(";")};${all.map((i) => `[t${i}]`).join("")}amerge=inputs=${count}[o]`, "-map", "[o]", "-f", "f32le", "-"]);
     const d = new Float32Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + (stdout.length - stdout.length % (4 * count))));
-    const products = all.map((i) => all.map((j) => { let n = 0; for (let k = 0; k < d.length; k += count) n += d[k + i]! * d[k + j]!; return n; }));
-    const energy = all.map((i) => products[i]![i]!), mix = energy.indexOf(Math.max(...energy)), levels = rebuild(products, mix);
+    const products = all.map((_, i) => all.map((_, j) => { let n = 0; for (let k = 0; k < d.length; k += count) n += d[k + i]! * d[k + j]!; return n; }));
+    const energy = products.map((row, i) => row[i]!), mix = energy.indexOf(Math.max(...energy)), levels = rebuild(products, mix);
     // Independent recordings share almost nothing; a mix contains the others at a clear level.
-    if (![...levels.values()].some((v) => v > 0.3)) return { count };
+    if (![...levels.values()].some((v) => v > 0.3)) return {};
     const left = 1 - [...levels].reduce((n, [j, v]) => n + v * products[j]![mix]!, 0) / energy[mix]!;
-    return { count, mix, ...(left < 0.08 && { levels }) };
-  })().catch(() => { known.delete(key); return { count }; }));
-  return found;
+    return { mix: all[mix]!, ...(left < 0.08 && { levels: new Map([...levels].map(([j, v]) => [all[j]!, v])) }) };
 }
 /** The tracks to add up, with their gains, so that every sound is heard once. `volumes` are the editor's wishes per track. */
 export function trackGains(src: Source, volumes?: Record<string, number>, apart = false): [track: number, gain: number][] {
-  const { count, mix, levels } = src.tracks, all = Array.from({ length: count }, (_, i) => i), wish = (i: number) => volumes?.[i] ?? 1;
-  const unknown = Object.keys(volumes ?? {}).find((k) => +k >= count);
-  if (unknown !== undefined) throw new Error(`"${src.id}" has no audio track ${unknown}. It has ${count === 1 ? "one, track 0" : `${count}, numbered 0 to ${count - 1}`}.`);
+  const { usable: all, mix, levels } = src.tracks, wish = (i: number) => volumes?.[i] ?? 1;
+  const unknown = Object.keys(volumes ?? {}).find((k) => !all.includes(+k));
+  if (unknown !== undefined) throw new Error(`"${src.id}" has no usable audio track ${unknown}. Usable: ${all.join(", ") || "none"}.`);
   const gains = (): [number, number][] => {
     if (mix === undefined || volumes && Object.hasOwn(volumes, mix)) return all.map((i) => [i, wish(i)]);
     // With the parts at hand the mix can be left out. `apart` keeps the balance it had.
@@ -69,8 +75,9 @@ export async function probeSource(m: Media, signal?: AbortSignal): Promise<Sourc
   const [sn, sd] = String(v?.sample_aspect_ratio ?? "1:1").split(":").map(Number);
   const sar = sn && sd ? (turned ? sd / sn : sn / sd) : 1;
   const duration = Number(v?.duration ?? 0) || Number(data.format?.duration ?? 0) || m.duration;
+  const tracks = await soundTracks(m.path, a.length, duration, key);
   return {
-    id: m.id, path: m.path, soundPath: m.path, kind: m.kind, width: Math.round((w ?? 0) * sar), height: h ?? 0, duration, video: !!v, audio: a.length > 0, tracks: await soundTracks(m.path, a.length, duration, key), voiceTrack: m.voiceTrack,
+    id: m.id, path: m.path, soundPath: m.path, kind: m.kind, width: Math.round((w ?? 0) * sar), height: h ?? 0, duration, video: !!v, audio: tracks.usable.length > 0, tracks, voiceTrack: m.voiceTrack,
     hdr: v?.color_transfer === "smpte2084" || v?.color_transfer === "arib-std-b67" ? v.color_transfer : undefined,
     loops: /gif|webp|apng/.test(String(data.format?.format_name)), key,
   };

@@ -69,7 +69,7 @@ test("every audio track is heard once, whether or not one of them is already the
   await file("mixed.mkv", "[1:a]asplit[a][a2];[2:a]asplit[b][b2];[a2][b2]amix=normalize=0[m]", ["[m]", "[a]", "[b]"]);
   await file("partly.mkv", "[1:a]asplit[a][a2];[a2][2:a]amix=normalize=0[m]", ["[a]", "[m]"]);
   const mixed = await soundTracks(at("mixed.mkv"), 3, 6), partly = await soundTracks(at("partly.mkv"), 2, 6);
-  assert.deepEqual(await soundTracks(at("apart.mkv"), 2, 6), { count: 2 });
+  assert.deepEqual(await soundTracks(at("apart.mkv"), 2, 6), { count: 2, usable: [0, 1] });
   assert.equal(mixed.mix, 0); for (const i of [1, 2]) assert.ok(Math.abs(mixed.levels!.get(i)! - 1) < 0.1);
   assert.equal(partly.mix, 1); assert.equal(partly.levels, undefined);
   const p = await fx.project("Tracks", { apart: { path: at("apart.mkv"), voiceTrack: 0 }, mixed: { path: at("mixed.mkv"), voiceTrack: 1 }, partly: { path: at("partly.mkv"), voiceTrack: 0 } });
@@ -83,7 +83,46 @@ test("every audio track is heard once, whether or not one of them is already the
   close(await balance("apart", { 0: 2 }), plain + 6, "louder microphone"); close(await balance("mixed", { 1: 2 }), plain + 6, "louder microphone beside a mix"); close(await balance("partly", { 0: 2 }), plain + 6, "louder microphone inside a partial mix");
   assert.ok(await balance("mixed", { 2: 0 }) > plain + 25, "muted game is still heard"); assert.ok(await balance("apart", { 0: 0 }) < plain - 25, "muted microphone is still heard");
   close(await balance("mixed", undefined, { denoise: true }), plain, "denoise keeps the balance");
-  await assert.rejects(balance("apart", { 5: 1 }), /no audio track 5.*numbered 0 to 1/);
+  await assert.rejects(balance("apart", { 5: 1 }), /no usable audio track 5.*Usable: 0, 1/);
+});
+
+test("audio tracks that cannot be decoded are skipped, and the others keep their numbers", async () => {
+  // Renaming a codec makes a track nothing can decode, like the spatial track iPhones add.
+  const three = at("three.mov"), tone = (f: number) => `sine=f=${f}:d=3`;
+  await ffmpeg(["-f", "lavfi", "-i", "color=gray:s=320x320:d=3:r=30", "-f", "lavfi", "-i", tone(400), "-f", "lavfi", "-i", tone(900), "-f", "lavfi", "-i", tone(1500), "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-c:v", "libx264", "-c:a", "aac", three]);
+  const bytes = await readFile(three), broken = async (name: string, gone: number[]) => {
+    const copy = Buffer.from(bytes);
+    // The first four bytes of a sample entry's name, one per track, inside the movie header.
+    for (let i = 0, at = copy.indexOf("stsd"); at >= 0; i++, at = copy.indexOf("stsd", at + 4)) if (gone.includes(i - 1)) { assert.equal(copy.toString("latin1", at + 16, at + 20), "mp4a"); copy.write("apac", at + 16, "latin1"); copy.write("free", copy.indexOf("esds", at), "latin1"); }
+    await writeFile(at(name), copy);
+  };
+  await broken("middle.mov", [1]); await broken("one.mov", [1, 2]); await broken("none.mov", [0, 1, 2]);
+  await assert.rejects(run(FFMPEG, ["-v", "error", "-xerror", "-i", at("middle.mov"), "-map", "0:a:1", "-f", "null", "-"]));
+  const p = await fx.project("Broken", Object.fromEntries(["middle", "one", "none"].map((n) => [n, { path: at(`${n}.mov`) }])));
+  const heard = async (mediaId: string, trackVolumes?: object) => { const { file } = await renderTimeline(p, make({ main: [{ id: "a", mediaId, in: 0, out: 3, trackVolumes }] }), at("heard.mp4")); return Promise.all([400, 900, 1500].map(async (f) => ((await measureLoudness(["-i", file], `bandpass=f=${f}:w=60`)).lufs ?? -70) > -35)); };
+  assert.deepEqual(await heard("middle"), [true, false, true]); assert.deepEqual(await heard("one"), [true, false, false]); assert.deepEqual(await heard("none"), [false, false, false]);
+  assert.deepEqual(await heard("middle", { 0: 0 }), [false, false, true]);
+  await assert.rejects(heard("middle", { 1: 1 }), /no usable audio track 1.*Usable: 0, 2/);
+});
+
+test("a voice-over clip shows its secondary, or the background, and holds the last frame", async () => {
+  await ffmpeg(["-f", "lavfi", "-i", "aevalsrc='0.4*sin(2*PI*400*t)':s=48000:d=8", at("voice.wav")]);
+  await ffmpeg(["-f", "lavfi", "-i", "color=red:s=320x320:d=1:r=30", "-f", "lavfi", "-i", "color=blue:s=320x320:d=1:r=30", "-f", "lavfi", "-i", "sine=f=1500:d=2", "-filter_complex", "[0][1]concat[v]", "-map", "[v]", "-map", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", at("pic.mp4")]);
+  const p = await fx.project("Voice", { voice: { path: at("voice.wav"), kind: "audio" }, pic: { path: at("pic.mp4") }, green: { path: at("green.png"), kind: "image", hasAudio: false } });
+  await fx.transcript(p, "voice", [["hello", 3.2, 3.8]]);
+  const blue = [0, 0, 254], red = [254, 0, 0], ground = [16, 17, 20];
+  for (const layout of [{ type: "fill" }, { type: "fit" }, { type: "pip", rect: { x: 0, y: 0, w: 0.3, h: 0.3 } }, { type: "split" }]) {
+    // Ten seconds of voice at double speed would outrun two seconds of picture; the last frame stays.
+    const r = await renderTimeline(p, make({ main: [{ id: "a", mediaId: "voice", in: 0, out: 7.9, layout, secondary: { mediaId: "pic", in: 0.5, volume: 0.5 } }], format: { ...small, fps: 24 } }), at("vo.mp4"), { quality: "final" });
+    near(await pixel(r.file, 0.5, 0.5, 0.2), red); for (const t of [1, 2, 3.9, 4.1, 7.5]) near(await pixel(r.file, 0.5, 0.5, t), blue);
+    assert.match(r.warnings.join(), /"pic".*only 2.00s.*last frame is held/);
+    const level = async (f: number) => (await measureLoudness(["-t", "1.2", "-i", r.file], `bandpass=f=${f}:w=80`)).lufs!;
+    assert.ok(await level(400) > -30 && await level(1500) > -40, `${layout.type}: a source is silent`);
+  }
+  const main = [{ id: "a", mediaId: "voice", in: 3, out: 5 }], bare = await renderStill(p, make({ main }), 1, { quality: "final" });
+  near(await pixel(bare.file, 0.5, 0.5), ground); assert.deepEqual(bare.warnings, []);
+  const covered = await renderStill(p, make({ main, overlays: [{ id: "g", type: "media", mediaId: "green", at: { mediaId: "voice", word: "w0" }, duration: 1 }] }), 0.5, { quality: "final" });
+  near(await pixel(covered.file, 0.5, 0.5), [0, 192, 0]);
 });
 
 test("music ducks under a voice that comes from a separate facecam", async () => {
