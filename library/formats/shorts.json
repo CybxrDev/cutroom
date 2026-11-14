@@ -1,0 +1,16 @@
+{
+  "id": "shorts",
+  "description": "Vertical video for YouTube Shorts. Safe area: top 288, right 192 and left 48 px of 1080x1920 from Google's vertical safe zone (support.google.com/google-ads/answer/9128498). Its bottom margin, 672 px, is for ads with a button; ours is an estimate for ordinary Shorts, so an ad needs 0.35.",
+  "width": 1080, "height": 1920, "fps": 30,
+  "duration": {"min": 15, "max": 60},
+  "safe": {"top": 0.15, "right": 0.18, "bottom": 0.25, "left": 0.045},
+  "captions": {"preset": "bold-pop", "position": "lower", "maxWords": 4},
+  "pacing": [
+    "Start in the middle of the action. No greeting, no logo.",
+    "Set up a question in the first 3 seconds and answer it near the end.",
+    "Change something on screen every 2 to 3 seconds.",
+    "Remove pauses longer than 0.3 seconds.",
+    "20 to 45 seconds suits most ideas. Longer Shorts are allowed, up to 3 minutes, but need a story.",
+    "Let the last line lead back into the first so it loops."
+  ]
+}

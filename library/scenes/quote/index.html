@@ -1,0 +1,42 @@
+<style>
+  :root { --mark: var(--color-fieldMark, var(--color-accent)); --out: calc(.34s * var(--pace)); }
+  .field { position: absolute; inset: 0; padding: var(--safe-top) max(var(--safe-right), 8vw) var(--safe-bottom) max(var(--safe-left), 8vw); display: flex; flex-direction: column; justify-content: center; background: var(--color-field, var(--color-bg)); color: var(--color-onField, var(--color-text));
+    animation: cover calc(.4s * var(--pace)) var(--ease) backwards, uncover var(--out) calc(var(--duration) - var(--out)) cubic-bezier(.7, 0, .84, 0) forwards; }
+  .mark { width: calc(170 * var(--u)); height: calc(130 * var(--u)); margin-bottom: calc(40 * var(--u)); fill: var(--mark); animation: drop calc(.45s * var(--pace)) calc(.16s * var(--pace)) var(--pop) backwards; }
+  .text { margin: 0; font: var(--weight-heading) calc(108 * var(--u))/1.16 var(--font-heading); letter-spacing: -.012em; text-wrap: pretty; }
+  .text span { display: inline-block; animation: word calc(.36s * var(--pace)) var(--at) var(--ease) backwards; }
+  .by { display: flex; align-items: center; gap: calc(26 * var(--u)); margin-top: calc(52 * var(--u)); font-size: calc(46 * var(--u)); line-height: 1.25; animation: word calc(.4s * var(--pace)) var(--at) var(--ease) backwards; }
+  .dash { flex: none; width: calc(70 * var(--u)); height: calc(8 * var(--u)); background: var(--mark); }
+  .author { font-weight: 700; } .source { opacity: .75; }
+  @keyframes cover { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+  @keyframes uncover { from { clip-path: inset(0); } to { clip-path: inset(0 0 0 100%); } }
+  @keyframes drop { from { opacity: 0; transform: translateY(calc(-50 * var(--u))); } }
+  @keyframes word { from { opacity: 0; transform: translateY(calc(18 * var(--u))); } }
+</style>
+<div class="field">
+  <svg class="mark" viewBox="0 0 120 92"><path d="M0 92V50C0 20 16 4 48 0v20c-14 3-21 11-21 24h21v48zM66 92V50c0-30 16-46 48-50v20c-14 3-21 11-21 24h21v48z"/></svg>
+  <blockquote class="text"></blockquote>
+  <div class="by"><div class="dash"></div><div><div class="author"></div><div class="source"></div></div></div>
+</div>
+<script>
+  window.scene = {
+    mount({ props, format, duration }) {
+      const room = innerHeight - format.safe.top - format.safe.bottom;
+      const text = document.querySelector(".text"), by = document.querySelector(".by");
+      const words = props.text.trim().split(/\s+/).map((word) => {
+        const span = document.createElement("span");
+        span.textContent = word;
+        text.append(span, " ");
+        return span;
+      });
+      cutroom.fit(text, { height: room * .58 });
+
+      // Whole lines arrive together: easier to read than single words.
+      const tops = [...new Set(words.map((w) => w.offsetTop))], step = Math.min(.28, duration * .35 / tops.length);
+      for (const w of words) w.style.setProperty("--at", `${.25 + tops.indexOf(w.offsetTop) * step}s`);
+      by.style.setProperty("--at", `${.4 + tops.length * step}s`);
+      for (const key of ["author", "source"]) { const el = document.querySelector(`.${key}`); if (props[key]) el.textContent = props[key]; else el.remove(); }
+      if (!props.author && !props.source) by.remove(); else cutroom.fit(by, { height: room * .17 });
+    },
+  };
+</script>

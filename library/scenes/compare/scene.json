@@ -1,0 +1,15 @@
+{
+  "description": "Before and after, side by side in wide frames and stacked in tall ones. The first card appears, then the second lands with the accent colour. Use it for old and new versions, myth and fact, cheap and expensive, expectation and reality. Set revealAt to when the second half is spoken. Takes text, images or both.",
+  "tags": ["comparison", "before-after", "versus"],
+  "duration": 4.5,
+  "props": {
+    "beforeLabel": { "type": "text", "default": "Before" },
+    "afterLabel": { "type": "text", "default": "After" },
+    "beforeText": { "type": "text", "default": "40 second load", "description": "A few words. May be empty when there is an image" },
+    "afterText": { "type": "text", "default": "Under 2 seconds" },
+    "beforeImage": { "type": "image", "default": "", "description": "Optional imported image" },
+    "afterImage": { "type": "image", "default": "", "description": "Optional imported image" },
+    "revealAt": { "type": "number", "default": 1.2, "description": "Seconds from the start until the second card lands" },
+    "position": { "type": "choice", "options": ["auto", "top", "middle", "bottom"], "default": "auto", "description": "auto keeps clear of the face and the captions; bottom sits just above the captions" }
+  }
+}

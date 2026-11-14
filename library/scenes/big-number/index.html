@@ -1,0 +1,66 @@
+<style>
+  :root { --out: calc(.24s * var(--pace)); }
+  .stage { position: absolute; top: var(--safe-top); left: var(--safe-left); max-width: calc(var(--w) - var(--safe-left) - var(--safe-right)); width: max-content; }
+  .card { width: fit-content; max-width: 100%; overflow: hidden; border-radius: var(--radius); background: var(--color-plate, var(--color-surface)); color: var(--color-onPlate, var(--color-text));
+    animation: in calc(.34s * var(--pace)) var(--ease) backwards, out var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
+  .number { padding: calc(20 * var(--u)) calc(44 * var(--u)) calc(16 * var(--u)); font: var(--weight-heading) calc(236 * var(--u))/1.02 var(--font-heading); letter-spacing: -.03em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .value { display: inline-block; transform-origin: 0 80%; animation: land calc(.34s * var(--pace)) var(--land) var(--pop) backwards; }
+  .label { padding: calc(16 * var(--u)) calc(46 * var(--u)) calc(20 * var(--u)); background: var(--color-accent); color: var(--color-onAccent); font-size: calc(46 * var(--u)); line-height: 1.2; font-weight: max(600, var(--weight-body)); text-wrap: balance;
+    animation: label calc(.4s * var(--pace)) calc(.14s * var(--pace)) var(--ease) backwards; }
+  @keyframes in { from { clip-path: inset(100% 0 0 0); transform: translateY(calc(50 * var(--u))); } to { clip-path: inset(0); } }
+  @keyframes out { to { opacity: 0; transform: translateY(calc(36 * var(--u))); } }
+  @keyframes land { from { transform: scale(1.07); } }
+  @keyframes label { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+</style>
+<div class="stage"><div class="card"><div class="number"><span class="value"></span></div><div class="label"></div></div></div>
+<script>
+  let draw;
+  window.scene = {
+    mount({ props, format, duration, captions }) {
+      const stage = document.querySelector(".stage"), number = document.querySelector(".number"), value = document.querySelector(".value"), label = document.querySelector(".label");
+      const decimals = Math.max(0, Math.min(6, Math.round(props.decimals)));
+      const show = (n) => `${props.prefix}${n.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}${props.suffix}`;
+      const land = Math.min(.9, duration * .4);
+      document.documentElement.style.setProperty("--land", `${land}s`);
+      label.textContent = props.label;
+
+      const layout = () => {
+        for (const el of [number, label]) el.removeAttribute("style");
+        // Size for the widest number, then hold that width so the card does not twitch while counting.
+        value.textContent = show(Math.abs(props.from) > Math.abs(props.value) ? props.from : props.value);
+        label.style.display = "none";
+        cutroom.fit(number, { width: innerWidth - safe.left - safe.right });
+        number.style.width = `${Math.ceil(number.getBoundingClientRect().width)}px`;
+        number.style.minWidth = "100%";
+        label.style.display = props.label ? "" : "none";
+        label.style.maxWidth = `${Math.max(number.offsetWidth, (innerWidth - safe.left - safe.right) * .8)}px`;
+        cutroom.fit(label, { height: innerHeight * .12 });
+      };
+
+      // Stay between the top of the safe area and the captions. On auto, find a clear place, smaller if need be.
+      const { safe } = format, unit = Math.min(innerWidth, innerHeight) / 1080;
+      const floor = captions && captions.y > .5 ? captions.y * innerHeight - 24 * unit : innerHeight - safe.bottom, room = floor - safe.top;
+      const size = (scale) => {
+        stage.style.setProperty("--u", `${unit * scale}px`); stage.style.width = "";
+        layout(room);
+        stage.style.width = `${Math.ceil(stage.getBoundingClientRect().width)}px`;
+      };
+      if (props.position === "auto") {
+        let clear = false;
+        for (const scale of [1, .85, .72]) { size(scale); clear = cutroom.place(stage, { prefer: ["bottom-left"] }).clear; if (clear) break; }
+        // Over a close-up, cover the forehead rather than the mouth.
+        if (!clear) cutroom.place(stage, { prefer: ["top-left"] });
+      } else {
+        size(1);
+        stage.style.top = `${{ top: safe.top, middle: safe.top + (room - stage.offsetHeight) / 2, bottom: floor - stage.offsetHeight }[props.position]}px`;
+      }
+
+      draw = (t) => {
+        const p = Math.min(1, Math.max(0, t / land));
+        // Fast at first, slowing into the final digits.
+        value.textContent = show(p === 1 ? props.value : props.from + (props.value - props.from) * (1 - (1 - p) ** 3));
+      };
+    },
+    update(t) { draw?.(t); },
+  };
+</script>

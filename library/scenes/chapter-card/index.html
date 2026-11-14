@@ -1,0 +1,40 @@
+<style>
+  :root { --mark: var(--color-fieldMark, var(--color-accent)); --out: calc(.36s * var(--pace)); --side: max(var(--safe-left), 7vw); }
+  .field { position: absolute; inset: 0; background: var(--color-field, var(--color-bg)); color: var(--color-onField, var(--color-text)); display: flex; align-items: center;
+    padding: var(--safe-top) max(var(--safe-right), 7vw) var(--safe-bottom) var(--side);
+    animation: cover calc(.42s * var(--pace)) var(--ease) backwards, uncover var(--out) calc(var(--duration) - var(--out)) cubic-bezier(.7, 0, .84, 0) forwards; }
+  .content { width: 100%; display: grid; gap: calc(26 * var(--u)); }
+  .number, .title, .subtitle { margin: 0; animation: rise calc(.5s * var(--pace)) calc((.2s + var(--i) * .09s) * var(--pace)) var(--ease) backwards; }
+  .number { color: var(--mark); font: var(--weight-heading) calc(520 * var(--u))/.82 var(--font-heading); letter-spacing: -.04em; white-space: nowrap; width: fit-content; }
+  .rule { height: calc(10 * var(--u)); background: var(--mark); transform-origin: left; animation: draw calc(.6s * var(--pace)) calc(.22s * var(--pace)) var(--ease) backwards; }
+  .title { font: var(--weight-heading) calc(132 * var(--u))/1.06 var(--font-heading); letter-spacing: -.02em; text-wrap: balance; }
+  .subtitle { font-size: calc(50 * var(--u)); line-height: 1.35; max-width: calc(1000 * var(--u)); text-wrap: pretty; }
+  @media (min-aspect-ratio: 5/4) {
+    .content { grid-template-columns: auto 1fr; column-gap: calc(70 * var(--u)); align-items: center; }
+    .number { grid-row: 1 / span 3; font-size: calc(560 * var(--u)); } .title { font-size: calc(156 * var(--u)); }
+  }
+  @keyframes cover { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0); } }
+  @keyframes uncover { from { clip-path: inset(0); } to { clip-path: inset(0 0 100% 0); } }
+  @keyframes rise { from { opacity: 0; transform: translateY(calc(70 * var(--u))); } }
+  @keyframes draw { from { transform: scaleX(0); } }
+</style>
+<div class="field"><div class="content"><div class="number"></div><div class="rule"></div><h1 class="title"></h1><p class="subtitle"></p></div></div>
+<script>
+  window.scene = {
+    mount({ props, format }) {
+      const room = innerHeight - format.safe.top - format.safe.bottom;
+      const content = document.querySelector(".content");
+      ["number", "title", "subtitle"].forEach((key, i) => {
+        const el = document.querySelector(`.${key}`);
+        el.textContent = props[key];
+        el.style.setProperty("--i", i);
+        if (!props[key]) el.remove();
+      });
+      const wide = innerWidth / innerHeight >= 1.25, number = document.querySelector(".number"), title = document.querySelector(".title"), subtitle = document.querySelector(".subtitle");
+      if (!props.number) content.style.gridTemplateColumns = "1fr";
+      if (number) cutroom.fit(number, { width: content.clientWidth * (wide ? .36 : 1) });
+      cutroom.fit(title, { height: room * .32 });
+      if (subtitle) cutroom.fit(subtitle, { height: room * .15 });
+    },
+  };
+</script>

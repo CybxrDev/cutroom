@@ -1,0 +1,14 @@
+{
+  "id": "playful",
+  "description": "Rounded, chunky and cheerful: butter-yellow cards, plum ink, hot pink, pill shapes and a big elastic bounce. For vlogs, food, crafts, pets, cosy games, memes and lifestyle reels. Undercuts serious or technical topics.",
+  "colors": {"bg": "#3a1230", "surface": "#552347", "text": "#fff7ef", "muted": "#e3bfcd", "accent": "#ff6b9a", "onAccent": "#2b0a22",
+    "plate": "#fff1c9", "onPlate": "#3a1230", "field": "#ffc83d", "onField": "#3a1230", "fieldMark": "#c91552"},
+  "fonts": {
+    "heading": {"family": "Fredoka", "file": "Fredoka.ttf", "weight": 600},
+    "body": {"family": "Nunito", "file": "Nunito.ttf", "weight": 700},
+    "caption": {"family": "Fredoka", "file": "Fredoka.ttf", "weight": 700}
+  },
+  "radius": 44,
+  "motion": {"ease": "cubic-bezier(.2,.9,.3,1)", "pop": "cubic-bezier(.3,1.9,.5,1)", "pace": 1.1},
+  "caption": {"size": 92, "case": "none", "color": "#ffffff", "active": "#ffd94f", "stroke": "#3a1230", "strokeWidth": 18}
+}

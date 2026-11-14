@@ -1,0 +1,11 @@
+{
+  "description": "Full-screen section divider with a large number, a title and an optional line under it. A solid field wipes over the footage and wipes away again. Use it between sections of long-form videos and devlogs, for 2 to 3 seconds; avoid it in shorts under a minute, where it stops the pace. Hides captions, so place it in a gap in the speech.",
+  "tags": ["chapter", "section", "full-screen"],
+  "duration": 2.6,
+  "captions": "hide",
+  "props": {
+    "number": { "type": "text", "default": "1", "description": "Chapter number, or a short word such as Day 3. Empty for none" },
+    "title": { "type": "text", "default": "The first prototype", "description": "Two to six words" },
+    "subtitle": { "type": "text", "default": "", "description": "One short line" }
+  }
+}

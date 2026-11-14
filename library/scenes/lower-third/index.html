@@ -1,0 +1,36 @@
+<style>
+  :root { --out: calc(.26s * var(--pace)); }
+  .tag { position: absolute; top: 0; width: max-content; max-width: calc(var(--w) - var(--safe-left) - var(--safe-right)); display: grid; justify-items: start; }
+  .right { justify-items: end; }
+  /* Two plates slide out of the same edge: the role leads, the name lands on top of it. */
+  .name, .role { max-width: 100%; animation: in calc(.45s * var(--pace)) var(--delay) var(--ease) backwards, out var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
+  .name { --delay: calc(.1s * var(--pace)); padding: calc(14 * var(--u)) calc(34 * var(--u)) calc(16 * var(--u)); border-radius: calc(var(--radius) * .6); background: var(--color-plate, var(--color-surface)); color: var(--color-onPlate, var(--color-text));
+    font: var(--weight-heading) calc(64 * var(--u))/1.12 var(--font-heading); letter-spacing: -.01em; overflow-wrap: anywhere; text-wrap: balance; }
+  .role { --delay: 0s; margin: 0 calc(22 * var(--u)); padding: calc(10 * var(--u)) calc(24 * var(--u)) calc(12 * var(--u)); border-radius: 0 0 calc(var(--radius) * .5) calc(var(--radius) * .5); background: var(--color-accent); color: var(--color-onAccent);
+    font-size: calc(42 * var(--u)); line-height: 1.2; font-weight: max(600, var(--weight-body)); max-width: calc(100% - 44 * var(--u)); text-wrap: balance; }
+  .left { --from: inset(-5% 100% -5% 0); --shift: -40; } .right { --from: inset(-5% 0 -5% 100%); --shift: 40; }
+  @keyframes in { from { clip-path: var(--from); transform: translateX(calc(var(--shift) * var(--u))); } to { clip-path: inset(-5% 0 -5% 0); } }
+  @keyframes out { from { clip-path: inset(-5% 0 -5% 0); } to { clip-path: var(--from); } }
+</style>
+<div class="tag"><div class="name"></div><div class="role"></div></div>
+<script>
+  window.scene = {
+    mount({ props, format, face, captions }) {
+      const [tag, name, role] = [".tag", ".name", ".role"].map((s) => document.querySelector(s));
+      name.textContent = props.name;
+      if (props.role) role.textContent = props.role; else role.remove();
+      cutroom.fit(name, { height: innerHeight * .14 });
+      if (props.role) cutroom.fit(role, { height: innerHeight * .09 });
+      tag.style.width = `${Math.ceil(tag.getBoundingClientRect().width)}px`;
+      // Low in the frame, above the captions, and beside the face when there is one.
+      const floor = captions && captions.y > .5 ? captions.y * innerHeight - 24 * innerHeight / 1080 : innerHeight - format.safe.bottom;
+      const { position } = cutroom.place(tag, { prefer: { auto: ["bottom-left", "bottom-right"], left: ["bottom-left"], right: ["bottom-right"] }[props.side] });
+      const right = props.side === "right" || position === "bottom-right";
+      tag.classList.add(right ? "right" : "left");
+      // A name belongs low, even where a corner higher up is emptier, unless a close-up fills that place.
+      const low = floor - tag.offsetHeight, l = tag.offsetLeft, r = l + tag.offsetWidth;
+      if (face && low < (face.y + face.h) * innerHeight && l < (face.x + face.w) * innerWidth && r > face.x * innerWidth) cutroom.place(tag, { prefer: [right ? "top-right" : "top-left"] });
+      else tag.style.top = `${low}px`;
+    },
+  };
+</script>

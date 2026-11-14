@@ -1,0 +1,12 @@
+{
+  "description": "Code or a terminal session in a window, appearing line by line, with chosen lines lit and the rest dimmed. Use it when the speaker explains a piece of code, a command or an error. Show the 3 to 10 lines that matter, not the file: on a phone, lines over about 34 characters get small or wrap.",
+  "tags": ["code", "terminal", "devlog"],
+  "duration": 5,
+  "props": {
+    "code": { "type": "text", "default": "function jump(player) {\n  if (!player.grounded) return;\n  // feels better than 9.8\n  player.velocity.y = 14.5;\n}", "description": "Lines separated by \\n" },
+    "title": { "type": "text", "default": "player.js", "description": "File name or shell name. Empty for none" },
+    "kind": { "type": "choice", "options": ["code", "terminal"], "default": "code", "description": "terminal colours lines that start with $ as commands and the rest as output" },
+    "highlight": { "type": "list", "default": [4], "description": "Line numbers to light up once all lines are shown, from 1. Empty for none" },
+    "position": { "type": "choice", "options": ["auto", "top", "middle", "bottom"], "default": "auto", "description": "auto keeps clear of the face and the captions; bottom sits just above the captions" }
+  }
+}

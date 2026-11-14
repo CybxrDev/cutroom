@@ -1,0 +1,65 @@
+<style>
+  :root { --out: calc(.24s * var(--pace)); --step: calc(.42s * var(--pace)); }
+  .stage { position: absolute; top: var(--safe-top); left: var(--safe-left); max-width: calc(var(--w) - var(--safe-left) - var(--safe-right)); width: calc(820 * var(--u)); }
+  .card { padding: calc(24 * var(--u)) calc(38 * var(--u)) calc(32 * var(--u)); border-radius: var(--radius); background: var(--color-plate, var(--color-surface)); color: var(--color-onPlate, var(--color-text));
+    animation: in calc(.36s * var(--pace)) var(--ease) backwards, out var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
+  .count { display: flex; align-items: baseline; gap: .24em; width: fit-content; white-space: nowrap; font: var(--weight-heading) calc(150 * var(--u))/1.1 var(--font-heading); letter-spacing: -.02em; }
+  .roll { display: grid; overflow: hidden; } .roll span { grid-area: 1 / 1; font-variant-numeric: tabular-nums; }
+  .old { animation: up var(--step) var(--step) var(--ease) both; } .new { animation: arrive var(--step) var(--step) var(--ease) backwards; }
+  .total { font: 600 calc(48 * var(--u))/1 var(--font-body); letter-spacing: 0; opacity: .7; }
+  .track { display: flex; gap: calc(6 * var(--u)); height: calc(24 * var(--u)); margin-top: calc(14 * var(--u)); }
+  .cell { flex: 1; overflow: hidden; border-radius: min(calc(6 * var(--u)), var(--radius)); background: color-mix(in srgb, currentColor 20%, transparent); }
+  .fill { height: 100%; background: var(--color-accent); } .now { transform-origin: left; animation: fill var(--step) calc(var(--step) * 1.5) var(--ease) backwards; }
+  .note { margin-top: calc(24 * var(--u)); font-size: calc(46 * var(--u)); line-height: 1.22; font-weight: max(600, var(--weight-body)); text-wrap: balance; }
+  @keyframes in { from { clip-path: inset(0 0 100% 0); transform: translateY(calc(-50 * var(--u))); } to { clip-path: inset(0); } }
+  @keyframes out { to { opacity: 0; transform: translateY(calc(-36 * var(--u))); } }
+  @keyframes up { 99% { visibility: visible; } to { transform: translateY(-110%); visibility: hidden; } }
+  @keyframes arrive { from { transform: translateY(110%); } }
+  @keyframes fill { from { transform: scaleX(0); } }
+</style>
+<div class="stage"><div class="card">
+  <div class="count"><span class="unit"></span><span class="roll"><span class="old"></span><span class="new"></span></span><span class="total"></span></div>
+  <div class="track"></div><div class="note"></div>
+</div></div>
+<script>
+  window.scene = {
+    mount({ props, format, captions }) {
+      const $ = (s) => document.querySelector(s), stage = $(".stage"), value = Math.round(props.value), total = Math.max(0, Math.round(props.total));
+      $(".unit").textContent = props.unit; $(".new").textContent = value;
+      if (value > 0) $(".old").textContent = value - 1; else $(".old").remove();
+      if (total) {
+        $(".total").textContent = `of ${total}`;
+        // Past 30 segments the gaps vanish on a phone, so each segment then stands for several days.
+        const cells = Math.min(total, 30), full = Math.min(cells, Math.ceil(value / total * cells));
+        for (let i = 0; i < cells; i++) {
+          const cell = document.createElement("div");
+          cell.className = "cell";
+          if (i < full) { const fill = document.createElement("div"); fill.className = i === full - 1 ? "fill now" : "fill"; cell.append(fill); }
+          $(".track").append(cell);
+        }
+      } else { $(".total").remove(); $(".track").remove(); }
+      if (props.note) $(".note").textContent = props.note; else $(".note").remove();
+      const layout = () => {
+        for (const el of [$(".count"), $(".note")]) if (el) el.style.fontSize = "";
+        const card = getComputedStyle($(".card"));
+        cutroom.fit($(".count"), { width: $(".card").clientWidth - parseFloat(card.paddingLeft) * 2 });
+        if (props.note) cutroom.fit($(".note"), { height: innerHeight * .12 });
+      };
+
+      // Stay between the top of the safe area and the captions. On auto, find a clear place, smaller if need be.
+      const { safe } = format, unit = Math.min(innerWidth, innerHeight) / 1080;
+      const floor = captions && captions.y > .5 ? captions.y * innerHeight - 24 * unit : innerHeight - safe.bottom, room = floor - safe.top;
+      const size = (scale) => {
+        stage.style.setProperty("--u", `${unit * scale}px`); stage.style.width = "";
+        layout(room);
+        stage.style.width = `${Math.ceil(stage.getBoundingClientRect().width)}px`;
+      };
+      if (props.position === "auto") {
+        for (const scale of [1, .85, .72]) { size(scale); if (cutroom.place(stage, { prefer: ["top-left", "bottom-left", "top-right", "bottom-right"] }).clear) break; }
+      } else {
+        size(1);
+        stage.style.top = `${{ top: safe.top, middle: safe.top + (room - stage.offsetHeight) / 2, bottom: floor - stage.offsetHeight }[props.position]}px`;
+      }
+    },
+  };
+</script>

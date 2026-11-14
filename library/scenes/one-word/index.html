@@ -1,0 +1,34 @@
+<style>
+  .page { --side: max(var(--safe-left), var(--safe-right)); position: absolute; left: var(--side); right: var(--side); display: grid; place-items: center; font: var(--weight-caption) var(--size)/1.05 var(--font-caption); letter-spacing: -.02em; }
+  .top { top: var(--safe-top); } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
+  .word { grid-area: 1 / 1; white-space: nowrap; color: var(--fill); -webkit-text-stroke: var(--stroke-width) var(--stroke); paint-order: stroke fill; animation: slam calc(.18s * var(--pace)) var(--at) var(--ease) backwards; }
+  .strong { color: var(--active); }
+  .word:not(.on) { visibility: hidden; }
+  /* Starts large and already solid, so the word is readable on its first frame. */
+  @keyframes slam { from { transform: scale(1.18); } }
+</style>
+<div class="page"></div>
+<script>
+  let words;
+  window.scene = {
+    mount({ props, style }) {
+      const c = style.caption, page = document.querySelector(".page");
+      page.classList.add(props.position);
+      for (const [k, v] of Object.entries({ size: `calc(${c.size * 2} * var(--u))`, fill: c.color, active: c.active, stroke: c.stroke, "stroke-width": `calc(${c.strokeWidth * 1.5} * var(--u))` })) page.style.setProperty(`--${k}`, v);
+      words = props.words.map((w) => {
+        const el = document.createElement("span");
+        el.className = w.emphasis ? "word strong on" : "word on";
+        el.textContent = c.case === "upper" ? w.text.toUpperCase() : w.text;
+        el.style.setProperty("--at", `${w.start}s`);
+        page.append(el);
+        // Leaves room for the outline and the larger first frames.
+        cutroom.fit(el, { width: page.clientWidth * .84 });
+        return { el, start: w.start };
+      });
+    },
+    update(t) {
+      const now = words.findLastIndex((w) => w.start <= t + .001);
+      words.forEach(({ el }, i) => el.classList.toggle("on", i === now));
+    },
+  };
+</script>

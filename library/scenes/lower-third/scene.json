@@ -1,0 +1,10 @@
+{
+  "description": "Name and role at the lower left, above the captions. Use it once, the first time a person speaks, or to name a place, tool or game. Keep it up for 3 to 5 seconds.",
+  "tags": ["lower-third", "name", "label"],
+  "duration": 4,
+  "props": {
+    "name": { "type": "text", "default": "Your name", "description": "The person, place or thing" },
+    "role": { "type": "text", "default": "What you do", "description": "Smaller second line. Empty for none" },
+    "side": { "type": "choice", "options": ["auto", "left", "right"], "default": "auto", "description": "auto takes the side the face is not on" }
+  }
+}

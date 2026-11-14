@@ -1,0 +1,13 @@
+{
+  "description": "A small follow or subscribe prompt: handle and button, a pointer taps the button and it changes to the done state. Use it once, right after giving the viewer something useful or on the last line, never in the first five seconds.",
+  "tags": ["follow", "subscribe", "call-to-action"],
+  "duration": 3.2,
+  "props": {
+    "handle": { "type": "text", "default": "@yourname" },
+    "note": { "type": "text", "default": "New devlog every Friday", "description": "The reason to follow. Empty for none" },
+    "action": { "type": "text", "default": "Follow", "description": "Follow, Subscribe, Wishlist, Join" },
+    "done": { "type": "text", "default": "Following", "description": "Button text after the tap" },
+    "avatar": { "type": "image", "default": "", "description": "Optional square image" },
+    "position": { "type": "choice", "options": ["auto", "top", "middle", "bottom"], "default": "auto", "description": "auto keeps clear of the face and the captions; bottom sits just above the captions" }
+  }
+}

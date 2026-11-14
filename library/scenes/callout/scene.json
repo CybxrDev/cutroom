@@ -1,0 +1,13 @@
+{
+  "description": "Points at something in the picture: a drawn circle, a box, an arrow, or a spotlight that darkens everything else, with an optional label. Use it for bugs, buttons, small details, and the thing viewers would miss. Look at the frame first and give the region as fractions of the output frame. The mark does not follow movement, so keep it to 1 to 3 seconds of steady footage.",
+  "tags": ["callout", "arrow", "circle", "annotation"],
+  "duration": 2.5,
+  "props": {
+    "x": { "type": "number", "default": 0.4, "description": "Left edge of the region, 0 to 1" },
+    "y": { "type": "number", "default": 0.4, "description": "Top edge, 0 to 1" },
+    "w": { "type": "number", "default": 0.25, "description": "Width, 0 to 1" },
+    "h": { "type": "number", "default": 0.12, "description": "Height, 0 to 1" },
+    "shape": { "type": "choice", "options": ["circle", "box", "arrow", "spotlight"], "default": "circle", "description": "circle for objects, box for interface elements, arrow when the thing must stay uncovered, spotlight for tutorials" },
+    "label": { "type": "text", "default": "", "description": "One to five words, placed where there is room" }
+  }
+}

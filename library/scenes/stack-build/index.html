@@ -1,0 +1,29 @@
+<style>
+  .page { position: absolute; left: var(--safe-left); right: var(--safe-right); display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .3em; font: var(--weight-caption) var(--size)/1.08 var(--font-caption); letter-spacing: -.02em; }
+  .top { top: var(--safe-top); } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
+  .word { color: var(--fill); -webkit-text-stroke: var(--stroke-width) var(--stroke); paint-order: stroke fill; animation: arrive calc(.2s * var(--pace)) var(--at) var(--ease) backwards; }
+  .strong { flex-basis: 100%; font-size: 1.55em; line-height: 1; color: var(--active); }
+  .word:not(.said) { visibility: hidden; }
+  @keyframes arrive { from { transform: translateY(.22em); } }
+</style>
+<div class="page"></div>
+<script>
+  let words;
+  window.scene = {
+    mount({ props, style }) {
+      const c = style.caption, page = document.querySelector(".page");
+      page.classList.add(props.position);
+      for (const [k, v] of Object.entries({ size: `calc(${c.size * .92} * var(--u))`, fill: c.color, active: c.active, stroke: c.stroke, "stroke-width": `calc(${c.strokeWidth} * var(--u))` })) page.style.setProperty(`--${k}`, v);
+      words = props.words.map((w) => {
+        const el = document.createElement("span");
+        el.className = w.emphasis ? "word strong" : "word";
+        el.textContent = c.case === "upper" ? w.text.toUpperCase() : w.text;
+        el.style.setProperty("--at", `${w.start}s`);
+        page.append(el);
+        return { el, start: w.start };
+      });
+      cutroom.fit(page, { height: 330 * Math.min(innerWidth, innerHeight) / 1080 });
+    },
+    update(t) { for (const { el, start } of words) el.classList.toggle("said", start <= t + .001); },
+  };
+</script>

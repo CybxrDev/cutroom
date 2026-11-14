@@ -1,0 +1,12 @@
+{
+  "description": "An image or screenshot in a browser window, a phone or a plain framed card, with an optional caption line. Use it to show an article, a store page, a message, a design or a chart while the speaker talks about it. Import the image first and pass its id.",
+  "tags": ["image", "screenshot", "browser", "phone"],
+  "duration": 4,
+  "props": {
+    "image": { "type": "image", "default": "", "description": "Id of an imported image" },
+    "frame": { "type": "choice", "options": ["browser", "phone", "card"], "default": "browser", "description": "browser for web pages, phone for tall screenshots, card for photos and charts" },
+    "address": { "type": "text", "default": "", "description": "Text in the browser's address bar, such as a site name" },
+    "caption": { "type": "text", "default": "", "description": "One short line under the image: what to notice" },
+    "position": { "type": "choice", "options": ["auto", "top", "middle", "bottom"], "default": "auto", "description": "auto keeps clear of the face and the captions; bottom sits just above the captions" }
+  }
+}

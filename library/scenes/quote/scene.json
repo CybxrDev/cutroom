@@ -1,0 +1,11 @@
+{
+  "description": "Full-screen quotation with its source. Lines appear at reading speed. Use it when someone else's words matter: a review, a comment, a book, a statement. Give it enough time to be read, about 0.3 seconds a word plus one second. Hides captions, because the words are already on screen.",
+  "tags": ["quote", "review", "full-screen"],
+  "duration": 5,
+  "captions": "hide",
+  "props": {
+    "text": { "type": "text", "default": "It is fun, but I have no idea what I am supposed to do.", "description": "The exact words, without quotation marks. Up to about 35 words" },
+    "author": { "type": "text", "default": "First playtester", "description": "Who said it" },
+    "source": { "type": "text", "default": "", "description": "Where or when" }
+  }
+}

@@ -1,0 +1,97 @@
+<style>
+  :root { --out: calc(.2s * var(--pace)); --draw: calc(.5s * var(--pace)); }
+  svg, .label, .hole { position: absolute; animation: gone var(--out) calc(var(--duration) - var(--out) - .04s) linear forwards; }
+  path { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; animation: draw var(--draw) var(--ease) backwards; }
+  .edge { stroke: var(--edge); stroke-opacity: .75; stroke-width: calc(22 * var(--u)); } .ink { stroke: var(--color-accent); stroke-width: calc(13 * var(--u)); }
+  .tip { animation: draw calc(.16s * var(--pace)) calc(var(--draw) * .8) var(--ease) backwards; }
+  .hole { border-radius: calc(var(--radius) * .7); outline: calc(8 * var(--u)) solid var(--color-accent); box-shadow: 0 0 0 200vmax #000a; animation: close calc(.4s * var(--pace)) var(--ease) backwards, gone var(--out) calc(var(--duration) - var(--out) - .04s) linear forwards; }
+  .label { width: max-content; max-width: min(calc(620 * var(--u)), calc(var(--w) - var(--safe-left) - var(--safe-right))); padding: calc(12 * var(--u)) calc(28 * var(--u)) calc(15 * var(--u)); border-radius: calc(var(--radius) * .6); background: var(--color-plate, var(--color-surface)); color: var(--color-onPlate, var(--color-text)); font: var(--weight-heading) calc(54 * var(--u))/1.14 var(--font-heading); text-align: center; text-wrap: balance; overflow-wrap: anywhere;
+    animation: pop calc(.3s * var(--pace)) var(--label-at) var(--pop) backwards, gone var(--out) calc(var(--duration) - var(--out) - .04s) linear forwards; }
+  @keyframes draw { from { stroke-dashoffset: 1; visibility: hidden; } 1% { visibility: visible; } to { stroke-dashoffset: 0; } }
+  @keyframes close { from { opacity: 0; transform: scale(1.35); } }
+  @keyframes pop { from { opacity: 0; transform: scale(.8); } }
+  @keyframes gone { to { opacity: 0; } }
+</style>
+<script>
+  const clamp = (x, low, high) => Math.max(low, Math.min(high, x));
+  /** An ellipse drawn like a marker would: slightly tilted, ends overlapping. */
+  function loop(cx, cy, rx, ry) {
+    const points = [];
+    for (let i = 0; i <= 64; i++) {
+      const p = i / 64, a = -2.2 + p * Math.PI * 2.16, r = 1.05 - .08 * p;
+      points.push(`${(cx + Math.cos(a) * rx * r + Math.sin(a) * rx * .05).toFixed(1)} ${(cy + Math.sin(a) * ry * r).toFixed(1)}`);
+    }
+    return `M${points.join("L")}`;
+  }
+  window.scene = {
+    mount({ props, style, format, face, captions }) {
+      const W = innerWidth, H = innerHeight, u = Math.min(W, H) / 1080, { safe } = format;
+      const room = { left: safe.left, right: W - safe.right, top: safe.top, bottom: captions && captions.y > .5 ? captions.y * H - 24 * u : H - safe.bottom };
+      const region = { x: clamp(props.x, 0, 1) * W, y: clamp(props.y, 0, 1) * H };
+      region.w = clamp(props.w * W, 30 * u, W - region.x); region.h = clamp(props.h * H, 30 * u, H - region.y);
+      const cx = region.x + region.w / 2, cy = region.y + region.h / 2, arrow = props.shape === "arrow";
+      const root = document.documentElement.style;
+      // The outline is whatever the ink is not, so the mark shows up on footage of its own colour.
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(style.colors.accent.slice(i, i + 2), 16));
+      root.setProperty("--edge", .3 * r + .59 * g + .11 * b < 120 ? "#fff" : "#000");
+      root.setProperty("--label-at", arrow ? "0s" : "calc(var(--draw) * .7)");
+
+      // Label: the first side with room for it that leaves the region and the face free, otherwise the one that covers least.
+      let label, at;
+      const gap = (arrow ? 170 : 44) * u;
+      if (props.label) {
+        label = document.createElement("div");
+        label.className = "label"; label.textContent = props.label; document.body.append(label);
+        cutroom.fit(label, { width: Math.min(620 * u, room.right - room.left), height: 240 * u });
+        const w = label.offsetWidth, h = label.offsetHeight;
+        const spots = [
+          { x: cx - w / 2, y: region.y - gap - h }, { x: cx - w / 2, y: region.y + region.h + gap },
+          { x: region.x + region.w + gap, y: cy - h / 2 }, { x: region.x - gap - w, y: cy - h / 2 },
+        ].map((s) => {
+          const x = clamp(s.x, room.left, room.right - w), y = clamp(s.y, room.top, room.bottom - h), m = 24 * u;
+          const covered = (b) => Math.max(0, Math.min(x + w, b.x + b.w + m) - Math.max(x, b.x - m)) * Math.max(0, Math.min(y + h, b.y + b.h + m) - Math.max(y, b.y - m));
+          return { x, y, w, h, over: covered(region) * 3 + (face ? covered({ x: face.x * W, y: face.y * H, w: face.w * W, h: face.h * H }) : 0) };
+        });
+        at = spots.find((s) => !s.over) ?? spots.sort((a, b) => a.over - b.over)[0];
+        label.style.left = `${at.x}px`; label.style.top = `${at.y}px`;
+      }
+
+      if (props.shape === "spotlight") {
+        const hole = document.createElement("div");
+        hole.className = "hole";
+        Object.assign(hole.style, { left: `${region.x}px`, top: `${region.y}px`, width: `${region.w}px`, height: `${region.h}px`, transformOrigin: "center" });
+        document.body.prepend(hole);
+        return;
+      }
+      const paths = [];
+      if (props.shape === "circle") paths.push([loop(cx, cy, region.w / 2 + 26 * u, region.h / 2 + 26 * u)]);
+      if (props.shape === "box") {
+        const m = 14 * u, l = region.x - m, t = region.y - m, r = region.x + region.w + m, b = region.y + region.h + m;
+        paths.push([`M${l} ${t}H${r}V${b}H${l}Z`]);
+      }
+      if (arrow) {
+        // Without a label the arrow comes in from the roomier side.
+        const from = at ? { x: at.x + at.w / 2, y: at.y + at.h / 2 } : { x: cx + (cx < W / 2 ? 1 : -1) * (region.w / 2 + 260 * u), y: cy + (cy < H / 2 ? 1 : -1) * (region.h / 2 + 220 * u) };
+        const edge = (box, dx, dy, m) => { const k = Math.min((box.w / 2 + m) / (Math.abs(dx) || 1e-6), (box.h / 2 + m) / (Math.abs(dy) || 1e-6)); return k; };
+        let dx = from.x - cx, dy = from.y - cy;
+        const k = Math.min(1, edge(region, dx, dy, 16 * u)), end = { x: cx + dx * k, y: cy + dy * k };
+        const j = at ? Math.min(.9, edge(at, dx, dy, 14 * u)) : 0, start = { x: from.x - dx * j, y: from.y - dy * j };
+        dx = end.x - start.x; dy = end.y - start.y;
+        const length = Math.hypot(dx, dy) || 1, bend = length * .16, mid = { x: (start.x + end.x) / 2 - dy / length * bend, y: (start.y + end.y) / 2 + dx / length * bend };
+        const angle = Math.atan2(end.y - mid.y, end.x - mid.x), head = clamp(length * .4, 34 * u, 62 * u), wing = (a) => `${end.x - Math.cos(angle + a) * head} ${end.y - Math.sin(angle + a) * head}`;
+        paths.push([`M${start.x} ${start.y}Q${mid.x} ${mid.y} ${end.x} ${end.y}`], [`M${wing(.6)}L${end.x} ${end.y}L${wing(-.6)}`, "tip"]);
+      }
+      const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg");
+      for (const layer of ["edge", "ink"]) for (const [d, extra] of paths) {
+        const path = document.createElementNS(NS, "path");
+        path.setAttribute("d", d); path.setAttribute("pathLength", "1"); path.setAttribute("class", `${layer} ${extra ?? ""}`);
+        svg.append(path);
+      }
+      document.body.prepend(svg);
+      // Only as large as the drawing, so little has to be captured.
+      const box = svg.getBBox(), m = 24 * u;
+      svg.setAttribute("viewBox", `${box.x - m} ${box.y - m} ${box.width + m * 2} ${box.height + m * 2}`);
+      Object.assign(svg.style, { left: `${box.x - m}px`, top: `${box.y - m}px`, width: `${box.width + m * 2}px`, height: `${box.height + m * 2}px` });
+    },
+  };
+</script>

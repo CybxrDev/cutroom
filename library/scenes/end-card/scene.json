@@ -1,0 +1,13 @@
+{
+  "description": "Closing full-screen card: one last line, a call to action, and in wide frames up to two empty windows where YouTube end-screen videos go. Use it for the last 5 to 20 seconds of a YouTube video (YouTube allows end screens only in videos of 25 seconds or more), or 1 to 2 seconds at the end of a short if a loop does not work better. Hides captions.",
+  "tags": ["end", "outro", "full-screen"],
+  "duration": 8,
+  "captions": "hide",
+  "props": {
+    "title": { "type": "text", "default": "Thanks for watching", "description": "Better: a line that points to the next video" },
+    "action": { "type": "text", "default": "Wishlist the game", "description": "One thing to do. Empty for none" },
+    "handle": { "type": "text", "default": "@yourname", "description": "Empty for none" },
+    "slots": { "type": "number", "default": 2, "description": "Empty 16:9 windows for end-screen videos: 0, 1 or 2. Shown only in wide frames" },
+    "slotLabel": { "type": "text", "default": "Watch next" }
+  }
+}

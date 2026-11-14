@@ -1,0 +1,10 @@
+{
+  "description": "Hook title on solid blocks, one per line, that wipe open in quick succession. Use it in the first two seconds of a reel or short, or whenever the footage is bright or busy: it stays readable over anything. For a lighter title without blocks use title-pop.",
+  "tags": ["title", "hook"],
+  "duration": 2.8,
+  "props": {
+    "text": { "type": "text", "default": "I deleted the whole game", "description": "The hook. Three to eight words; a promise, a conflict or a surprise" },
+    "accent": { "type": "choice", "options": ["last-line", "first-line", "none"], "default": "last-line", "description": "Which line gets the accent colour. Put the surprise on that line" },
+    "position": { "type": "choice", "options": ["auto", "top", "middle", "bottom"], "default": "auto", "description": "auto keeps clear of the face and the captions; bottom sits just above the captions" }
+  }
+}

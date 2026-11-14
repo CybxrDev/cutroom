@@ -1,0 +1,14 @@
+{
+  "id": "paper",
+  "description": "Editorial and unhurried: a newspaper serif on cream paper with one vermilion mark, square corners, slow slides with no bounce. For video essays, stories, history, finance and thoughtful long-form. Too calm for gameplay or memes.",
+  "colors": {"bg": "#1a1714", "surface": "#29231d", "text": "#fbf6ec", "muted": "#bdb2a3", "accent": "#cc2f17", "onAccent": "#ffffff",
+    "plate": "#f5efe3", "onPlate": "#1a1714", "field": "#f5efe3", "onField": "#1a1714"},
+  "fonts": {
+    "heading": {"family": "Newsreader", "file": "Newsreader.ttf", "weight": 600},
+    "body": {"family": "Public Sans", "file": "PublicSans.ttf", "weight": 500},
+    "caption": {"family": "Newsreader", "file": "Newsreader.ttf", "weight": 700}
+  },
+  "radius": 0,
+  "motion": {"ease": "cubic-bezier(.25,.6,.15,1)", "pop": "cubic-bezier(.25,.6,.15,1)", "pace": 1.4},
+  "caption": {"size": 82, "case": "none", "color": "#ffffff", "active": "#ffd9a0", "stroke": "#1a1714", "strokeWidth": 8}
+}

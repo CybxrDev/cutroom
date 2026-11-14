@@ -1,0 +1,14 @@
+{
+  "id": "hype",
+  "description": "Loud and fast: tall poster capitals in black and acid lime, hard edges, slammed-in motion. For gameplay highlights, montages, challenges, sport and announcements. Tiring for calm talking or anything over a minute of graphics.",
+  "colors": {"bg": "#0a0a0a", "surface": "#191919", "text": "#ffffff", "muted": "#a8a8a8", "accent": "#c8ff00", "onAccent": "#0a0a0a",
+    "plate": "#0a0a0a", "onPlate": "#ffffff", "field": "#c8ff00", "onField": "#0a0a0a", "fieldMark": "#0a0a0a"},
+  "fonts": {
+    "heading": {"family": "Anton", "file": "Anton.ttf", "weight": 400},
+    "body": {"family": "Barlow Condensed", "file": "BarlowCondensed-SemiBold.ttf", "weight": 600},
+    "caption": {"family": "Anton", "file": "Anton.ttf", "weight": 400}
+  },
+  "radius": 0,
+  "motion": {"ease": "cubic-bezier(.1,.9,.1,1)", "pop": "cubic-bezier(.15,1.25,.3,1)", "pace": 0.7},
+  "caption": {"size": 104, "case": "upper", "color": "#ffffff", "active": "#c8ff00", "stroke": "#000000", "strokeWidth": 12}
+}

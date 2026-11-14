@@ -1,0 +1,14 @@
+{
+  "id": "workbench",
+  "description": "Engineer's notebook: monospaced headings on graphite with safety orange, near-square corners, brisk exact motion with no bounce. For devlogs, programming, tools, hardware and build logs.",
+  "colors": {"bg": "#14191c", "surface": "#212a2f", "text": "#eef3f2", "muted": "#9babae", "accent": "#ff7a1a", "onAccent": "#17110a",
+    "plate": "#14191c", "onPlate": "#eef3f2"},
+  "fonts": {
+    "heading": {"family": "JetBrains Mono", "file": "JetBrainsMono.ttf", "weight": 700},
+    "body": {"family": "IBM Plex Sans", "file": "IBMPlexSans.ttf", "weight": 500},
+    "caption": {"family": "IBM Plex Sans", "file": "IBMPlexSans.ttf", "weight": 700}
+  },
+  "radius": 6,
+  "motion": {"ease": "cubic-bezier(.3,.9,.3,1)", "pop": "cubic-bezier(.3,.9,.3,1)", "pace": 0.85},
+  "caption": {"size": 80, "case": "none", "color": "#ffffff", "active": "#ff9a4d", "stroke": "#14191c", "strokeWidth": 12}
+}

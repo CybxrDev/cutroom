@@ -1,0 +1,10 @@
+{
+  "description": "Meme text that stays up for the whole joke. look bar puts black text on a white band above the footage, as in reposted clips and reaction memes; look classic puts outlined capitals at the top and bottom of the picture. It appears at once, without animation, because that is part of the joke. Give it the full length of the clip it captions.",
+  "tags": ["meme", "caption-frame"],
+  "duration": 4,
+  "props": {
+    "top": { "type": "text", "default": "Me explaining one small bug fix", "description": "The set-up. Used by both looks" },
+    "bottom": { "type": "text", "default": "", "description": "The punchline at the bottom, classic look only. It takes the place of captions, so turn captions off" },
+    "look": { "type": "choice", "options": ["bar", "classic"], "default": "bar" }
+  }
+}

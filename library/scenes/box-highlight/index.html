@@ -1,0 +1,35 @@
+<style>
+  .page { --side: max(var(--safe-left), var(--safe-right)); position: absolute; left: var(--side); right: var(--side); display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 0 .06em;
+    font: var(--weight-caption) var(--size)/1.2 var(--font-caption); letter-spacing: -.01em; }
+  .top { top: var(--safe-top); } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
+  /* The padding is always there, so the line does not shift when the box arrives. */
+  .word { padding: 0 .17em .03em; border-radius: min(.24em, var(--radius)); color: var(--fill); -webkit-text-stroke: var(--stroke-width) var(--stroke); paint-order: stroke fill; animation: hit calc(.2s * var(--pace)) var(--at) var(--ease) backwards; }
+  .on { background: var(--color-accent); color: var(--color-onAccent); -webkit-text-stroke-width: 0; }
+  .strong:not(.on) { color: var(--active); }
+  @keyframes hit { 40% { transform: scale(1.08) rotate(-1.5deg); } }
+</style>
+<div class="page"></div>
+<script>
+  let words;
+  window.scene = {
+    mount({ props, style }) {
+      const c = style.caption, page = document.querySelector(".page");
+      page.classList.add(props.position);
+      for (const [k, v] of Object.entries({ size: `calc(${c.size * .92} * var(--u))`, fill: c.color, active: c.active, stroke: c.stroke, "stroke-width": `calc(${c.strokeWidth} * var(--u))` })) page.style.setProperty(`--${k}`, v);
+      words = props.words.map((w) => {
+        const el = document.createElement("span");
+        el.className = w.emphasis ? "word strong" : "word";
+        el.textContent = c.case === "upper" ? w.text.toUpperCase() : w.text;
+        el.style.setProperty("--at", `${w.start}s`);
+        page.append(el);
+        return { el, start: w.start };
+      });
+      cutroom.fit(page);
+    },
+    // The box stays on a word until the next one starts.
+    update(t) {
+      const now = words.findLastIndex((w) => w.start <= t + .001);
+      words.forEach(({ el }, i) => el.classList.toggle("on", i === now));
+    },
+  };
+</script>

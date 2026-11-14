@@ -1,12 +1,14 @@
 {
   "id": "clean",
-  "description": "Neutral and confident: white type, one warm accent, quick springy motion.",
-  "colors": { "bg": "#101114", "surface": "#1c1e23", "text": "#ffffff", "muted": "#a7abb5", "accent": "#ffd23f", "onAccent": "#15130a" },
+  "description": "The safe default for talking reels, explainers and anything without a brief: heavy geometric type, white cards, one warm yellow, quick springy motion.",
+  "colors": {"bg": "#101114", "surface": "#1c1e23", "text": "#ffffff", "muted": "#a7abb5", "accent": "#ffd23f", "onAccent": "#15130a",
+    "plate": "#ffffff", "onPlate": "#101114"},
   "fonts": {
-    "heading": { "family": "Montserrat", "file": "Montserrat.ttf", "weight": 800 },
-    "body": { "family": "Inter", "file": "Inter.ttf", "weight": 500 },
-    "caption": { "family": "Montserrat", "file": "Montserrat.ttf", "weight": 900 }
+    "heading": {"family": "Montserrat", "file": "Montserrat.ttf", "weight": 800},
+    "body": {"family": "Inter", "file": "Inter.ttf", "weight": 500},
+    "caption": {"family": "Montserrat", "file": "Montserrat.ttf", "weight": 900}
   },
   "radius": 24,
-  "caption": { "size": 88, "case": "upper", "color": "#ffffff", "active": "#ffd23f", "stroke": "#000000", "strokeWidth": 14 }
+  "motion": {"ease": "cubic-bezier(.2,.8,.2,1)", "pop": "cubic-bezier(.34,1.56,.64,1)", "pace": 1},
+  "caption": {"size": 88, "case": "upper", "color": "#ffffff", "active": "#ffd23f", "stroke": "#000000", "strokeWidth": 14}
 }

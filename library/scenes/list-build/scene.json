@@ -1,0 +1,12 @@
+{
+  "description": "A list that builds one row at a time beside or over the footage, the newest row highlighted. Use it when the speaker counts through reasons, steps, features or a changelog. Pass times so each row lands as it is said. Two to five short items; split longer lists.",
+  "tags": ["list", "steps", "bullets"],
+  "duration": 6,
+  "props": {
+    "title": { "type": "text", "default": "What changed", "description": "Short heading. Empty for none" },
+    "items": { "type": "list", "default": ["New grappling hook", "Bosses fight back", "No more loading screens"], "description": "Up to seven texts of two to six words" },
+    "times": { "type": "list", "default": [], "description": "Seconds from the start of the scene when each item appears. Empty spreads them evenly over the first 60%" },
+    "marker": { "type": "choice", "options": ["number", "check", "cross", "none"], "default": "number", "description": "check for wins and features, cross for mistakes and things to avoid" },
+    "position": { "type": "choice", "options": ["auto", "top", "middle", "bottom"], "default": "auto", "description": "auto keeps clear of the face and the captions; bottom sits just above the captions" }
+  }
+}

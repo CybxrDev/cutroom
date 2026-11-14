@@ -1,9 +1,15 @@
 {
   "id": "long",
-  "description": "Landscape long form for YouTube.",
+  "description": "Landscape long form in general, for podcasts, talks and lessons where depth matters more than pace. For a produced YouTube video use youtube. Safe area as in youtube.",
   "width": 1920, "height": 1080, "fps": 30,
-  "duration": { "min": 180, "max": 1800 },
-  "safe": { "top": 0.05, "right": 0.05, "bottom": 0.07, "left": 0.05 },
-  "captions": { "preset": "bold-pop", "position": "lower", "maxWords": 7 },
-  "pacing": ["State what the viewer gets in the first 15 seconds.", "Change something on screen every 5 to 10 seconds.", "Keep short breaths between ideas; remove pauses longer than about 0.7 seconds.", "Mark each new section with a title."]
+  "duration": {"min": 180, "max": 5400},
+  "safe": {"top": 0.05, "right": 0.05, "bottom": 0.07, "left": 0.05},
+  "captions": {"preset": "quiet-line", "position": "lower", "maxWords": 8},
+  "pacing": [
+    "State what the viewer gets in the first 15 seconds.",
+    "Hold a shot for as long as the speaker is making one point; cut on a new thought.",
+    "Remove false starts, repeats and pauses longer than about 1 second. Leave thinking pauses that carry meaning.",
+    "Mark each new topic with a chapter-card or lower-third.",
+    "Show what is being talked about: a screenshot, a number, a quotation, every minute or so."
+  ]
 }

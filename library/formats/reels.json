@@ -1,0 +1,16 @@
+{
+  "id": "reels",
+  "description": "Vertical video for Instagram and Facebook Reels. Safe area: Meta publishes margins only for ads: bottom 35% (developers.facebook.com, Reels ads), with 14% top and 6% sides widely quoted from its ads guide but not confirmed on a Meta page. We use that top and left; the bottom and the button column on the right are our estimates for organic posts: an ad needs bottom 0.35.",
+  "width": 1080, "height": 1920, "fps": 30,
+  "duration": {"min": 15, "max": 90},
+  "safe": {"top": 0.14, "right": 0.13, "bottom": 0.25, "left": 0.06},
+  "captions": {"preset": "bold-pop", "position": "lower", "maxWords": 4},
+  "pacing": [
+    "Make the first frame work as a cover: a face or the result, with a short title.",
+    "Say who it is for or what they get within 2 seconds.",
+    "Change something on screen every 2 to 4 seconds.",
+    "Remove pauses longer than 0.3 seconds, but let a joke or a reaction breathe.",
+    "Many people watch without sound: captions on, and key facts also as graphics.",
+    "The grid crops the cover, so keep the title near the middle of the frame."
+  ]
+}

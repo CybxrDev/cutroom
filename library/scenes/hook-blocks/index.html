@@ -1,0 +1,58 @@
+<style>
+  :root { --out: calc(.24s * var(--pace)); }
+  .stage { position: absolute; top: var(--safe-top); left: var(--safe-left); max-width: min(calc(1080 * var(--u)), calc(var(--w) - var(--safe-left) - var(--safe-right))); width: max-content; }
+  .title { width: 100%; margin: 0; padding: 0 .24em; font: var(--weight-heading) calc(124 * var(--u))/1.12 var(--font-heading); letter-spacing: -.015em; text-wrap: balance; }
+  .title span { display: inline-block; }
+  .split { width: auto; padding: 0; }
+  .line { width: fit-content; padding: .04em .24em .08em; margin-bottom: .07em; white-space: nowrap; background: var(--color-plate, var(--color-surface)); color: var(--color-onPlate, var(--color-text));
+    animation: open calc(.38s * var(--pace)) calc((var(--i) * .11s - .08s) * var(--pace)) var(--ease) backwards, close var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
+  .line.hot { background: var(--color-accent); color: var(--color-onAccent); }
+  /* The first line starts slightly early, so that a video opening on this title has it in its very first frame. */
+  @keyframes open { from { clip-path: inset(0 100% 0 0); transform: translateX(calc(-46 * var(--u))); } to { clip-path: inset(0); } }
+  @keyframes close { from { clip-path: inset(0); } to { clip-path: inset(0 0 0 100%); } }
+</style>
+<div class="stage"><h1 class="title"></h1></div>
+<script>
+  window.scene = {
+    mount({ props, format, captions }) {
+      const stage = document.querySelector(".stage"), title = document.querySelector(".title");
+      const layout = (room) => {
+        title.className = "title"; title.style.fontSize = "";
+        const words = props.text.trim().split(/\s+/).map((word) => { const span = document.createElement("span"); span.textContent = word; return span; });
+        title.replaceChildren(...words.flatMap((w) => [w, " "]));
+        cutroom.fit(title, { height: Math.min(room * .8, innerHeight * .34) });
+
+        // Let the browser balance the lines first, then turn each line into its own block.
+        const lines = [];
+        for (const span of words) {
+          const line = lines.at(-1);
+          if (line?.top === span.offsetTop) line.text += ` ${span.textContent}`; else lines.push({ top: span.offsetTop, text: span.textContent });
+        }
+        title.classList.add("split");
+        title.replaceChildren(...lines.map(({ text }, i) => {
+          const line = document.createElement("div");
+          line.className = "line";
+          if (lines.length > 1 && i === { "last-line": lines.length - 1, "first-line": 0 }[props.accent]) line.classList.add("hot");
+          line.textContent = text;
+          line.style.setProperty("--i", i);
+          return line;
+        }));
+      };
+
+      // Stay between the top of the safe area and the captions. On auto, find a clear place, smaller if need be.
+      const { safe } = format, unit = Math.min(innerWidth, innerHeight) / 1080;
+      const floor = captions && captions.y > .5 ? captions.y * innerHeight - 24 * unit : innerHeight - safe.bottom, room = floor - safe.top;
+      const size = (scale) => {
+        stage.style.setProperty("--u", `${unit * scale}px`); stage.style.width = "";
+        layout(room);
+        stage.style.width = `${Math.ceil(stage.getBoundingClientRect().width)}px`;
+      };
+      if (props.position === "auto") {
+        for (const scale of [1, .85, .72]) { size(scale); if (cutroom.place(stage, { prefer: ["top-left", "bottom-left", "top-right", "bottom-right"] }).clear) break; }
+      } else {
+        size(1);
+        stage.style.top = `${{ top: safe.top, middle: safe.top + (room - stage.offsetHeight) / 2, bottom: floor - stage.offsetHeight }[props.position]}px`;
+      }
+    },
+  };
+</script>

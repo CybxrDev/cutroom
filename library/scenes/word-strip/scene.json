@@ -1,0 +1,9 @@
+{
+  "description": "Words on a solid strip in the style's card colour: upcoming words are faint and fill in as they are spoken, emphasized words are marked in the accent colour. The most readable preset on gameplay, screen recordings and any busy or bright footage.",
+  "tags": ["caption"],
+  "duration": 1.5,
+  "props": {
+    "words": { "type": "list", "default": [{"text": "this", "start": 0, "end": 0.3}, {"text": "is", "start": 0.3, "end": 0.5}, {"text": "the", "start": 0.5, "end": 0.7}, {"text": "moment", "start": 0.7, "end": 1.3, "emphasis": true}], "description": "Filled in by the caption track: text, start, end, emphasis" },
+    "position": { "type": "choice", "options": ["top", "middle", "lower"], "default": "lower" }
+  }
+}

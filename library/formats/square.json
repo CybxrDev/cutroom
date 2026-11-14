@@ -1,0 +1,15 @@
+{
+  "id": "square",
+  "description": "Square video for feeds on Instagram, Facebook, LinkedIn and X, and for embedding. Safe area: feeds place no controls over the picture beyond small corner icons, so this is a 6% design margin with a little more at the bottom, not a platform rule.",
+  "width": 1080, "height": 1080, "fps": 30,
+  "duration": {"min": 15, "max": 120},
+  "safe": {"top": 0.06, "right": 0.06, "bottom": 0.08, "left": 0.06},
+  "captions": {"preset": "word-strip", "position": "lower", "maxWords": 5},
+  "pacing": [
+    "Feeds start muted: the first frame and its title must make sense without sound.",
+    "State the point in the first 3 seconds.",
+    "Change something on screen every 3 to 5 seconds.",
+    "Keep graphics to one at a time; the frame is small.",
+    "Remove pauses longer than 0.4 seconds."
+  ]
+}

@@ -1,0 +1,63 @@
+<style>
+  :root { --out: calc(.24s * var(--pace)); }
+  .stage { position: absolute; top: var(--safe-top); left: var(--safe-left); max-width: calc(var(--w) - var(--safe-left) - var(--safe-right)); width: max-content; animation: leave var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
+  .list { font-size: calc(54 * var(--u)); max-width: min(100%, calc(1000 * var(--u))); display: grid; justify-items: start; gap: .22em; }
+  .title { padding: .18em .5em .24em; margin-bottom: .1em; border-radius: calc(var(--radius) * .5); background: var(--color-accent); color: var(--color-onAccent); font: var(--weight-heading) 1.05em/1.12 var(--font-heading); animation: row calc(.36s * var(--pace)) var(--ease) backwards; }
+  .item { display: flex; align-items: stretch; border-radius: calc(var(--radius) * .5); overflow: hidden; background: var(--color-plate, var(--color-surface)); color: var(--color-onPlate, var(--color-text)); animation: row calc(.36s * var(--pace)) var(--at) var(--ease) backwards; }
+  .marker { flex: none; width: 1.6em; display: grid; place-items: center; font: var(--weight-heading) .95em/1 var(--font-heading); background: color-mix(in srgb, currentColor 16%, transparent); }
+  .marker svg { width: .8em; height: .8em; fill: none; stroke: currentColor; stroke-width: 4; stroke-linecap: square; }
+  .newest .marker { background: var(--color-accent); color: var(--color-onAccent); }
+  .text { padding: .3em .55em .36em; line-height: 1.18; font-weight: max(600, var(--weight-body)); text-wrap: balance; }
+  @keyframes row { from { clip-path: inset(0 100% 0 0); transform: translateX(calc(-40 * var(--u))); } to { clip-path: inset(0); } }
+  @keyframes leave { to { opacity: 0; transform: translateX(calc(-50 * var(--u))); } }
+</style>
+<div class="stage"><div class="list"><div class="title"></div></div></div>
+<script>
+  let rows = [];
+  const ICONS = { check: "M4 13 L10 19 L21 6", cross: "M5 5 L19 19 M19 5 L5 19" };
+  window.scene = {
+    mount({ props, format, duration, captions }) {
+      const stage = document.querySelector(".stage"), list = document.querySelector(".list"), title = document.querySelector(".title");
+      if (props.title) title.textContent = props.title; else title.remove();
+      const items = props.items.slice(0, 7), step = Math.min(1.2, duration * .6 / Math.max(1, items.length));
+      rows = items.map((item, i) => {
+        const at = Number.isFinite(props.times[i]) ? Math.max(0, props.times[i]) : .25 + i * step;
+        const row = document.createElement("div"), text = document.createElement("div");
+        row.className = "item"; text.className = "text"; text.textContent = String(item);
+        row.style.setProperty("--at", `${at}s`);
+        if (props.marker !== "none") {
+          const marker = document.createElement("div");
+          marker.className = "marker";
+          if (props.marker === "number") marker.textContent = i + 1;
+          else {
+            const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+            svg.setAttribute("viewBox", "0 0 24 24"); path.setAttribute("d", ICONS[props.marker]); svg.append(path); marker.append(svg);
+          }
+          row.append(marker);
+        }
+        row.append(text); list.append(row);
+        return { row, at };
+      });
+      const layout = (room) => { list.style.fontSize = ""; cutroom.fit(list, { height: room }); };
+
+      // Stay between the top of the safe area and the captions. On auto, find a clear place, smaller if need be.
+      const { safe } = format, unit = Math.min(innerWidth, innerHeight) / 1080;
+      const floor = captions && captions.y > .5 ? captions.y * innerHeight - 24 * unit : innerHeight - safe.bottom, room = floor - safe.top;
+      const size = (scale) => {
+        stage.style.setProperty("--u", `${unit * scale}px`); stage.style.width = "";
+        layout(room);
+        stage.style.width = `${Math.ceil(stage.getBoundingClientRect().width)}px`;
+      };
+      if (props.position === "auto") {
+        for (const scale of [1, .85, .72]) { size(scale); if (cutroom.place(stage, { prefer: ["top-left", "bottom-left", "top-right", "bottom-right"] }).clear) break; }
+      } else {
+        size(1);
+        stage.style.top = `${{ top: safe.top, middle: safe.top + (room - stage.offsetHeight) / 2, bottom: floor - stage.offsetHeight }[props.position]}px`;
+      }
+    },
+    update(t) {
+      const newest = rows.reduce((best, r, i) => r.at <= t + .001 && (best < 0 || r.at >= rows[best].at) ? i : best, -1);
+      rows.forEach(({ row }, i) => row.classList.toggle("newest", i === newest));
+    },
+  };
+</script>

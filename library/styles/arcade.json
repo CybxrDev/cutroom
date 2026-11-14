@@ -1,0 +1,14 @@
+{
+  "id": "arcade",
+  "description": "Pixel type on deep violet with cream and coral, square corners, and motion that moves in chunky steps like a sprite. For retro and indie game devlogs, pixel-art games and nostalgia. Looks out of place on serious topics.",
+  "colors": {"bg": "#1d1433", "surface": "#2e2150", "text": "#fff4dc", "muted": "#bbaedb", "accent": "#ff7f5c", "onAccent": "#1d1433",
+    "plate": "#fff4dc", "onPlate": "#1d1433"},
+  "fonts": {
+    "heading": {"family": "Jersey 10", "file": "Jersey10.ttf", "weight": 400},
+    "body": {"family": "Space Grotesk", "file": "SpaceGrotesk.ttf", "weight": 600},
+    "caption": {"family": "Jersey 10", "file": "Jersey10.ttf", "weight": 400}
+  },
+  "radius": 0,
+  "motion": {"ease": "steps(6, end)", "pop": "steps(5, end)", "pace": 0.75},
+  "caption": {"size": 120, "case": "none", "color": "#fff4dc", "active": "#ffcf4a", "stroke": "#1d1433", "strokeWidth": 16}
+}

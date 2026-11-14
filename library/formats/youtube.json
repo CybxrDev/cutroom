@@ -1,0 +1,17 @@
+{
+  "id": "youtube",
+  "description": "Landscape video for YouTube: essays, devlogs, tutorials, vlogs. The default for anything wide or longer than three minutes. Safe area: a 5% title margin, with more at the bottom for the progress bar; a design choice, not a published rule. Google's stricter zones (support.google.com/google-ads/answer/9128498) are for ads.",
+  "width": 1920, "height": 1080, "fps": 30,
+  "duration": {"min": 240, "max": 1500},
+  "safe": {"top": 0.05, "right": 0.05, "bottom": 0.07, "left": 0.05},
+  "captions": {"preset": "quiet-line", "position": "lower", "maxWords": 8},
+  "pacing": [
+    "First 15 seconds: show the best moment or the question, then say what the viewer will get.",
+    "Skip channel intros. Start the first section by 0:30.",
+    "Change something on screen every 5 to 10 seconds, faster in the first minute.",
+    "Keep short breaths between ideas; remove pauses longer than about 0.7 seconds.",
+    "Divide it into sections of 1 to 3 minutes, each opening with a chapter-card or title.",
+    "Every 60 to 90 seconds, raise a new question or change the setting.",
+    "Leave 8 to 20 seconds at the end for end-card when the channel uses end screens."
+  ]
+}

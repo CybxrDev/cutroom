@@ -1,0 +1,72 @@
+<style>
+  :root { --out: calc(.26s * var(--pace)); }
+  .stage { position: absolute; top: var(--safe-top); left: var(--safe-left); max-width: calc(var(--w) - var(--safe-left) - var(--safe-right)); width: max-content; }
+  .card { max-width: 100%; display: flex; align-items: center; gap: calc(28 * var(--u)); padding: calc(24 * var(--u)) calc(28 * var(--u)); border-radius: var(--radius); background: var(--color-plate, var(--color-surface)); color: var(--color-onPlate, var(--color-text));
+    animation: in calc(.42s * var(--pace)) var(--pop) backwards, out var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
+  .avatar { flex: none; width: calc(112 * var(--u)); height: calc(112 * var(--u)); object-fit: cover; border-radius: min(50%, calc(var(--radius) * 3)); }
+  .who { min-width: 0; flex: 1 1 auto; }
+  .handle { font: var(--weight-heading) calc(56 * var(--u))/1.15 var(--font-heading); letter-spacing: -.01em; white-space: nowrap; width: fit-content; }
+  .note { font-size: calc(36 * var(--u)); line-height: 1.25; opacity: .8; text-wrap: balance; }
+  .press { position: relative; flex: none; }
+  .button { display: grid; padding: calc(20 * var(--u)) calc(34 * var(--u)) calc(22 * var(--u)); border-radius: calc(var(--radius) * .7); background: var(--color-accent); color: var(--color-onAccent); font: var(--weight-heading) calc(44 * var(--u))/1.1 var(--font-heading); white-space: nowrap; text-align: center; animation: press .24s calc(var(--tap) - .08s) ease-in-out; }
+  .button span { grid-area: 1 / 1; } .off { visibility: hidden; }
+  .tapped .button { background: color-mix(in srgb, currentColor 0%, transparent); color: inherit; box-shadow: inset 0 0 0 calc(5 * var(--u)) currentColor; }
+  .pointer { position: absolute; left: 62%; top: 58%; width: calc(78 * var(--u)); height: calc(96 * var(--u)); fill: #fff; stroke: #111; stroke-width: 2; stroke-linejoin: round; animation: point calc(.55s * var(--pace)) calc(var(--tap) - .6s * var(--pace)) var(--ease) backwards, press .24s calc(var(--tap) - .08s) ease-in-out, lift .2s calc(var(--tap) + .45s) linear forwards; }
+  /* Long names in narrow frames: the button moves below. */
+  .stacked { flex-wrap: wrap; } .stacked .who { flex-basis: calc(100% - 170 * var(--u)); } .stacked .press { flex-basis: 100%; }
+  @keyframes in { from { opacity: 0; transform: translateY(calc(90 * var(--u))); } }
+  @keyframes out { to { opacity: 0; transform: translateY(calc(60 * var(--u))); } }
+  @keyframes point { from { opacity: 0; transform: translate(calc(90 * var(--u)), calc(150 * var(--u))); } 30% { opacity: 1; } }
+  @keyframes press { 50% { transform: scale(.9); } }
+  @keyframes lift { to { opacity: 0; } }
+</style>
+<div class="stage"><div class="card">
+  <div class="who"><div class="handle"></div><div class="note"></div></div>
+  <div class="press"><div class="button"><span class="action"></span><span class="done off"></span></div>
+    <svg class="pointer" viewBox="0 0 26 32"><path d="M3 2 L3 24 L8.6 19 L12.4 28.6 L17 26.8 L13.2 17.4 L21 17 Z"/></svg></div>
+</div></div>
+<script>
+  let tap = Infinity;
+  const $ = (s) => document.querySelector(s);
+  window.scene = {
+    async mount({ props, format, duration, captions }) {
+      const card = $(".card"), stage = $(".stage");
+      tap = Math.min(1.25, duration * .45);
+      document.documentElement.style.setProperty("--tap", `${tap}s`);
+      $(".handle").textContent = props.handle; $(".action").textContent = props.action; $(".done").textContent = props.done || props.action;
+      if (props.note) $(".note").textContent = props.note; else $(".note").remove();
+      if (props.avatar) { const img = new Image(); img.className = "avatar"; img.src = props.avatar; card.prepend(img); await img.decode().catch(() => {}); }
+      const layout = () => {
+        card.classList.remove("stacked");
+        for (const el of [$(".button"), $(".handle"), $(".note")]) if (el) el.style.fontSize = "";
+        const full = innerWidth - format.safe.left - format.safe.right;
+        cutroom.fit($(".button"), { width: full * .42 });
+        if ($(".handle").offsetWidth > $(".who").clientWidth * 1.25) card.classList.add("stacked");
+        cutroom.fit($(".handle"), { width: $(".who").clientWidth });
+        if (props.note) cutroom.fit($(".note"), { height: innerHeight * .08 });
+      };
+
+      // Stay between the top of the safe area and the captions. On auto, find a clear place, smaller if need be.
+      const { safe } = format, unit = Math.min(innerWidth, innerHeight) / 1080;
+      const floor = captions && captions.y > .5 ? captions.y * innerHeight - 24 * unit : innerHeight - safe.bottom, room = floor - safe.top;
+      const size = (scale) => {
+        stage.style.setProperty("--u", `${unit * scale}px`); stage.style.width = "";
+        layout(room);
+        stage.style.width = `${Math.ceil(stage.getBoundingClientRect().width)}px`;
+      };
+      if (props.position === "auto") {
+        let clear = false;
+        for (const scale of [1, .85, .72]) { size(scale); clear = cutroom.place(stage, { prefer: ["bottom-left"] }).clear; if (clear) break; }
+        // Over a close-up, cover the forehead rather than the mouth.
+        if (!clear) cutroom.place(stage, { prefer: ["top-left"] });
+      } else {
+        size(1);
+        stage.style.top = `${{ top: safe.top, middle: safe.top + (room - stage.offsetHeight) / 2, bottom: floor - stage.offsetHeight }[props.position]}px`;
+      }
+    },
+    update(t) {
+      const tapped = t >= tap + .04;
+      $(".card").classList.toggle("tapped", tapped); $(".action").classList.toggle("off", tapped); $(".done").classList.toggle("off", !tapped);
+    },
+  };
+</script>

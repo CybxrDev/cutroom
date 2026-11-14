@@ -1,0 +1,16 @@
+{
+  "id": "tiktok",
+  "description": "Vertical video for TikTok. Safe area: top and left from TikTok's official In-Feed template (ads.tiktok.com/help/article/video-ads-specifications: 160 of 1280 px top, 80 of 720 px sides); right covers its button column. Bottom is our estimate for organic posts with a short description, because TikTok publishes margins only for ads: an ad needs 0.35.",
+  "width": 1080, "height": 1920, "fps": 30,
+  "duration": {"min": 15, "max": 90},
+  "safe": {"top": 0.125, "right": 0.15, "bottom": 0.24, "left": 0.11},
+  "captions": {"preset": "box-highlight", "position": "lower", "maxWords": 3},
+  "pacing": [
+    "Put the claim, conflict or result in the first second, spoken and on screen.",
+    "Cut or change the framing every 1.5 to 3 seconds.",
+    "Remove pauses longer than 0.25 seconds, and most breaths.",
+    "One idea per video. If there are two, make two videos.",
+    "21 to 45 seconds suits one tip or story; go past 60 only when every line earns it.",
+    "Stop on the last useful word so it loops."
+  ]
+}

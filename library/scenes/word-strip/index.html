@@ -1,0 +1,28 @@
+<style>
+  .page { --side: max(var(--safe-left), var(--safe-right)); position: absolute; left: var(--side); right: var(--side); display: grid; justify-items: center; }
+  .top { top: var(--safe-top); } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
+  .strip { max-width: 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 0 .3em; padding: .2em .5em .28em; border-radius: min(.4em, var(--radius)); background: var(--color-plate, var(--color-surface)); color: var(--color-onPlate, var(--color-text)); font: var(--weight-caption) var(--size)/1.18 var(--font-caption); letter-spacing: -.01em; }
+  .word { opacity: .38; }
+  .said { opacity: 1; }
+  .strong.said { background: var(--color-accent); color: var(--color-onAccent); box-shadow: 0 0 0 .1em var(--color-accent); }
+</style>
+<div class="page"><div class="strip"></div></div>
+<script>
+  let words;
+  window.scene = {
+    mount({ props, style }) {
+      const page = document.querySelector(".page"), strip = document.querySelector(".strip");
+      page.classList.add(props.position);
+      page.style.setProperty("--size", `calc(${style.caption.size * .84} * var(--u))`);
+      words = props.words.map((w) => {
+        const el = document.createElement("span");
+        el.className = w.emphasis ? "word strong" : "word";
+        el.textContent = style.caption.case === "upper" ? w.text.toUpperCase() : w.text;
+        strip.append(el);
+        return { el, start: w.start };
+      });
+      cutroom.fit(strip);
+    },
+    update(t) { for (const { el, start } of words) el.classList.toggle("said", start <= t + .001); },
+  };
+</script>
