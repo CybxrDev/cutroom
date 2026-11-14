@@ -40,7 +40,7 @@ export async function detect(file: string) {
   for (let i = 0; i + 8 <= s.length; i += 8) {
     let peak = 0;
     for (let j = 0; j < 8; j++) peak = Math.max(peak, Math.abs(s[i + j]!));
-    if (peak > 0.08) { if (quiet >= 30) beeps.push(i / 8000); quiet = 0; } else quiet++;
+    if (peak > 0.08) { if (quiet >= 8) beeps.push(i / 8000); quiet = 0; } else quiet++;
   }
   return { pts, flashes, beeps };
 }
