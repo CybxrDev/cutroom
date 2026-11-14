@@ -12,8 +12,10 @@ export const Analysis = z.object({
   speech: z.array(Range),
   /** Source times where a new shot starts (0 is not listed). */
   shots: z.array(z.number()),
-  /** Best moments by loudness and motion relative to the rest of the file, best first. Not a judgement of content. */
+  /** Best moments by loudness and motion relative to the rest of the file, best first. Not a judgement of content: read warnings for how far to trust them. */
   highlights: z.array(Range.extend({ peak: z.number(), score: z.number(), reasons: z.array(z.string()) })),
+  /** Audio track the transcript, silences and speech come from. */
+  voiceTrack: z.number().int().optional(),
   warnings: z.array(z.string()),
 });
 export type Analysis = z.infer<typeof Analysis>;

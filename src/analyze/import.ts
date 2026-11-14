@@ -8,10 +8,10 @@ import { getProject, updateProject } from "../core/store.ts";
 type Stream = {
   codec_type: string; codec_name?: string; width?: number; height?: number; sample_aspect_ratio?: string;
   avg_frame_rate?: string; r_frame_rate?: string; color_transfer?: string; duration?: string; nb_frames?: string;
-  disposition?: { attached_pic?: number }; side_data_list?: { rotation?: number }[];
+  disposition?: { attached_pic?: number }; tags?: Record<string, string>; side_data_list?: { rotation?: number }[];
 };
 type Probe = { streams?: Stream[]; format?: { format_name?: string; duration?: string } };
-export type Probed = Pick<Media, "kind" | "duration" | "width" | "height" | "fps" | "hasAudio" | "hdr">;
+export type Probed = Pick<Media, "kind" | "duration" | "width" | "height" | "fps" | "hasAudio" | "hdr" | "audioTracks">;
 
 const ratio = (s?: string, sep = "/") => { const [a, b] = (s ?? "").split(sep).map(Number); return a && b ? a / b : undefined; };
 const STILL = new Set(["png", "mjpeg", "webp", "bmp", "tiff", "jpegxl", "gif", "hevc", "av1", "jpeg2000"]);
@@ -43,6 +43,7 @@ export async function probe(file: string): Promise<Probed> {
   if (!still && !duration) duration = await measure(file); // browser recordings have no duration
   if (!still && !duration) throw new Error(`"${file}" is empty: it has no playable length.`);
 
+  const audioTracks = await usableTracks(file, streams.filter((s) => s.codec_type === "audio"));
   const size = video && (() => {
     const w = Math.round(video.width! * (ratio(video.sample_aspect_ratio, ":") ?? 1)), h = video.height!;
     const turn = Math.abs(Math.round(video.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ?? 0)) % 180;
@@ -51,9 +52,20 @@ export async function probe(file: string): Promise<Probed> {
   const fps = !still && video ? ratio(video.avg_frame_rate) ?? ratio(video.r_frame_rate) : undefined;
   return {
     kind: still ? "image" : video ? "video" : "audio", duration, hasAudio, ...size,
-    ...(fps && { fps: Math.round(fps * 1000) / 1000 }),
+    ...(audioTracks && { audioTracks }), ...(fps && { fps: Math.round(fps * 1000) / 1000 }),
     hdr: video?.color_transfer === "smpte2084" || video?.color_transfer === "arib-std-b67",
   };
+}
+
+/** The tracks of a file with several, leaving out any this ffmpeg cannot decode (iPhones add a spatial one). */
+async function usableTracks(file: string, tracks: Stream[]): Promise<Media["audioTracks"]> {
+  if (tracks.length < 2) return undefined;
+  const found = await Promise.all(tracks.map(async (s, index) => {
+    const works = await run(FFMPEG, ["-v", "error", "-nostdin", "-xerror", "-i", file, "-map", `0:a:${index}`, "-frames:a", "1", "-f", "null", "-"]).then(() => true, () => false);
+    const title = [s.tags?.title, s.tags?.name, s.tags?.handler_name].find((t) => t && !/handler|core media|^sound/i.test(t));
+    return works ? [{ index, ...(title && { title: title.slice(0, 80) }) }] : [];
+  }));
+  return found.flat();
 }
 
 async function measure(file: string): Promise<number> {

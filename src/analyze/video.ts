@@ -5,6 +5,9 @@ import type { Media } from "../core/schema.ts";
 type Progress = { signal?: AbortSignal | undefined; onProgress?: (f: number) => void };
 export type Picture = { shots: number[]; motion: number[] };
 
+/** Audio tracks to listen to, by index. */
+export const tracksOf = (m: Media): number[] => !m.hasAudio ? [] : m.audioTracks?.length ? m.audioTracks.map((t) => t.index) : [0];
+
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 /** Fits inside the given short side without enlarging. */
 export const scaled = (m: Media, short: number) => {
@@ -38,9 +41,12 @@ export async function makeProxy(media: Media, file: string, o: Progress): Promis
   const safe = `${start},scale=${w}:${h}:flags=bilinear,setsar=1,${toSdr(media.hdr)}${split}`;
   const partial = `${file}.partial.mp4`;
   const hardware = ["-c:v", "h264_videotoolbox", "-b:v", "3500k"], software = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"];
+  const heard = tracksOf(media), level = "aresample=48000:async=1:first_pts=0";
+  const mix = heard.length > 1 ? `;${heard.map((t, i) => `[0:a:${t}]${level}[t${i}]`).join(";")};${heard.map((_, i) => `[t${i}]`).join("")}amix=inputs=${heard.length}:normalize=0,alimiter=limit=0.95[a]` : "";
+  const sound = [...(mix ? ["-map", "[a]"] : ["-map", `0:a:${heard[0]}`, "-af", level]), "-ac", "2", "-c:a", "aac", "-b:a", "128k"];
   const go = (input: string[], graph: string, encoder: string[]) => ffmpeg([
-    ...input, "-i", media.path, "-filter_complex", graph,
-    "-map", "[p]", ...(media.hasAudio ? ["-map", "0:a:0", "-af", "aresample=48000:async=1:first_pts=0", "-ac", "2", "-c:a", "aac", "-b:a", "128k"] : []),
+    ...input, "-i", media.path, "-filter_complex", graph + mix,
+    "-map", "[p]", ...(heard.length ? sound : []),
     ...encoder, "-g", String(Math.max(1, Math.round(fps / 2))), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
     "-t", String(media.duration), "-map_metadata", "-1", "-movflags", "+faststart", partial,
     "-map", "[s]", "-f", "null", "-",
@@ -75,6 +81,6 @@ export function readPicture(log: string): Picture {
 }
 
 /** 16kHz mono samples whose first sample is source time 0, even when the sound starts late or has holes. */
-export const extractSound = (media: Media, file: string, signal?: AbortSignal) =>
-  run(FFMPEG, ["-v", "error", "-nostdin", "-y", "-i", media.path, "-map", "0:a:0", "-af", "aresample=16000:async=1:first_pts=0,highpass=f=80",
+export const extractSound = (media: Media, track: number, file: string, signal?: AbortSignal) =>
+  run(FFMPEG, ["-v", "error", "-nostdin", "-y", "-i", media.path, "-map", `0:a:${track}`, "-af", "aresample=16000:async=1:first_pts=0,highpass=f=80",
     "-ac", "1", "-ar", "16000", "-t", String(media.duration), "-f", "s16le", file], signal ? { signal } : {});

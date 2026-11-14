@@ -6,7 +6,7 @@ import { FFMPEG } from "../core/ffmpeg.ts";
 import { analysisDir } from "../core/paths.ts";
 import type { Media } from "../core/schema.ts";
 import { Transcript } from "../core/schema.ts";
-import { getMedia, getProject, getTranscript, readJson, serialize, writeJson } from "../core/store.ts";
+import { getMedia, getProject, getTranscript, readJson, serialize, updateProject, writeJson } from "../core/store.ts";
 import { follow } from "./faces.ts";
 import { findHighlights } from "./highlights.ts";
 import { makeSheet, sheetTimes } from "./sheet.ts";
@@ -14,7 +14,7 @@ import { groupTakes, markFillers, toPhrases } from "./text.ts";
 import type { RawWord } from "./text.ts";
 import { Analysis } from "./types.ts";
 import type { AnalyzeOptions, AnalyzeResult, ContactSheet, FaceTrack } from "./types.ts";
-import { extractSound, makeProxy, scaled } from "./video.ts";
+import { extractSound, makeProxy, scaled, tracksOf } from "./video.ts";
 import { worker } from "./worker.ts";
 export { importMedia, probe } from "./import.ts";
 export { setupWorker } from "./worker.ts";
@@ -58,6 +58,30 @@ async function part<S extends z.ZodType>(file: string, schema: S, make: () => Pr
   return made;
 }
 
+const soundFile = (dir: string, track: number) => join(dir, track === 0 ? "sound.json" : `sound-${track}.json`);
+type Heard = Pick<z.infer<typeof Sound>, "speech" | "loudness"> & { title?: string | undefined };
+/**
+ * Tracks with speech, likeliest voice first: one named as a microphone, then the most speech. Recorders often add a
+ * track that mixes everything, so among near equals the one quietest between words wins.
+ */
+export function rankVoices(heard: Map<number, Heard>): number[] {
+  const left = [...heard].map(([track, h]) => {
+    const spoken = h.speech.reduce((n, [a, b]) => n + b - a, 0), quiet = h.loudness.filter((_, i) => !h.speech.some(([a, b]) => i / 10 >= a && i / 10 < b)).sort((a, b) => a - b);
+    return { track, spoken, between: quiet[quiet.length >> 1] ?? 0, named: /\bmic|voice|vocal|comment/i.test(h.title ?? "") };
+  }).filter((t) => t.spoken > 0);
+  const order: number[] = [];
+  while (left.length) {
+    const some = left.filter((t) => t.named), pool = some.length ? some : left, most = Math.max(...pool.map((t) => t.spoken));
+    const best = pool.filter((t) => t.spoken >= 0.8 * most).sort((a, b) => a.between - b.between || a.track - b.track)[0]!;
+    order.push(best.track); left.splice(left.indexOf(best), 1);
+  }
+  return order;
+}
+
+/** Real speech fills its time with words the recognizer is fairly sure of. */
+const convincing = (t: Transcript, s: z.infer<typeof Sound>) => t.words.length >= 0.6 * s.speech.reduce((n, [a, b]) => n + b - a, 0)
+  && t.words.reduce((n, w) => n + (w.confidence ?? 1), 0) > 0.5 * t.words.length;
+
 /** Heavy: run it inside a job. Every part is cached, so a rerun does no work and an interrupted run continues. */
 export async function analyzeMedia(projectId: string, mediaId: string, o: AnalyzeOptions = {}): Promise<AnalyzeResult> {
   const wanted = o.model === undefined ? undefined : modelRepo(o.model);
@@ -74,32 +98,74 @@ export async function analyzeMedia(projectId: string, mediaId: string, o: Analyz
       picture = await part(join(dir, "picture.json"), Picture, () => makeProxy(media, proxy, { signal, onProgress: stage(0, 0.25, "Making a preview copy") }));
     }
 
-    let sound: z.infer<typeof Sound> = { speech: [], silences: [], loudness: [] }, transcript: Transcript | undefined;
+    let sound: z.infer<typeof Sound> = { speech: [], silences: [], loudness: [] }, transcript: Transcript | undefined, voice: number | undefined, loudness: number[] = [];
     if (media.hasAudio) try {
-      const listen = async () => { if (!existsSync(pcm)) await extractSound(media, pcm, signal); };
-      sound = await part(join(dir, "sound.json"), Sound, async () => {
-        const onProgress = stage(0.25, 0.3, "Finding speech and silence");
-        await listen();
-        return worker("audio", [pcm], { signal, onProgress });
-      });
-      transcript = await getTranscript(projectId, mediaId).catch(() => undefined);
-      if (!transcript || (wanted && transcript.model !== wanted)) {
+      const tracks = tracksOf(media);
+      let extracted: number | undefined;
+      const listen = async (track: number) => {
+        if (extracted !== track) { await extractSound(media, track, pcm, signal); extracted = track; }
+      };
+      const transcribe = async (track: number, from: z.infer<typeof Sound>): Promise<Transcript> => {
+        // The transcript belongs to one track: another choice makes it, and everything built on it, stale.
+        const used = join(dir, "voice.json");
+        if ((await readJson(used, z.number()).catch(() => undefined) ?? 0) !== track) {
+          await Promise.all(["transcript.json", "analysis.json"].map((f) => rm(join(dir, f), { force: true })));
+          await writeJson(used, track);
+        }
+        const old = await getTranscript(projectId, mediaId).catch(() => undefined);
+        if (old && (!wanted || old.model === wanted)) return old;
         const model = wanted ?? MODELS.turbo!, onProgress = stage(0.3, 0.97, "Transcribing");
-        if (sound.speech.length) await listen();
-        const heard = sound.speech.length ? await worker<{ language: string; words: RawWord[] }>("transcribe", [pcm, join(dir, "sound.json"), model], { signal, onProgress }) : { language: "und", words: [] };
-        const words = markFillers(heard.words);
-        transcript = Transcript.parse({ mediaId, language: heard.language, model, words, phrases: groupTakes(toPhrases(words), words) });
+        if (from.speech.length) await listen(track);
+        const said = from.speech.length ? await worker<{ language: string; words: RawWord[] }>("transcribe", [pcm, soundFile(dir, track), model], { signal, onProgress }) : { language: "und", words: [] };
+        const words = markFillers(said.words);
+        const made = Transcript.parse({ mediaId, language: said.language, model, words, phrases: groupTakes(toPhrases(words), words) });
+        await writeJson(join(dir, "transcript.json"), made);
+        return made;
+      };
+      const heard = new Map<number, z.infer<typeof Sound>>();
+      for (const [i, track] of tracks.entries()) heard.set(track, await part(soundFile(dir, track), Sound, async () => {
+        const onProgress = stage(0.25 + (0.05 * i) / tracks.length, 0.25 + (0.05 * (i + 1)) / tracks.length, "Finding speech and silence");
+        await listen(track);
+        return worker("audio", [pcm], { signal, onProgress });
+      }));
+      if (media.voiceTrack !== undefined && !heard.has(media.voiceTrack)) throw new Error(`"${media.name}" has no usable audio track ${media.voiceTrack}. Set voiceTrack to one of: ${tracks.join(", ")}.`);
+      // Every track is heard in the edit, so a loud moment on any of them counts.
+      for (const h of heard.values()) h.loudness.forEach((v, i) => { loudness[i] = Math.max(loudness[i] ?? -70, v); });
+      const titled = new Map([...heard].map(([t, h]) => [t, { ...h, title: media.audioTracks?.find((x) => x.index === t)?.title }]));
+      // A finished run that found no words on any track keeps its answer.
+      const settled = media.voiceTrack ?? (await readJson(join(dir, "analysis.json"), Analysis).catch(() => undefined))?.voiceTrack;
+      const ranked = settled !== undefined && heard.has(settled) ? [settled] : rankVoices(titled), candidates = ranked.length ? ranked : [tracks[0]!];
+      // Game sound can pass for a voice, but its "transcript" is a few stray words: then try the next track.
+      let first: Transcript | undefined, sure = false;
+      for (const track of candidates) {
+        voice = track; sound = heard.get(track)!;
+        transcript = await transcribe(track, sound);
+        first ??= transcript;
+        if (sure = convincing(transcript, sound)) break;
+      }
+      if (!sure && voice !== candidates[0]) {
+        voice = candidates[0]!; sound = heard.get(voice)!; transcript = first!;
+        await writeJson(join(dir, "voice.json"), voice);
         await writeJson(join(dir, "transcript.json"), transcript);
       }
-      if (!transcript.words.length) warnings.push(sound.speech.length ? "Voice was detected but no words could be made out." : "No speech found, so there is no transcript. Use contactSheet and highlights to choose moments.");
+      if (tracks.length > 1 && media.voiceTrack === undefined && sure) {
+        const found = media.voiceTrack = voice!;
+        await updateProject(projectId, (p) => { getMedia(p, mediaId).voiceTrack ??= found; });
+      }
+      if (!transcript!.words.length) warnings.push(sound.speech.length ? "Voice was detected but no words could be made out." : "No speech found, so there is no transcript. Use contactSheet and highlights to choose moments.");
     } finally { await rm(pcm, { force: true }); }
     else if (video) warnings.push("This video has no sound.");
 
     signal?.throwIfAborted();
+    const best = findHighlights(media.duration, loudness, picture.motion, picture.shots);
+    const spoken = sound.speech.reduce((n, [from, to]) => n + to - from, 0) / (media.duration || 1);
+    // Both checked by eye against random windows: narrated footage was no better than chance, silent gameplay was.
+    if (best.windows.length && spoken > 0.5) warnings.push("Someone speaks through most of this, so highlights mostly mark stressed words and are no better than random picks. Choose by transcript and contactSheet instead.");
+    else if (best.windows.length && !best.heard) warnings.push("The sound has no peaks, so highlights are ranked by picture movement alone. They tend to catch falls, jumps and scene changes but miss other moments: also look at contactSheet over the whole file.");
     const analysis: Analysis = {
       mediaId, duration: media.duration, ...(video && { proxy }),
       silences: sound.silences.map(range), speech: sound.speech.map(range), shots: picture.shots,
-      highlights: findHighlights(media.duration, sound.loudness, picture.motion, picture.shots), warnings,
+      highlights: best.windows, ...(voice !== undefined && { voiceTrack: voice }), warnings,
     };
     await writeJson(join(dir, "analysis.json"), analysis);
     o.report?.(1, "Done");
@@ -107,10 +173,11 @@ export async function analyzeMedia(projectId: string, mediaId: string, o: Analyz
   });
 }
 
-/** Cached result, or undefined when analyzeMedia has not finished. */
+/** Cached result, or undefined when analyzeMedia has not finished or another voiceTrack was chosen since. */
 export const getAnalysis = async (projectId: string, mediaId: string): Promise<Analysis | undefined> => {
-  const { dir } = await open(projectId, mediaId);
-  return readJson(join(dir, "analysis.json"), Analysis).catch(() => undefined);
+  const { media, dir } = await open(projectId, mediaId);
+  const done = await readJson(join(dir, "analysis.json"), Analysis).catch(() => undefined);
+  return done && media.voiceTrack !== undefined && done.voiceTrack !== media.voiceTrack ? undefined : done;
 };
 /** Path of the finished proxy, or undefined. */
 export async function getProxy(projectId: string, mediaId: string): Promise<string | undefined> {

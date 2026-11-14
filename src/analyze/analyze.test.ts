@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 const tmp = mkdtempSync(join(tmpdir(), "cutroom-analyze-"));
 process.env.CUTROOM_HOME = join(tmp, "home");
-const { analyzeMedia, contactSheet, faceTrack, getAnalysis, getProxy, importMedia, probe } = await import("./index.ts");
-const { createProject, getProject } = await import("../core/store.ts");
+const { analyzeMedia, contactSheet, faceTrack, getAnalysis, getProxy, importMedia, probe, rankVoices } = await import("./index.ts");
+const { createProject, getProject, updateProject } = await import("../core/store.ts");
 const { FFMPEG, FFPROBE, run } = await import("../core/ffmpeg.ts");
+const { findHighlights } = await import("./highlights.ts");
 const { follow } = await import("./faces.ts");
 
 const make = (...args: string[]) => run(FFMPEG, ["-v", "error", "-y", ...args]);
@@ -102,6 +103,39 @@ test("speech: retakes grouped, word edges outside pauses, music gives no words",
   await make("-f", "lavfi", "-i", "aevalsrc='0.2*sin(2*PI*220*t)*(1+sin(4*PI*t))+0.15*sin(2*PI*330*t)*(1+sin(3*PI*t))+0.1*sin(2*PI*(440+110*floor(mod(t,4)))*t):d=12'", file("music.wav"));
   const music = await analyzeMedia(p, (await importMedia(p, file("music.wav"), "music")).id);
   assert.deepEqual(music.transcript!.words, []);
+});
+
+test("several audio tracks: the microphone is found, and another choice redoes the transcript", needsSpeech, async () => {
+  await run("/usr/bin/say", ["-v", "Samantha", "-o", file("mic.aiff"), "The boss fight took me three weeks. [[slnc 1500]] I hope you enjoy it."]);
+  await make("-f", "lavfi", "-i", "color=gray:s=320x240:r=30:d=8", "-i", file("mic.aiff"), "-f", "lavfi", "-i", "aevalsrc='0.2*sin(2*PI*220*t)*(1+sin(4*PI*t))':d=8",
+    "-filter_complex", "[1]aresample=48000,apad,atrim=end=8,asplit[mic][x];[2]aresample=48000,asplit[game][y];[x][y]amix=normalize=0[all]", "-map", "0:v", "-map", "[all]", "-map", "[mic]", "-map", "[game]",
+    "-metadata:s:a:0", "title=Everything", "-metadata:s:a:2", "title=Game", "-pix_fmt", "yuv420p", file("obs.mkv"));
+  const m = await importMedia(p, file("obs.mkv"), "gameplay");
+  assert.deepEqual(m.audioTracks, [{ index: 0, title: "Everything" }, { index: 1 }, { index: 2, title: "Game" }]);
+  assert.equal((await probe(file("a.mp4"))).audioTracks, undefined);
+  const first = await analyzeMedia(p, m.id), stored = async () => (await getProject(p)).media.find((x) => x.id === m.id)!;
+  assert.deepEqual([(await stored()).voiceTrack, first.analysis.voiceTrack, first.media.voiceTrack], [1, 1, 1]);
+  assert.match(first.transcript!.phrases.map((x) => x.text).join(" "), /boss fight/i);
+  await updateProject(p, (x) => { x.media.find((y) => y.id === m.id)!.voiceTrack = 2; });
+  assert.equal(await getAnalysis(p, m.id), undefined);
+  const second = await analyzeMedia(p, m.id);
+  assert.equal((await getAnalysis(p, m.id))!.voiceTrack, 2);
+  assert.doesNotMatch(second.transcript!.phrases.map((x) => x.text).join(" "), /boss fight/i);
+  await updateProject(p, (x) => { x.media.find((y) => y.id === m.id)!.voiceTrack = 7; });
+  await assert.rejects(analyzeMedia(p, m.id), /no usable audio track 7.*0, 1, 2/);
+});
+test("voice track: a named microphone first, then most speech, a mix last among equals", () => {
+  const h = (spoken: number, between: number, title?: string) => ({ speech: [[0, spoken]] as [number, number][], loudness: Array.from({ length: 200 }, (_, i) => (i < spoken * 10 ? -15 : between)), title });
+  assert.deepEqual(rankVoices(new Map([[0, h(10, -20)], [1, h(9.5, -70)], [2, h(3, -20)]])), [1, 0, 2]);
+  assert.deepEqual(rankVoices(new Map([[0, h(15, -20, "Desktop")], [1, h(6, -70, "Mic/Aux")]])), [1, 0]);
+  assert.deepEqual(rankVoices(new Map([[0, h(0, -70)]])), []);
+});
+test("highlights: a fall stands out from steady running, and silence is admitted", () => {
+  const running = Array.from({ length: 1200 }, (_, i) => 5 + 2 * Math.sin(i / 7)).map((v, i) => (i >= 700 && i < 740 ? 0 : v));
+  const { windows, heard } = findHighlights(120, Array(1200).fill(-70), running, []);
+  assert.equal(heard, false);
+  assert.ok(Math.abs(windows[0]!.peak - 70) < 2 || Math.abs(windows[0]!.peak - 74) < 2, JSON.stringify(windows));
+  assert.deepEqual(findHighlights(120, Array(1200).fill(-20), Array(1200).fill(3), []).windows, []);
 });
 
 const box = (x: number, s = 0.2): [number, number, number, number, number] => [x, 0.3, s, s, 0.9];
