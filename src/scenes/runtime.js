@@ -6,13 +6,13 @@
   Math.random = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
   Date.now = () => now * 1000;
   performance.now = () => now * 1000;
-  window.requestAnimationFrame = () => { warnings.add("uses requestAnimationFrame, which never fires; draw in update(t) instead"); return 0; };
+  window.requestAnimationFrame = () => { warnings.add("frame"); return 0; };
 
   const animations = new Set();
   const collect = () => { for (const a of document.getAnimations()) { if (!animations.has(a)) { a.pause(); animations.add(a); } } };
   const settle = async () => {
     await Promise.all([...document.fonts].map((f) => f.load().catch(() => {})));
-    await Promise.all([...document.images].filter((i) => i.getAttribute("src")).map((i) => i.decode().catch(() => warnings.add(`could not load image ${i.getAttribute("src")}`))));
+    await Promise.all([...document.images].filter((i) => i.getAttribute("src")).map((i) => i.decode().catch(() => warnings.add("image"))));
   };
   const seek = (t) => {
     now = t;
@@ -50,7 +50,8 @@
     return r > l && b > t ? [l, t, r, b] : null;
   };
 
-  window.cutroom = {
+  // Fixed in place: a scene must not swap the functions the renderer calls. The renderer still checks what they return.
+  Object.defineProperty(window, "cutroom", { value: Object.freeze({
     async mount(input) {
       seed = 1;
       scene = input;
@@ -107,5 +108,5 @@
       }
       return size;
     },
-  };
+  }) });
 })();

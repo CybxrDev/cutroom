@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { faceTrack, getProxy } from "../analyze/index.ts";
@@ -14,7 +13,7 @@ import type { Span } from "../core/time.ts";
 import { captionBand, captionPages, hashOf, loadFormat, loadScene, loadStyle, resolveProps, sceneFormat, sceneInput } from "../scenes/index.ts";
 import type { Scene, Surroundings } from "../scenes/index.ts";
 import { renderAudio } from "./audio.ts";
-import { captureAll } from "./capture.ts";
+import { WARNINGS, captureAll, startsWith } from "./capture.ts";
 import type { CaptureRequest } from "./capture.ts";
 import { probeWithProxy } from "./probe.ts";
 import type { Source } from "./probe.ts";
@@ -150,7 +149,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
   /** Draws the graphics and puts every layer in stacking order. */
   const drawGraphics = async (stop = signal, onProgress?: (f: number) => void) => {
     const { captured } = await captureAll(requests, join(cacheDir, "overlays"), { signal: stop, onProgress });
-    for (const p of pending) { const c = captured[p.request]!, r = requests[p.request]!; warnings.push(...c.warnings); if (c.runs.some((x) => x.file)) layers.push({ kind: "scene", captured: c, layer: p.layer, startFrame: p.startFrame, endFrame: p.startFrame + r.to - r.from }); }
+    for (const p of pending) { const c = captured[p.request]!, r = requests[p.request]!; warnings.push(...c.warnings.map((w) => `Scene "${r.scene.id}" ${WARNINGS[w]}.`)); if (c.runs.some((x) => x.file)) layers.push({ kind: "scene", captured: c, layer: p.layer, startFrame: p.startFrame, endFrame: p.startFrame + r.to - r.from }); }
     layers.sort((a, b) => a.layer - b.layer);
   };
   return { timeline, spans, sources, transcripts, layers, warnings, cacheDir, context, totalFrames, drawGraphics };
@@ -171,7 +170,7 @@ const COLOR = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc"
 async function encodeSegment(c: VideoContext, s: Segment, codec: string[], dir: string, tmp: string, signal?: AbortSignal): Promise<string> {
   const g = segmentGraph(c, s), frames = s.endFrame - s.startFrame;
   const file = join(dir, `${hashOf(JSON.stringify([g.inputs, g.filter, g.lists, g.files, codec, frames]))}.mp4`);
-  if (existsSync(file)) { const now = new Date(); await utimes(file, now, now); return file; }
+  if (await startsWith(file, "ftyp", 4)) { const now = new Date(); await utimes(file, now, now); return file; }
   const name = randomUUID(), partial = join(dir, `.${name}.mp4`), lists: string[] = [];
   for (const l of g.lists) {
     // Picture names are relative, so the list lives beside them and no path needs quoting.
@@ -243,7 +242,7 @@ export async function renderTimeline(projectId: string, input: Timeline, outFile
     const list = join(segmentsDir, `.${randomUUID()}.txt`);
     await writeFile(list, ["ffconcat version 1.0", ...segments.flatMap((s, i) => [`file ${files[i]!.slice(segmentsDir.length + 1)}`, `duration ${((s.endFrame - s.startFrame) / p.timeline.format.fps).toFixed(6)}`])].join("\n"));
     try {
-      await ffmpeg(["-f", "concat", "-safe", "0", "-i", list, ...audio, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", quality === "draft" ? "128k" : "256k", "-video_track_timescale", "90000", "-movflags", "+faststart", partial], { signal });
+      await ffmpeg(["-protocol_whitelist", "file", "-format_whitelist", "concat,mov", "-f", "concat", "-safe", "0", "-i", list, ...audio, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", quality === "draft" ? "128k" : "256k", "-video_track_timescale", "90000", "-movflags", "+faststart", partial], { signal });
     } finally { await rm(list, { force: true }); }
     await rename(partial, out);
     await pruneCache(p.cacheDir);

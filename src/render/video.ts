@@ -2,7 +2,10 @@ import type { FaceTrack } from "../analyze/types.ts";
 import type { Clip, Overlay, Rect, Timeline } from "../core/schema.ts";
 import { outputToSource } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
+import { SAFE_INPUT } from "../core/ffmpeg.ts";
+import { PICTURE } from "./capture.ts";
 import type { Captured } from "./capture.ts";
+import { num, safeFilter } from "./filter.ts";
 import type { Source } from "./probe.ts";
 import { cameraAt, cameraExpression, cameraPath } from "./reframe.ts";
 import type { CameraKey } from "./reframe.ts";
@@ -16,7 +19,7 @@ export type VideoContext = { timeline: Timeline; width: number; height: number; 
 export type SegmentGraph = { inputs: string[]; filter: string; lists: { dir: string; text: string }[]; files: string[] };
 
 const MAX_SEGMENT_SECONDS = 8, ENTER = 0.28;
-const n4 = (v: number) => String(+v.toFixed(5));
+const n4 = (v: number) => String(+num(v).toFixed(5));
 const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
 /** Exact NTSC rates, so 29.97 means 30000/1001. */
 export const rational = (fps: number) => { const whole = Math.round(fps * 1.001); return Math.abs(whole / 1.001 - fps) < 0.005 && !Number.isInteger(fps) ? `${whole * 1000}/1001` : `${Math.round(fps * 1000)}/1000`; };
@@ -50,7 +53,9 @@ class Graph {
   private chains: string[] = []; private labels = 0; private inputCount = 0;
   private shared = new Map<string, { label: string; users: string[] }>();
   readonly c: VideoContext; readonly start: number; readonly frames: number;
-  constructor(c: VideoContext, s: { startFrame: number; endFrame: number }) { this.c = c; this.start = s.startFrame; this.frames = s.endFrame - s.startFrame; }
+  constructor(c: VideoContext, s: { startFrame: number; endFrame: number }) { this.c = c; this.start = num(s.startFrame); this.frames = num(s.endFrame) - this.start;
+    for (const src of c.sources.values()) for (const v of [src.width, src.height, src.duration]) num(v);
+   }
   input(args: string[]) { this.inputs.push(...args); return this.inputCount++; }
   add(from: string[], filters: string, outs = 1): string[] {
     const to = Array.from({ length: outs }, () => `n${this.labels++}`);
@@ -66,16 +71,16 @@ class Graph {
       if (!src.video) throw new Error(`"${src.id}" has no picture, so it cannot be used as a clip or overlay.`);
       this.files.push(src.key);
       let label: string;
-      if (src.kind === "image" && !src.loops) label = `${this.input(["-loop", "1", "-framerate", fps, "-t", n4(this.frames / rate + 1), "-i", src.path])}:v:0`;
+      if (src.kind === "image" && !src.loops) label = `${this.input(["-loop", "1", "-framerate", fps, "-t", n4(this.frames / rate + 1), ...SAFE_INPUT, "-i", src.path])}:v:0`;
       else {
         const from = loop && src.duration ? at % src.duration : at, over = !loop && from >= src.duration - 0.001;
         const pre = Math.min(from, 0.5), wraps = loop && from + this.frames / rate * speed > src.duration - 0.05;
         // The hardware decoder is nearly twice as fast for 4K and slower for 1080p; ffmpeg falls back by itself if it cannot be used.
         const decode = process.platform === "darwin" && src.kind === "video" && src.width * src.height > 3e6 ? ["-hwaccel", "videotoolbox"] : [];
-        if (wraps) label = this.one(`${this.input([...decode, "-stream_loop", "-1", "-t", n4(from + this.frames / rate * speed + 1), "-i", src.path])}:v:0`, `trim=start=${n4(from)},setpts=PTS+${n4(pre - from)}/TB`);
+        if (wraps) label = this.one(`${this.input([...decode, "-stream_loop", "-1", "-t", n4(from + this.frames / rate * speed + 1), ...SAFE_INPUT, "-i", src.path])}:v:0`, `trim=start=${n4(from)},setpts=PTS+${n4(pre - from)}/TB`);
         // Past the end of the footage the last frame is held, exactly as tpad does for a segment that runs over the end.
-        else if (over) label = this.one(`${this.input([...decode, "-ss", Math.max(0, src.duration - 0.4).toFixed(6), "-i", src.path])}:v:0`, `reverse,trim=end_frame=1,setpts=PTS-STARTPTS`);
-        else label = `${this.input([...decode, "-ss", from - pre ? (from - pre).toFixed(6) : "0", "-t", n4(pre + this.frames / rate * speed + 1), "-i", src.path])}:v:0`;
+        else if (over) label = this.one(`${this.input([...decode, "-ss", Math.max(0, src.duration - 0.4).toFixed(6), ...SAFE_INPUT, "-i", src.path])}:v:0`, `reverse,trim=end_frame=1,setpts=PTS-STARTPTS`);
+        else label = `${this.input([...decode, "-ss", from - pre ? (from - pre).toFixed(6) : "0", "-t", n4(pre + this.frames / rate * speed + 1), ...SAFE_INPUT, "-i", src.path])}:v:0`;
         // Sample and hold: the 4ms allowance absorbs timestamps rounded to milliseconds.
         if (!over) label = this.one(label, `setpts=(PTS-${(pre + 0.004).toFixed(6)}/TB)/${speed},fps=${fps}:round=up:start_time=0`);
       }
@@ -90,7 +95,7 @@ class Graph {
     for (const { label, users } of this.shared.values()) this.chains.unshift(`[${label}]${users.length > 1 ? `split=${users.length}` : "null"}${users.map((u) => `[${u}]`).join("")}`);
     // The split must follow the chain that makes its label; ffmpeg accepts any order.
     this.chains.push(`[${out}]format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[out]`);
-    return { inputs: this.inputs, filter: this.chains.join(";"), lists: this.lists, files: this.files };
+    return { inputs: this.inputs, filter: safeFilter(this.chains.join(";")), lists: this.lists, files: this.files };
   }
 }
 
@@ -288,7 +293,7 @@ function mediaLayer(g: Graph, base: string, l: Layer & { kind: "media" }): strin
 const CLOCK = "option framerate 90000";
 
 function sceneLayer(g: Graph, base: string, l: Layer & { kind: "scene" }): string {
-  const { captured: c } = l, first = Math.max(g.start, l.startFrame), last = Math.min(g.start + g.frames, l.endFrame);
+  const { captured: c } = l, [cx, cy, cw, ch] = [c.x, c.y, c.w, c.h].map(num) as [number, number, number, number], first = Math.max(g.start, l.startFrame), last = Math.min(g.start + g.frames, l.endFrame);
   const lines = ["ffconcat version 1.0"];
   let at = l.startFrame, shown = first, lastFile: string | undefined;
   const runs: { file?: string; frames: number }[] = [];
@@ -306,6 +311,7 @@ function sceneLayer(g: Graph, base: string, l: Layer & { kind: "scene" }): strin
     }
     const file = r.file ?? lastFile ?? runs.find((x) => x.file)?.file;
     if (!file) return base;
+    if (!PICTURE.test(file)) throw new Error("Internal error: unexpected picture name.");
     lines.push(`file ${file}`, CLOCK, `duration ${(r.frames / g.c.rate).toFixed(6)}`);
     lastFile = file; shown += r.frames;
   }
@@ -314,11 +320,11 @@ function sceneLayer(g: Graph, base: string, l: Layer & { kind: "scene" }): strin
   // Neighbouring runs merge so the expression stays short.
   const merged: [number, number][] = [];
   for (const m of on.map((s) => s.match(/\d+/g)!.map(Number) as [number, number])) { const p = merged.at(-1); if (p && p[1] + 1 === m[0]) p[1] = m[1]; else merged.push([...m]); }
-  const input = g.input(["-f", "concat", "-safe", "0", "-i", `LIST${g.lists.length}`]);
+  const input = g.input(["-protocol_whitelist", "file", "-format_whitelist", "concat,image2,png_pipe", "-f", "concat", "-safe", "0", "-i", `LIST${g.lists.length}`]);
   g.lists.push({ dir: c.dir, text: lines.join("\n") });
   // Early by the same quarter frame as onFrames; here one picture can last many frames, so durations carry the time.
-  const v = g.one(`${input}:v:0`, `settb=1/90000,setpts=PTS+${n4((first - g.start - 0.25) / g.c.rate)}/TB,scale=${c.w}:${c.h}:out_color_matrix=bt709:out_range=tv,format=yuva420p`);
-  return g.add([base, v], `overlay=${c.x}:${c.y}:eof_action=repeat:enable='${merged.map(([a, b]) => `between(n,${a},${b})`).join("+")}'`)[0]!;
+  const v = g.one(`${input}:v:0`, `settb=1/90000,setpts=PTS+${n4((first - g.start - 0.25) / g.c.rate)}/TB,scale=${cw}:${ch}:out_color_matrix=bt709:out_range=tv,format=yuva420p`);
+  return g.add([base, v], `overlay=${cx}:${cy}:eof_action=repeat:enable='${merged.map(([a, b]) => `between(n,${a},${b})`).join("+")}'`)[0]!;
 }
 
 /** The complete filter graph for output frames [startFrame, endFrame) of a segment. */

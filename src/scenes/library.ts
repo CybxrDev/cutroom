@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, readdir } from "node:fs/promises";
-import { basename, join, relative } from "node:path";
+import { readFile, readdir, realpath } from "node:fs/promises";
+import { basename, join, relative, sep } from "node:path";
 import { z } from "zod";
 import { libraryDirs } from "../core/paths.ts";
 import type { LibraryKind } from "../core/paths.ts";
@@ -61,6 +61,11 @@ export const hashOf = (...parts: (string | Buffer)[]) => {
   for (const p of parts) h.update(String(p.length)).update(":").update(p);
   return h.digest("hex").slice(0, 20);
 };
+/** The real path of a file, or undefined when it is missing or a link leads out of the folder. Library items may come from strangers. */
+export async function inside(folder: string, name: string): Promise<string | undefined> {
+  const [root, real] = await Promise.all([realpath(folder), realpath(join(folder, name))]).catch(() => []);
+  return real?.startsWith(root + sep) ? real : undefined;
+}
 type Kind = Exclude<LibraryKind, "rules">;
 const fileFor = (kind: Kind, id: string) => kind === "scenes" ? join(id, "scene.json") : `${id}.json`;
 
@@ -75,11 +80,12 @@ export async function listLibrary(kind: Kind): Promise<string[]> {
 async function load<S extends z.ZodType>(kind: Kind, id: string, schema: S) {
   const label = kind.slice(0, -1);
   if (!/^[a-zA-Z0-9][\w-]{0,63}$/.test(id)) throw new Error(`Invalid ${label} id "${id}": use letters, digits, - and _.`);
-  const file = libraryDirs(kind).map((d) => join(d, fileFor(kind, id))).find((f) => existsSync(f));
+  const home = libraryDirs(kind).find((d) => existsSync(join(d, fileFor(kind, id)))), file = home && join(home, fileFor(kind, id));
   if (!file) throw new Error(`There is no ${label} "${id}". Available: ${(await listLibrary(kind)).join(", ") || "none"}.`);
+  if (!await inside(home!, fileFor(kind, id)) || kind === "scenes" && !await inside(join(file, ".."), "scene.json")) throw new Error(`The ${label} "${id}" is a link to somewhere outside the library. Copy the files into ${home} instead.`);
   const raw = await readFile(file, "utf8");
   let data: object;
-  try { data = { ...JSON.parse(raw), id }; } catch (e) { throw new Error(`${file} is not valid JSON: ${(e as Error).message}`); }
+  try { data = { ...JSON.parse(raw), id }; } catch (e) { throw new Error(`${file} is not valid JSON. Check it for a missing comma or quote${/position \d+/.exec((e as Error).message)?.[0].replace(/^/, " near ") ?? ""}.`); }
   const parsed = schema.safeParse(data);
   if (!parsed.success) throw new Error(`${file} is not valid:\n${z.prettifyError(parsed.error)}`);
   return { file, raw, value: parsed.data };
@@ -87,7 +93,7 @@ async function load<S extends z.ZodType>(kind: Kind, id: string, schema: S) {
 export async function loadScene(id: string): Promise<Scene> {
   const { file, value } = await load("scenes", id, SceneInfo);
   const dir = join(file, "..");
-  if (!existsSync(join(dir, "index.html"))) throw new Error(`Scene "${id}" has no index.html in ${dir}.`);
+  if (!await inside(dir, "index.html")) throw new Error(`Scene "${id}" has no index.html of its own in ${dir}.`);
   const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort();
   const parts = await Promise.all(files.map(async (f) => [relative(dir, f), await readFile(f)]));
   const code = parts.filter(([name]) => /\.(html|m?js)$/.test(String(name))).map(([, body]) => String(body)).join("\n");
@@ -98,7 +104,7 @@ export async function loadStyle(id: string): Promise<Style> {
   const fontFiles: Record<string, string> = {};
   for (const { file } of Object.values(value.fonts)) {
     if (!file) continue;
-    const found = libraryDirs("styles").map((d) => join(d, "fonts", file)).find((f) => existsSync(f));
+    const found = (await Promise.all(libraryDirs("styles").map((d) => inside(join(d, "fonts"), file)))).find((f) => f);
     if (!found) throw new Error(`Style "${id}" needs the font ${file}. Put it in ${join(libraryDirs("styles")[0]!, "fonts")}.`);
     fontFiles[file] = found;
   }

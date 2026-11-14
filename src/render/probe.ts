@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { FFMPEG, FFPROBE, run } from "../core/ffmpeg.ts";
+import { FFMPEG, FFPROBE, SAFE_INPUT, run } from "../core/ffmpeg.ts";
 import type { Media } from "../core/schema.ts";
 
 /** The picture of a preview copy with the sound of the original. */
@@ -28,7 +28,7 @@ export function soundTracks(path: string, count: number, duration: number, key =
   if (!count) return Promise.resolve({ count, usable: [] });
   let found = known.get(key);
   if (!found) known.set(key, found = (async () => {
-    const works = (i: number) => run(FFMPEG, ["-v", "error", "-nostdin", "-xerror", "-i", path, "-map", `0:a:${i}`, "-frames:a", "1", "-f", "null", "-"]).then(() => true, () => false);
+    const works = (i: number) => run(FFMPEG, ["-v", "error", "-nostdin", "-xerror", ...SAFE_INPUT, "-i", path, "-map", `0:a:${i}`, "-frames:a", "1", "-f", "null", "-"]).then(() => true, () => false);
     const tried = await Promise.all(Array.from({ length: count }, (_, i) => works(i))), all = tried.flatMap((ok, i) => ok ? [i] : []);
     return { usable: all, ...(all.length > 1 ? await findMix(path, all, duration).catch(() => ({})) : {}), count };
   })());
@@ -38,7 +38,7 @@ export function soundTracks(path: string, count: number, duration: number, key =
 async function findMix(path: string, all: number[], duration: number): Promise<Pick<SoundTracks, "mix" | "levels">> {
     // Forty seconds from the middle are enough to tell a mix from its parts.
     const count = all.length, at = Math.max(0, duration / 2 - 20), RATE = 8000, SPAN = 40;
-    const { stdout } = await run(FFMPEG, ["-v", "error", "-ss", String(at), "-t", String(SPAN), "-i", path, "-filter_complex", `${all.map((i) => `[0:a:${i}]aresample=${RATE}:async=1:first_pts=0,aformat=sample_fmts=flt:channel_layouts=mono,apad,atrim=end=${SPAN}[t${i}]`).join(";")};${all.map((i) => `[t${i}]`).join("")}amerge=inputs=${count}[o]`, "-map", "[o]", "-f", "f32le", "-"]);
+    const { stdout } = await run(FFMPEG, ["-v", "error", "-ss", String(at), "-t", String(SPAN), ...SAFE_INPUT, "-i", path, "-filter_complex", `${all.map((i) => `[0:a:${i}]aresample=${RATE}:async=1:first_pts=0,aformat=sample_fmts=flt:channel_layouts=mono,apad,atrim=end=${SPAN}[t${i}]`).join(";")};${all.map((i) => `[t${i}]`).join("")}amerge=inputs=${count}[o]`, "-map", "[o]", "-f", "f32le", "-"]);
     const d = new Float32Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + (stdout.length - stdout.length % (4 * count))));
     const products = all.map((_, i) => all.map((_, j) => { let n = 0; for (let k = 0; k < d.length; k += count) n += d[k + i]! * d[k + j]!; return n; }));
     const energy = products.map((row, i) => row[i]!), mix = energy.indexOf(Math.max(...energy)), levels = rebuild(products, mix);
@@ -65,7 +65,7 @@ export function trackGains(src: Source, volumes?: Record<string, number>, apart 
 /** What the renderer must know about a file, read from the file itself so stale project data cannot break a render. */
 export async function probeSource(m: Media, signal?: AbortSignal): Promise<Source> {
   const info = await stat(m.path).catch(() => { throw new Error(`The file for "${m.id}" is missing: ${m.path}. Put it back or import it again.`); });
-  const { stdout } = await run(FFPROBE, ["-v", "error", "-show_streams", "-show_format", "-of", "json", m.path], { signal });
+  const { stdout } = await run(FFPROBE, ["-v", "error", "-show_streams", "-show_format", "-of", "json", ...SAFE_INPUT, m.path], { signal });
   const data = JSON.parse(stdout.toString()) as { streams?: any[]; format?: any };
   const streams = data.streams ?? [];
   const v = streams.find((s) => s.codec_type === "video" && !s.disposition?.attached_pic), a = streams.filter((s) => s.codec_type === "audio"), key = `${m.path}:${info.size}:${info.mtimeMs}`;

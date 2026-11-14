@@ -1,6 +1,7 @@
-import { readFile, realpath } from "node:fs/promises";
-import { extname, join, sep } from "node:path";
+import { readFile } from "node:fs/promises";
+import { extname, join } from "node:path";
 import type { Rect, Timeline } from "../core/schema.ts";
+import { inside } from "./library.ts";
 import type { FormatInfo, Scene, Style } from "./library.ts";
 
 export const RUNTIME_SOURCE = await readFile(join(import.meta.dirname, "runtime.js"), "utf8");
@@ -45,7 +46,9 @@ export async function scenePage(scene: Scene, input: SceneInput): Promise<string
 :root{${Object.entries(vars).map(([k, v]) => `--${css(k)}:${css(v)}`).join(";")}}
 html,body{margin:0;width:var(--w);height:var(--h);overflow:hidden;background:transparent;color:var(--color-text);font-family:var(--font-body);font-weight:var(--weight-body)}
 *,*::before,*::after{box-sizing:border-box;transition:none!important}</style><script>${RUNTIME_SOURCE}</script>`;
-  return head + (await readFile(join(scene.dir, "index.html"), "utf8")).replace(/^\s*<!doctype[^>]*>/i, "");
+  const page = await inside(scene.dir, "index.html");
+  if (!page) throw new Error(`Scene "${scene.id}" has no index.html of its own.`);
+  return head + (await readFile(page, "utf8")).replace(/^\s*<!doctype[^>]*>/i, "");
 }
 
 const TYPES: Record<string, string> = {
@@ -61,11 +64,7 @@ export async function sceneAsset(path: string, scene: Scene, style: Style, image
   let file: string | undefined;
   if (name.startsWith("/fonts/")) file = Object.hasOwn(style.fontFiles, name.slice(7)) ? style.fontFiles[name.slice(7)] : undefined;
   else if (name.startsWith("/media/")) file = Object.hasOwn(images, name.slice(7)) ? images[name.slice(7)] : undefined;
-  else if (name.startsWith("/scene/")) {
-    const root = await realpath(scene.dir);
-    const real = await realpath(join(root, name.slice(7))).catch(() => undefined);
-    file = real?.startsWith(root + sep) ? real : undefined;
-  }
+  else if (name.startsWith("/scene/")) file = await inside(scene.dir, name.slice(7));
   if (!file) return undefined;
   const type = TYPES[extname(file).toLowerCase()];
   const body = type ? await readFile(file).catch(() => undefined) : undefined;

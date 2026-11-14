@@ -2,10 +2,11 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { open, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { ffmpeg } from "../core/ffmpeg.ts";
+import { SAFE_INPUT, ffmpeg } from "../core/ffmpeg.ts";
 import type { Timeline, Transcript } from "../core/schema.ts";
 import { outputWords, resolveAnchor } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
+import { num, safeFilter } from "./filter.ts";
 import { trackGains } from "./probe.ts";
 import type { Source } from "./probe.ts";
 import { RATE, SFX, sfxFile } from "./sfx.ts";
@@ -20,7 +21,7 @@ const FADE = 0.008, DUCK = 0.32;
 const VOICE_LUFS = -16;
 /** Leaves room for the overshoot AAC adds, so the finished file stays under -1 dBTP. */
 const CEILING_DB = -1.8;
-const n6 = (v: number) => String(+v.toFixed(6));
+const n6 = (v: number) => String(+num(v).toFixed(6));
 const samples = (seconds: number) => Math.round(seconds * RATE);
 /** The short window keeps word onsets within a few milliseconds; the default one smears them. */
 const tempo = (speed: number) => speed === 1 ? [] : [`rubberband=tempo=${speed}:transients=crisp:window=short`];
@@ -59,7 +60,7 @@ async function clipAudio(c: AudioContext, i: number, speaker: string | undefined
     const src = c.sources.get(v.id)!, clean = denoise && v.id === (speaker ?? clip.mediaId), gains = trackGains(src, v.tracks, clean && src.voiceTrack !== undefined && src.voiceTrack !== src.tracks.mix);
     if (!gains.length) continue;
     const pre = Math.min(v.from, 0.5), n = inputs.filter((a) => a === "-i").length, ready: string[] = [];
-    inputs.push("-ss", (v.from - pre).toFixed(6), "-t", (pre + clip.out - clip.in + 0.6 + TAIL * clip.speed).toFixed(6), "-i", src.soundPath);
+    inputs.push("-ss", (v.from - pre).toFixed(6), "-t", (pre + clip.out - clip.in + 0.6 + TAIL * clip.speed).toFixed(6), ...SAFE_INPUT, "-i", src.soundPath);
     // Only the voice is cleaned: on game sound or music the filter does harm.
     const cleaned = (t: number) => clean && (src.voiceTrack === undefined || gains.length === 1 || t === src.voiceTrack);
     for (const [t, gain] of gains) {
@@ -78,7 +79,7 @@ async function clipAudio(c: AudioContext, i: number, speaker: string | undefined
     ...(after ? [`afade=t=out:st=${at(whole - after)}:d=${at(after)}`] : last ? [`afade=t=out:st=${at(whole - edge)}:d=${at(edge)}`] : []),
   ];
   chains.push(`${mix.join("")}${mix.length > 1 ? `amix=inputs=${mix.length}:normalize=0,` : ""}${["apad", `atrim=end_sample=${whole}`, ...fades].join(",")}[out]`);
-  await ffmpeg([...inputs, "-filter_complex", chains.join(";"), "-map", "[out]", ...RAW, file], { signal: c.signal });
+  await ffmpeg([...inputs, "-filter_complex", safeFilter(chains.join(";")), "-map", "[out]", ...RAW, file], { signal: c.signal });
   return { file, lead: before, length, tail: after };
 }
 
@@ -153,20 +154,20 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
     const src = c.sources.get(m.mediaId)!;
     if (!src.audio) { c.warnings.push(`Music "${m.id}" was left out: "${m.mediaId}" has no sound.`); continue; }
     const length = Math.min(m.duration ?? Infinity, total - at), fade = Math.min(m.fade, length / 2);
-    items.push({ at, src, duck: m.duck, args: ["-stream_loop", "-1", "-ss", String(m.in), "-t", String(length + 0.5), "-i", src.soundPath], filters: [`atrim=end=${length}`, ...(fade ? [`afade=t=in:d=${fade}`, `afade=t=out:st=${length - fade}:d=${fade}`] : []), `volume=${m.volume}`] });
+    items.push({ at, src, duck: m.duck, args: ["-stream_loop", "-1", "-ss", String(m.in), "-t", String(length + 0.5), ...SAFE_INPUT, "-i", src.soundPath], filters: [`atrim=end=${length}`, ...(fade ? [`afade=t=in:d=${fade}`, `afade=t=out:st=${length - fade}:d=${fade}`] : []), `volume=${m.volume}`] });
   }
   for (const s of t.audio.sfx) {
     const at = place(`Sound "${s.id}"`, s.at);
     if (at === undefined) continue;
     const built = await sfxFile(s.sound, join(c.cacheDir, "sfx")), src = c.sources.get(s.sound);
     if (built) items.push({ at, args: ["-f", "f32le", "-ar", String(RATE), "-ac", "1", "-i", built], filters: ["pan=stereo|c0=c0|c1=c0", `volume=${s.volume}`] });
-    else if (src?.audio) items.push({ at, src, args: ["-i", src.soundPath], filters: [`volume=${s.volume}`] });
+    else if (src?.audio) items.push({ at, src, args: [...SAFE_INPUT, "-i", src.soundPath], filters: [`volume=${s.volume}`] });
     else throw new Error(`Sound "${s.sound}" does not exist. Use ${SFX.join(", ")} or the id of an imported audio file.`);
   }
   for (const l of c.layers) {
     if (l.kind !== "media" || !l.overlay.volume || !c.sources.get(l.overlay.mediaId)!.audio) continue;
     const length = Math.min((l.endFrame - l.startFrame) / t.format.fps, total);
-    items.push({ at: l.startFrame / t.format.fps, src: c.sources.get(l.overlay.mediaId)!, args: ["-ss", String(l.overlay.in), "-t", String(length), "-i", c.sources.get(l.overlay.mediaId)!.soundPath], filters: [`afade=t=in:d=${FADE}`, `afade=t=out:st=${Math.max(0, length - 0.05)}:d=0.05`, `volume=${l.overlay.volume}`] });
+    items.push({ at: l.startFrame / t.format.fps, src: c.sources.get(l.overlay.mediaId)!, args: ["-ss", String(l.overlay.in), "-t", String(length), ...SAFE_INPUT, "-i", c.sources.get(l.overlay.mediaId)!.soundPath], filters: [`afade=t=in:d=${FADE}`, `afade=t=out:st=${Math.max(0, length - 0.05)}:d=0.05`, `volume=${l.overlay.volume}`] });
   }
 
   let bus = voice;
@@ -202,7 +203,7 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
         plain.push("[ducked]");
       }
       chains.push(`${plain.join("")}amix=inputs=${plain.length}:normalize=0:duration=first,atrim=end_sample=${samples(total)}[out]`);
-      await ffmpeg([...args, "-filter_complex", chains.join(";"), "-map", "[out]", ...RAW, out], { signal });
+      await ffmpeg([...args, "-filter_complex", safeFilter(chains.join(";")), "-map", "[out]", ...RAW, out], { signal });
       await rm(bus);
       bus = out;
     }
