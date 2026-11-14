@@ -6,6 +6,13 @@ const tool = (name: string) => dirs.filter((d) => d).map((d) => `${d}/${name}`).
 export const FFMPEG = tool("ffmpeg");
 export const FFPROBE = tool("ffprobe");
 
+/** Put before every `-i` (and every ffprobe) of a file that came from outside Cutroom. Leaves out demuxers that open other
+ * files or addresses named inside the file (concat, hls, dash, sdp, imf) and those that turn any text into a picture (tty). */
+export const SAFE_INPUT = ["-protocol_whitelist", "file", "-format_whitelist", [
+  "mov", "matroska", "avi", "mpegts", "mpeg", "mxf", "asf", "flv", "dv", "ogg", "wav", "w64", "mp3", "flac", "aac", "ac3", "eac3", "aiff", "caf", "amr",
+  "gif", "gif_pipe", "png_pipe", "apng", "jpeg_pipe", "mjpeg", "image2", "webp", "webp_pipe", "webp_anim", "bmp_pipe", "tiff_pipe",
+].join(",")] as const;
+
 export type RunOptions = { signal?: AbortSignal; onStderr?: (line: string) => void; cwd?: string; env?: NodeJS.ProcessEnv };
 /** Runs a program with an argument array (never a shell). Rejects with the tail of stderr. */
 export function run(cmd: string, args: string[], o: RunOptions = {}): Promise<{ stdout: Buffer; stderr: string }> {

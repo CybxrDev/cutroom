@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { z } from "zod";
 import { takeLock } from "./lock.ts";
@@ -35,6 +35,19 @@ export function serialize<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/** Links inside a project could point reads, writes and deletes at any folder. Cutroom never makes them, so a project
+ * holding one (say, copied from someone else) is refused. Checked once per folder; the project folder itself may be a link. */
+const checked = new Map<string, string>();
+async function refuseLinks(p: string) {
+  const dir = projectDir(p), at = await stat(dir).catch((e) => { if (isMissing(e)) return undefined; throw e; });
+  if (!at) return;
+  const key = `${at.dev}:${at.ino}`;
+  if (checked.get(dir) === key) return;
+  for (const e of await readdir(dir, { recursive: true, withFileTypes: true })) {
+    if (e.isSymbolicLink()) throw new Error(`Project "${p}" was not opened: it contains a link to another place (${join(e.parentPath, e.name)}), which could make Cutroom change files outside the project. If the project came from someone else, do not trust it. Otherwise replace the link with the real file or folder.`);
+  }
+  checked.set(dir, key);
+}
 const projectFile = (p: string) => join(projectDir(p), "project.json");
 const notesFile = (p: string, o: string, n: number) => join(outputDir(p, o), `${versionName(n)}.notes.json`);
 const timelineFile = (p: string, o: string, n: number) => join(outputDir(p, o), `${versionName(n)}.json`);
@@ -48,8 +61,10 @@ export async function listProjects(): Promise<Project[]> {
   return all.filter((p) => p !== undefined).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 export async function getProject(p: string): Promise<Project> {
+  await refuseLinks(p);
   const found = await readJson(projectFile(p), Project);
   if (!found) throw new Error(`Project "${p}" not found. List projects to see valid ids.`);
+  if (found.id !== p) throw new Error(`The folder "${p}" holds a project called "${found.id}". Rename the folder to match.`);
   return found;
 }
 export const createProject = (title: string) => serialize("projects", async () => {

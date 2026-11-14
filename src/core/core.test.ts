@@ -93,3 +93,23 @@ test("a process killed while holding a lock does not block others or lose update
   await Promise.all(writers);
   assert.equal((await store.getProject(p.id)).rules.length, 40);
 });
+test("a project holding a link to another place is refused before anything is touched", async () => {
+  const { symlink, mkdir, writeFile, readFile } = await import("node:fs/promises"), { projectDir, home } = await import("./paths.ts");
+  const victim = join(home(), "Documents"), p = await store.createProject("from a stranger");
+  await mkdir(victim); await writeFile(join(victim, "thesis.txt"), "mine");
+  await symlink(home(), join(projectDir(p.id), "analysis"));
+  await assert.rejects(store.getProject(p.id), /contains a link/);
+  await assert.rejects(store.updateProject(p.id, () => {}), /contains a link/);
+  assert.equal(await readFile(join(victim, "thesis.txt"), "utf8"), "mine");
+});
+test("only real media containers are read", async () => {
+  const { writeFile } = await import("node:fs/promises"), { FFPROBE, SAFE_INPUT, ffmpeg, run } = await import("./ffmpeg.ts");
+  const dir = mkdtempSync(join(tmpdir(), "cutroom-in-")), f = (n: string) => join(dir, n), probe = (n: string) => run(FFPROBE, ["-v", "error", ...SAFE_INPUT, "-show_streams", f(n)]);
+  const real = ["a.mp4", "a.mkv", "a.webm", "a.mov", "a.avi", "a.ts", "a.jpg", "a.png", "a.gif", "a.webp", "a.wav", "a.mp3", "a.m4a", "a.flac", "a.ogg"];
+  await Promise.all(real.map((n) => ffmpeg([...(/wav|mp3|m4a|flac|ogg/.test(n) ? ["-f", "lavfi", "-i", "sine=d=0.3"] : ["-f", "lavfi", "-i", "testsrc=s=64x64:d=0.3", ...(/jpg|png|webp/.test(n) ? ["-frames:v", "1"] : [])]), f(n)])));
+  await Promise.all(real.map((n) => probe(n)));
+  await writeFile(f("notes.txt"), "secret line\n".repeat(400));
+  await writeFile(f("list.mp4"), "ffconcat version 1.0\nfile a.mp4\n");
+  await writeFile(f("hls.mp4"), "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n");
+  for (const n of ["notes.txt", "list.mp4", "hls.mp4"]) await assert.rejects(probe(n), /exited with/, n);
+});
