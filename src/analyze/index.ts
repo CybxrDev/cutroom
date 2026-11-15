@@ -49,17 +49,17 @@ async function part<S extends z.ZodType>(file: string, schema: S, make: () => Pr
 const soundFile = (dir: string, track: number) => join(dir, track === 0 ? "sound.json" : `sound-${track}.json`);
 type Heard = Pick<z.infer<typeof Sound>, "speech" | "loudness"> & { title?: string | undefined };
 /**
- * Tracks with speech, likeliest voice first: one named as a microphone, then the most speech. Recorders often add a
+ * Tracks with speech, likeliest voice first: one named as a microphone, then the most speech, and one named as game or music last. Recorders often add a
  * track that mixes everything, so among near equals the one quietest between words wins.
  */
 export function rankVoices(heard: Map<number, Heard>): number[] {
   const left = [...heard].map(([track, h]) => {
     const spoken = h.speech.reduce((n, [a, b]) => n + b - a, 0), quiet = h.loudness.filter((_, i) => !h.speech.some(([a, b]) => i / 10 >= a && i / 10 < b)).sort((a, b) => a - b);
-    return { track, spoken, between: quiet[quiet.length >> 1] ?? 0, named: /\bmic|voice|vocal|comment/i.test(h.title ?? "") };
+    return { track, spoken, between: quiet[quiet.length >> 1] ?? 0, tier: /\bmic|voice|vocal|comment/i.test(h.title ?? "") ? 0 : /\b(game|desktop|system|music|browser|alerts?|sfx|sounds?)\b/i.test(h.title ?? "") ? 2 : 1 };
   }).filter((t) => t.spoken > 0);
   const order: number[] = [];
   while (left.length) {
-    const some = left.filter((t) => t.named), pool = some.length ? some : left, most = Math.max(...pool.map((t) => t.spoken));
+    const tier = Math.min(...left.map((t) => t.tier)), pool = left.filter((t) => t.tier === tier), most = Math.max(...pool.map((t) => t.spoken));
     const best = pool.filter((t) => t.spoken >= 0.8 * most).sort((a, b) => a.between - b.between || a.track - b.track)[0]!;
     order.push(best.track); left.splice(left.indexOf(best), 1);
   }

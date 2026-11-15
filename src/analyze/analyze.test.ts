@@ -128,6 +128,7 @@ test("voice track: a named microphone first, then most speech, a mix last among 
   const h = (spoken: number, between: number, title?: string) => ({ speech: [[0, spoken]] as [number, number][], loudness: Array.from({ length: 200 }, (_, i) => (i < spoken * 10 ? -15 : between)), title });
   assert.deepEqual(rankVoices(new Map([[0, h(10, -20)], [1, h(9.5, -70)], [2, h(3, -20)]])), [1, 0, 2]);
   assert.deepEqual(rankVoices(new Map([[0, h(15, -20, "Desktop")], [1, h(6, -70, "Mic/Aux")]])), [1, 0]);
+  assert.deepEqual(rankVoices(new Map([[0, h(9, -20, "Game")], [1, h(4, -70)], [2, h(8, -30, "Desktop Audio")]])), [1, 2, 0]);
   assert.deepEqual(rankVoices(new Map([[0, h(0, -70)]])), []);
 });
 test("highlights: a fall stands out from steady running, and silence is admitted", () => {
