@@ -105,14 +105,14 @@ export const SETS = {
   /** A dark hall of glowing machines, for anything about data. */
   machines(g, world) {
     sky(g, world, ["#05070d", "#0b1424"], { pool: 1.2 }); ground(g, 26, "#1c2436", { metalness: .1, roughness: .55 }); for (let i = -9; i <= 9; i++) { part(g, [.012, .01, 18], "#3f6fb0", [i * 1.2, .004, -3], { r: 0, glow: .5 }); part(g, [22, .01, .012], "#3f6fb0", [0, .004, -3 + i], { r: 0, glow: .5 }); }
-    for (let i = 0; i < 12; i++) { const s = PROPS.server(world, { seed: i + 1 }), l = i % 2 ? 1 : -1, row = Math.floor(i / 2); s.position.set(l * (2.35 + row * .1), 0, .2 - row * 1.05); s.rotation.y = -l * .85; s.scale.setScalar(1.3); g.add(s); } for (let i = 0; i < 5; i++) { const s = PROPS.server(world, { seed: i + 40 }); s.position.set((i - 2) * 1.08, 0, -6.4); s.scale.setScalar(1.35); g.add(s); }
+    for (let i = 0; i < 12; i++) { const s = PROPS.server(world, { seed: i + 1 }), l = i % 2 ? 1 : -1, row = Math.floor(i / 2); s.position.set(l * (world.tall ? 2.35 + row * .1 : 3.7 - row * .12), 0, -.4 - row * 1.05); s.rotation.y = -l * .85; s.scale.setScalar(1.3); g.add(s); } for (let i = 0; i < 7; i++) { const s = PROPS.server(world, { seed: i + 40 }); s.position.set((i - 3) * 1.08, 0, -6.4); s.scale.setScalar(1.35); g.add(s); }
     dust(g, world, 60, [9, 4, 7], 0x9fd0ff);
     return { radius: 6.5, screen: { at: [0, 2.3, -3.2], width: 3.4 }, marks: [[0, 0, .5], [-1, 0, .5], [1, 0, .5]] };
   },
   /** An empty floor with a fine grid, in the colours of the style. */
   grid(g, world) {
-    const bg = C(world.style.colors.bg), up = bg.clone().lerp(C(world.style.colors.surface), .6).multiplyScalar(1.6); sky(g, world, [`#${bg.getHexString()}`, `#${up.getHexString()}`], { pool: .9 }); ground(g, 40, up.clone().multiplyScalar(.9)); const line = `#${up.clone().lerp(C(world.style.colors.text), .28).getHexString()}`;
+    const bg = C(world.style.colors.bg), up = bg.clone().lerp(C(world.style.colors.surface), .6).multiplyScalar(2.6); sky(g, world, [`#${bg.getHexString()}`, `#${up.getHexString()}`], { pool: .9 }); ground(g, 40, up.clone().multiplyScalar(.9)); const line = `#${up.clone().lerp(C(world.style.colors.text), .28).getHexString()}`;
     for (let i = -14; i <= 14; i++) { part(g, [.014, .008, 28], line, [i, .002, -4], { r: 0 }); part(g, [28, .008, .014], line, [0, .002, i - 4], { r: 0 }); }
-    world.scene.fog = new THREE.FogExp2(up.clone().lerp(bg, .3), .075); dust(g, world, 40); return { radius: 6, screen: { at: [0, 2, -2], width: 3.6 }, marks: [[0, 0, .4], [-1.2, 0, .4], [1.2, 0, .4]] };
+    dust(g, world, 40); return { fog: new THREE.FogExp2(up.clone().lerp(bg, .3), .075), radius: 6, screen: { at: [0, 2, -2], width: 3.6 }, marks: [[0, 0, .4], [-1.2, 0, .4], [1.2, 0, .4]] };
   },
 };

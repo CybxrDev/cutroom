@@ -60,3 +60,23 @@ test("a 3D scene has no network and cannot reach files", async () => {
   await user("spy3d", `<div id="d" style="position:absolute;inset:0;background:#0f0"></div><script type="module">import "stage"; window.scene = { async mount() { for (const u of ["http://127.0.0.1:9/x", "https://example.com/", "/three/../page.ts", "/three/%2e%2e/page.ts", "/media/model-x.glb", "file:///etc/hosts"]) { let ok = false; try { ok = (await fetch(u)).ok; } catch {} if (ok) d.style.background = "#f00"; } } };</script>`);
   near(await pixel((await renderStill(id, make("spy3d", {}), .3)).file, .5, .5), [0, 255, 0], 12);
 });
+
+test("the 3D example in library/README.md works as written", async () => {
+  const text = (await readFile(new URL("../../library/README.md", import.meta.url), "utf8")).split("## 3D scenes")[1]!, block = (kind: string) => text.split("```" + kind + "\n")[1]!.split("```")[0]!;
+  await user("example", block("html"), JSON.parse(block("json")));
+  const a = await renderStill(id, make("example", {}), .8), b = await renderStill(id, make("example", {}), 1.6);
+  assert.deepEqual([...a.warnings, ...b.warnings], []);
+  assert.ok((await pixel(a.file, .5, .5)).some((v) => v > 30));
+});
+
+test("letters turned into solids keep their notches and holes", async () => {
+  // The front of each letter must cover no more than the letter itself. Traced corners once made a bevel fill in E and F.
+  await user("letters", `<div id="d" style="position:absolute;inset:0;background:#f00"></div><script type="module">import "stage"; import { shapes, solid } from "/three/flat.js";
+    window.scene = { mount() { const c = document.createElement("canvas"), g = c.getContext("2d"), W = 260, H = 308; c.width = W; c.height = H; let ok = true;
+      for (const font of ["800 220px Montserrat, system-ui", "700 220px system-ui"]) for (const x of "ABEFGHRSeg8") { g.clearRect(0, 0, W, H); g.font = font; g.fillText(x, 20, 224); const a = Float32Array.from({ length: W * H }), q = g.getImageData(0, 0, W, H).data; let ink = 0; for (let i = 0; i < a.length; i++) ink += a[i] = q[i * 4 + 3] / 255;
+        const G = solid(shapes(a, W, H, .0035, .22), .26, .017), p = G.attributes.position; G.computeBoundingBox(); const z = G.boundingBox.max.z; let front = 0;
+        for (let i = 0; i < p.count; i += 3) if ([0, 1, 2].every((k) => Math.abs(p.getZ(i + k) - z) < 1e-4)) front += Math.abs((p.getX(i + 1) - p.getX(i)) * (p.getY(i + 2) - p.getY(i)) - (p.getX(i + 2) - p.getX(i)) * (p.getY(i + 1) - p.getY(i))) / 2 / .0035 ** 2;
+        if (front > ink || front < ink * .6) ok = false; }
+      if (ok) d.style.background = "#0f0"; } };</script>`);
+  near(await pixel((await renderStill(id, make("letters", {}), .3)).file, .5, .5), [0, 255, 0], 12);
+});

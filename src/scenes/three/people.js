@@ -32,7 +32,7 @@ const R = (f, o, b, t = 0) => arm("R", { f, o, b, t }), L = (f, o, b, t = 0) => 
  * R and L arms, r and l legs. lean, bend: hips and chest forward. y: hips up. hop: whole body up. pitch: whole body tips about the feet.
  */
 export const ACTIONS = {
-  wave: (u) => ({ ...R(.3, 1.9 + .06 * sin(u * 11), 1.25 + .4 * sin(u * 11), Math.PI / 2), side: .07, roll: .1 }),
+  wave: (u) => ({ ...R(.3, 1.9 + .06 * sin(u * 11), 1.25 + .4 * sin(u * 11), -Math.PI / 2), side: .07, roll: .1 }),
   point: (u, c) => {
     const to = c.p.toBody(c.p.spot(c.o.target ?? "ahead", c.t), c.t), s = to.x > 0 ? "L" : "R", d = c.p.dims, from = V(s === "L" ? d.shoulderX : -d.shoulderX, d.shoulderY, 0), v = to.clone().sub(from).normalize().multiplyScalar(d.arm * .97);
     const poke = .05 * Math.exp(-((u - .32) ** 2) / .004); if (s === "R") v.x *= -1;

@@ -82,16 +82,28 @@ function thin(loop, tolerance) {
   while (stack.length) { const [a, b] = stack.pop(), [ax, ay] = ring[a], [bx, by] = ring[b], l = Math.hypot(bx - ax, by - ay) || 1; let best = tolerance, k = -1; for (let i = a + 1; i < b; i++) { const d = Math.abs((bx - ax) * (ay - ring[i][1]) - (ax - ring[i][0]) * (by - ay)) / l; if (d > best) { best = d; k = i; } } if (k > 0) { keep.add(k); stack.push([a, k], [k, b]); } }
   return [...keep].sort((a, b) => a - b).map((i) => loop[i]);
 }
+/** Tracing pixels cuts every corner with an edge shorter than a pixel, which a bevel would turn inside out. Such an edge becomes the corner where its neighbours meet. */
+function corners(l) {
+  l = [...l];
+  for (let i = 0; i < l.length && l.length > 4;) {
+    const n = l.length, a = l[(i + n - 1) % n], b = l[i], c = l[(i + 1) % n], d = l[(i + 2) % n]; if (Math.hypot(c[0] - b[0], c[1] - b[1]) > 1.6) { i++; continue; }
+    const p = [b[0] - a[0], b[1] - a[1]], q = [d[0] - c[0], d[1] - c[1]], turn = p[0] * q[1] - p[1] * q[0], middle = [(b[0] + c[0]) / 2, (b[1] + c[1]) / 2]; let at = middle;
+    if (Math.abs(turn) > .2 * Math.hypot(...p) * Math.hypot(...q)) { const k = ((c[0] - a[0]) * q[1] - (c[1] - a[1]) * q[0]) / turn, x = [a[0] + p[0] * k, a[1] + p[1] * k]; if (Math.hypot(x[0] - middle[0], x[1] - middle[1]) < 3) at = x; }
+    l[i] = at; l.splice((i + 1) % n, 1); if (i + 1 >= n) break;
+  }
+  // Points on a straight line add nothing.
+  return l.filter((b, i) => { const a = l[(i + l.length - 1) % l.length], c = l[(i + 1) % l.length], w = Math.hypot(c[0] - a[0], c[1] - a[1]) || 1; return Math.abs((c[0] - a[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (c[1] - a[1])) / w > .08; });
+}
 const area = (l) => l.reduce((s, p, i) => { const q = l[(i + 1) % l.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
 const holds = (l, [x, y]) => l.reduce((s, p, i) => { const q = l[(i + 1) % l.length]; return (p[1] > y) !== (q[1] > y) && x < (q[0] - p[0]) * (y - p[1]) / (q[1] - p[1]) + p[0] ? !s : s; }, false);
 /** Solid shapes with their holes, in units, centred on 0. */
-function shapes(alpha, W, H, unit, tolerance) {
-  const loops = outlines(alpha, W, H).map((l) => thin(l, tolerance)).filter((l) => l.length > 2 && Math.abs(area(l)) > 6), sign = Math.sign(area(loops.reduce((m, l) => Math.abs(area(l)) > Math.abs(area(m)) ? l : m, loops[0] ?? [[0, 0]]))), outer = loops.filter((l) => Math.sign(area(l)) === sign);
+export function shapes(alpha, W, H, unit, tolerance) {
+  const loops = outlines(alpha, W, H).map((l) => corners(thin(l, tolerance))).filter((l) => l.length > 2 && Math.abs(area(l)) > 6), sign = Math.sign(area(loops.reduce((m, l) => Math.abs(area(l)) > Math.abs(area(m)) ? l : m, loops[0] ?? [[0, 0]]))), outer = loops.filter((l) => Math.sign(area(l)) === sign);
   const pt = ([x, y]) => new THREE.Vector2((x + .5 - W / 2) * unit, (H / 2 - y - .5) * unit), made = outer.map((l) => ({ l, shape: new THREE.Shape(l.map(pt)) }));
   for (const hole of loops) if (Math.sign(area(hole)) !== sign) made.filter((m) => holds(m.l, hole[0])).sort((a, b) => Math.abs(area(a.l)) - Math.abs(area(b.l)))[0]?.shape.holes.push(new THREE.Path(hole.map(pt)));
   return made.map((m) => m.shape);
 }
-const solid = (list, depth, bevel) => { const g = new THREE.ExtrudeGeometry(list, { depth, bevelEnabled: bevel > 0, bevelSize: bevel * .7, bevelThickness: bevel, bevelOffset: -bevel * .35, bevelSegments: 3, curveSegments: 1 }); g.translate(0, 0, -depth / 2); const c = toCreasedNormals(g, .62), n = c.attributes.normal, was = g.attributes.normal; for (let i = 0; i < n.count; i++) if (Math.abs(was.getZ(i)) > .999) n.setXYZ(i, 0, 0, Math.sign(was.getZ(i))); c.groups = g.groups; return c; };
+export const solid = (list, depth, bevel) => { const g = new THREE.ExtrudeGeometry(list, { depth, bevelEnabled: bevel > 0, bevelSize: bevel * .7, bevelThickness: bevel, bevelOffset: -bevel * .35, bevelSegments: 3, curveSegments: 1 }); g.translate(0, 0, -depth / 2); const c = toCreasedNormals(g, .62), n = c.attributes.normal, was = g.attributes.normal; for (let i = 0; i < n.count; i++) if (Math.abs(was.getZ(i)) > .999) n.setXYZ(i, 0, 0, Math.sign(was.getZ(i))); c.groups = g.groups; return c; };
 
 /** Words with depth, in any font of the style. Each word is its own object (userData.words), so words can move one by one. */
 export async function text3d(world, string, { size = 1, depth = .26, color, side, font = "heading", width = Infinity, line = 1.04, upper = world.style.caption.case === "upper", glow = 0 } = {}) {

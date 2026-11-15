@@ -5,9 +5,9 @@
   window.scene = {
     async mount(input) {
       const p = input.props, seated = p.action === "type" || p.action === "sit" || p.beats.some((b) => b.do === "type" || b.do === "sit");
-      s = await stage(input, { set: p.set, look: p.light === "auto" ? LIGHT[p.set] : p.light });
+      s = await stage(input, { set: p.set, setOptions: { ...(p.color && { color: p.color }) }, look: p.light === "auto" ? LIGHT[p.set] : p.light });
       const look = p.model ? { modelFile: p.model } : p.skin ? { skinFile: p.skin } : { name: p.character, ...p.outfit };
-      const yaw = { left: -24, front: -4, right: 24, low: -16 }[p.angle], beats = p.beats.length ? p.beats : [{ at: p.action === "idle" ? 0 : .25, do: p.action }], away = p.angle === "right" ? 1 : -1;
+      const yaw = { left: -24, front: -4, right: 24, low: -16 }[p.angle], beats = p.beats.length ? p.beats : [{ at: p.action === "idle" ? 0 : Math.min(.25, input.duration * .06), do: p.action }], away = p.angle === "right" ? 1 : -1;
       const enters = beats[0].do === "walk" || beats[0].do === "run", mark = [0, 0, .4];
       const who = await s.person(look, { at: enters ? [away * 3.6, 0, .1] : mark, face: enters ? away * -1.4 : 0 });
 
@@ -28,7 +28,7 @@
         if (look) { who.look(look === "there" ? b.target ?? [away * -2.4, 1.7, .9] : look, { at: at + .05 }); if (!b.look && b.do === "point") who.look("camera", { at: at + 1.1 }); } else if (i) who.look("camera", { at });
       });
       if (p.feel !== "auto") who.feel(p.feel);
-      if (p.talk && s.speech.length) who.say(s.speech, { gestures: !seated });
+      if (p.talk && s.speech.length) who.say(s.speech, { gestures: beats.every((b) => !b.do || ["idle", "nod", "walk", "run"].includes(b.do)) });
       if (p.hold) who.hold(p.hold, { size: { phone: 1, mug: 1.3, book: .9, laptop: .8 }[p.hold] ?? .55 });
 
       const crowd = ["mia", "rex", "zoe", "sam", "nova", "dev", "kai"].filter((n) => n !== p.character);
@@ -41,8 +41,13 @@
         s.each((t) => { const u = t - p.imageAt, k = s.pop(u, .5); logo.visible = u >= 0; logo.scale.setScalar(Math.max(.001, k)); logo.rotation.y = (1 - k) * 2.4 + Math.sin(t * 1.4) * .16; logo.position.y = y + Math.sin(t * 1.9) * .02; });
         who.look([-away * .75, 1.35, 2.3], { at: p.imageAt + .1 }).look("camera", { at: p.imageAt + 1 });
       }
-      const shot = { on: who, size: p.shot, yaw, pitch: p.angle === "low" ? -5 : seated ? 2 : 7, drift: { whip: "push", still: "none" }[p.camera] ?? p.camera, ...(s.tall || p.angle === "front" || p.shot === "wide" ? {} : { place: [away < 0 ? .42 : .58, .5] }) };
-      s.shots(p.camera === "whip" ? [{ ...shot, at: -1 }, { ...shot, at: 0, move: "whip" }] : [{ ...shot, at: 0 }]);
+      if (p.flash) s.flash({ color: p.flash, for: .32, strength: p.flash.toLowerCase() === "#ffffff" ? .95 : .7 });
+      if (p.arrow) { const a = s.prop("arrow", { at: [away * -.46, 1.62, .3], size: .5 }), k0 = { ...a.position }; s.each((t) => { const k = s.pop(t - .35, .45), nudge = Math.abs(Math.sin(t * 5)) * .07; a.visible = t > .35; a.rotation.z = away * .8; a.scale.setScalar(Math.max(.001, .5 * k)); a.position.set(k0.x + away * -nudge, k0.y + nudge * .6 + (1 - k) * .5, k0.z); }); }
+      // Room for a raised arm and for the arrow, or a tall picture cuts them off.
+      const reach = [...(s.tall && p.shot !== "close" && beats.some((b) => ["wave", "point", "present"].includes(b.do)) ? [-.78] : []), ...(p.arrow ? [away * -.95] : [])].map((x) => new s.THREE.Vector3(x, 1.3, 0));
+      const shot = { on: reach.length ? [who, ...reach] : who, radius: .02, size: p.shot, ...(beats.some((b) => b.do === "celebrate" || b.do === "jump") ? { air: 1.28 } : {}), yaw, pitch: p.angle === "low" ? -5 : seated ? 2 : 7, drift: { whip: "push", still: "none" }[p.camera] ?? p.camera, ...(s.tall || p.angle === "front" || p.shot === "wide" ? {} : { place: [away < 0 ? .42 : .58, .5] }) };
+      const fall = beats.find((b) => b.do === "fall"), after = fall && input.duration > (fall.at ?? 0) + 1.3 ? [s.over(who, fall.at ?? 0, { yaw: away * -28 })] : [];
+      s.shots([...(p.camera === "whip" ? [{ ...shot, at: -1 }, { ...shot, at: 0, move: "whip" }] : [{ ...shot, at: 0 }]), ...after]);
     },
     update(t) { s.draw(t); },
   };

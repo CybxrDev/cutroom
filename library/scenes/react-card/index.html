@@ -18,7 +18,7 @@
       s.shots([
         { at: 0, on: card, size: "close", radius: 1, air: .98, yaw: 6, pitch: 1, amount: .7 },
         { at: read, on: who, size: p.reaction === "fall" ? "full" : "close", yaw: tall ? -8 : -14, pitch: 3, move: "whip", way: -1, place: tall ? undefined : [.44, .5] },
-        { at: Math.max(read + 1.05, input.duration * .66), on: [who, card], size: "medium", yaw: tall ? -6 : -10, pitch: 3, move: "ease", for: .7 },
+        p.reaction === "fall" ? s.over(who, read + .15) : { at: Math.max(read + 1.05, input.duration * .66), on: [who, card], size: "medium", yaw: tall ? -6 : -10, pitch: 3, move: "ease", for: .7 },
       ]);
     },
     update(t) { s.draw(t); },

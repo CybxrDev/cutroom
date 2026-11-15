@@ -22,13 +22,15 @@ void main(){
   vec3 p = at(v), l = p - at(v - vec2(px.x, 0.)), r = at(v + vec2(px.x, 0.)) - p, d = p - at(v - vec2(0., px.y)), u = at(v + vec2(0., px.y)) - p;
   vec3 n = normalize(cross(abs(l.z) < abs(r.z) ? l : r, abs(d.z) < abs(u.z) ? d : u));
   vec2 cell = mod(floor(gl_FragCoord.xy), 4.); float turn = fract((cell.x + cell.y * 4.) / 16. + turnBy), sum = 0., count = float(steps);
+  // Far floors seen at a flat angle have too little depth detail and would show bands.
+  float bias = .12 - p.z * .012;
   vec2 size = radius * vec2(proj[0][0], proj[1][1]) / -p.z * .5;
   for (int i = 0; i < steps; i++) {
     float f = (float(i) + .5 + turn * .9) / count, a = (float(i) * 2.399963 + turn * 6.2831853);
     vec3 s = at(v + vec2(cos(a), sin(a)) * size * f) - p; float q = dot(s, s);
-    sum += max(0., dot(n, s) * inversesqrt(q + 1e-5) - .12) * smoothstep(radius * radius * 1.6, 0., q);
+    sum += max(0., dot(n, s) * inversesqrt(q + 1e-5) - bias) * smoothstep(radius * radius * 1.6, 0., q);
   }
-  gl_FragColor = vec4(clamp(1. - sum / count * 2.6, 0., 1.));
+  gl_FragColor = vec4(mix(clamp(1. - sum / count * 2.6, 0., 1.), 1., smoothstep(11., 22., -p.z)));
 }`;
 /** One moment of the shutter: picture times occlusion, added to the frame. */
 const ADD = `varying vec2 v; uniform sampler2D pic, occ, depth; uniform vec2 px; uniform float weight, strength; uniform mat4 inv; uniform int taps;
@@ -77,11 +79,11 @@ const LOOKS = {
 };
 
 /** Sizes of shot: which part of a person fills the picture, as heights from the floor, and how much air is left around it. */
-const SIZES = { close: { from: .60, to: 1.08, air: 1.16, side: .21 }, medium: { from: .36, to: 1.08, air: 1.1, side: .27 }, full: { from: -.02, to: 1.08, air: 1.08, side: .33 }, wide: { from: -.05, to: 1.1, air: 1.75, side: .4 } };
+const SIZES = { close: { from: .53, to: 1.08, air: 1.16, side: .21 }, medium: { from: .36, to: 1.08, air: 1.1, side: .27 }, full: { from: -.02, to: 1.08, air: 1.08, side: .33 }, wide: { from: -.05, to: 1.1, air: 1.75, side: .4 } };
 
 export async function stage(input, o = {}) {
   await document.fonts.ready;
-  const { format, style, duration } = input, W = format.width, H = format.height, tall = H > W * 1.05, look = { ...LOOKS[o.look ?? "day"], ...o.light };
+  const { format, style, duration } = input, W = format.width, H = format.height, tall = H > W * 1.05, look = { ...LOOKS[o.look ?? "day"], ...o.light }, base = look;
   const clear = o.set === "none";
   if (!clear) document.body.style.background = "#000";
   const canvas = document.createElement("canvas");
@@ -101,20 +103,27 @@ export async function stage(input, o = {}) {
   const hemi = new THREE.HemisphereLight(color(look.sky[1]).lerp(color("#ffffff"), .5), look.ground, look.fill);
   scene.add(sun, sun.target, rim, rim.target, hemi);
   const lightFor = (center, radius, face = 0) => {
-    const d = V(...look.sun[2]).normalize().applyAxisAngle(V(0, 1, 0), face), c = sun.shadow.camera;
+    const look = lookNow ?? base, d = V(...look.sun[2]).normalize().applyAxisAngle(V(0, 1, 0), face), c = sun.shadow.camera;
     sun.target.position.copy(center); sun.position.copy(center).addScaledVector(d, 30);
     if (c.right !== radius) { Object.assign(c, { left: -radius, right: radius, top: radius, bottom: -radius, near: 1, far: 70 }); c.updateProjectionMatrix(); }
     rim.target.position.copy(center); rim.position.copy(center).add(V(-look.sun[2][0] * 14, 9, -13).applyAxisAngle(V(0, 1, 0), face));
   };
   // Reflections of a soft box and the sky, so that surfaces have shape without a mirror look.
-  {
+  const maker = new THREE.PMREMGenerator(renderer), rooms = new Map();
+  const reflections = (look) => {
+    if (rooms.has(look)) return rooms.get(look);
     const room = new THREE.Scene(), add = (c, i, s, p) => { const m = new THREE.Mesh(new THREE.BoxGeometry(...s), new THREE.MeshBasicMaterial({ color: color(c).multiplyScalar(i), side: THREE.DoubleSide })); m.position.set(...p); room.add(m); };
     add(look.sky[1], .55, [20, 20, 20], [0, 6, 0]); add(look.ground, .5, [20, .1, 20], [0, -3.9, 0]); add(look.sun[0], 7, [5, 4, .1], [-5, 6, 7]); add(look.rim[0], 3, [2, 7, .1], [8, 4, -5]);
-    const maker = new THREE.PMREMGenerator(renderer);
-    scene.environment = maker.fromScene(room, .05).texture; scene.environmentIntensity = o.look === "night" || o.look === "neon" ? .5 : .6;
-    maker.dispose();
-  }
-  if (look.fog && !clear) scene.fog = new THREE.FogExp2(color(look.sky[1]), look.fog);
+    const texture = maker.fromScene(room, .05).texture; rooms.set(look, texture); return texture;
+  };
+  let lookNow;
+  /** Each place may have its own light. It changes inside the cut or whip that leads there. */
+  const useLook = (look, fog) => {
+    if (lookNow === look) return; lookNow = look;
+    sun.color.set(look.sun[0]); sun.intensity = look.sun[1]; rim.color.set(look.rim[0]); rim.intensity = look.rim[1]; hemi.color.set(look.sky[1]).lerp(color("#ffffff"), .5); hemi.groundColor.set(look.ground); hemi.intensity = look.fill;
+    scene.environment = reflections(look); scene.environmentIntensity = .6; finish.uniforms.exposure.value = look.exposure; finish.uniforms.vignette.value = clear ? 0 : look.vignette;
+    scene.fog = clear ? null : fog ?? (look.fog ? new THREE.FogExp2(color(look.sky[1]), look.fog) : null);
+  };
 
   // ---- Picture
   const target = (a, b, x = {}) => new THREE.WebGLRenderTarget(a, b, { type: THREE.HalfFloatType, depthBuffer: false, ...x });
@@ -141,10 +150,12 @@ export async function stage(input, o = {}) {
   world.each = (fn) => { ticks.push(fn); };
 
   /** A place in the world. The first one is at the origin; give others a position far enough away, such as [40, 0, 0]. */
-  world.set = (name, { at = [0, 0, 0], face = 0, ...rest } = {}) => {
+  world.set = (name, { at = [0, 0, 0], face = 0, look: own, ...rest } = {}) => {
     if (!SETS[name]) throw new Error(`There is no set "${name}". Available: ${Object.keys(SETS).join(", ")}.`);
     const group = new THREE.Group(); group.position.set(...at); group.rotation.y = face; scene.add(group);
-    const place = { name, group, center: V(...at), face, radius: 9, spots: {}, ...SETS[name](group, world, rest) };
+    if (own && !LOOKS[own]) throw new Error(`There is no light "${own}". Available: ${Object.keys(LOOKS).join(", ")}.`);
+    world.look = own ? LOOKS[own] : look;
+    const place = { name, group, center: V(...at), face, radius: 9, look: world.look, ...SETS[name](group, world, rest) };
     compact(group);
     group.updateMatrixWorld(true);
     /** A point of this place in world coordinates. */
@@ -208,7 +219,7 @@ export async function stage(input, o = {}) {
     const first = on[0], place = first?.place ?? first?.home;
     box.makeEmpty();
     for (const it of on) {
-      if (it instanceof Person) { const p = it.placeAt(Math.max(0, t - .12), point), k = it.height; box.expandByPoint(V(p.x - size.side * k, p.y + size.from * k, p.z)); box.expandByPoint(V(p.x + size.side * k, p.y + size.to * k, p.z)); }
+      if (it instanceof Person) { const p = it.placeAt(Math.max(0, t - .12), point), k = it.height, side = on.length > 1 ? Math.min(size.side, .24) : size.side; box.expandByPoint(V(p.x - side * k, p.y + size.from * k, p.z)); box.expandByPoint(V(p.x + side * k, p.y + size.to * k, p.z)); }
       else if (it.isVector3) { const r = x.radius ?? 1; box.expandByPoint(V(it.x - r, it.y - r, it.z)); box.expandByPoint(V(it.x + r, it.y + r, it.z)); }
       else if (Array.isArray(it.corners)) { it.group.updateWorldMatrix(true, false); for (const k of it.corners) box.expandByPoint(it.group.localToWorld(k.clone())); }
       else { it.updateWorldMatrix?.(true, true); box.expandByObject(it.group ?? it); }
@@ -221,7 +232,7 @@ export async function stage(input, o = {}) {
     if (x.size === "fill") { c.dist = Math.min(high / k, across / (k * a)) * (x.zoom ?? .985); c.shift = [0, 0]; }
     else {
       const r = x.size === "wide" ? { l: .04, r: .96, t: Math.min(region.t, .1), b: Math.max(region.b, .8) } : { ...region, b: x.size === "full" ? Math.max(region.b, .77) : region.b }, air = x.air ?? size.air;
-      c.dist = Math.max(high * air / (k * (r.b - r.t)), across * (on.length > 1 ? 1.12 : 1) * air / (k * a * (r.r - r.l))) + Math.abs(point.z) * .5;
+      c.dist = Math.max(high * air / (k * (r.b - r.t)), across * air / (k * a * (r.r - r.l))) + Math.abs(point.z) * .5;
       const p = x.place ?? [(r.l + r.r) / 2, (r.t + r.b) / 2];
       c.shift = [(p[0] - .5) * 2, (.5 - p[1]) * 2];
       c.dist *= x.zoom ?? 1;
@@ -242,11 +253,18 @@ export async function stage(input, o = {}) {
    * `on` is a person, card, object or a list of them. "fill" makes a card fill the whole picture, to start inside it.
    */
   world.shots = (list) => { shots = list.map((x) => ({ move: "cut", ...x })).sort((a, b) => a.at - b.at); };
+  /** A shot for somebody who has fallen on their back at time `at`: the camera rises and looks down at the face. */
+  world.over = (who, at, more = {}) => {
+    const p = who.placeAt(at, V()), a = who.face + (who.place?.face ?? 0), h = who.height, back = h * .62;
+    return { at: at + .72, on: V(p.x - Math.sin(a) * back, p.y + .15, p.z - Math.cos(a) * back), radius: h * .4, size: "medium", yaw: 28, pitch: 46, move: "ease", for: .55, ...more };
+  };
   const LENGTH = { cut: 0, ease: .9, whip: .5, pull: 1.6 };
   const held = (i, t) => {
     const x = shots[i], end = shots[i + 1]?.at ?? duration, c = frameShot(x, t), u = clamp((t - x.at) / Math.max(1, end - x.at), 0, 1.4), amount = x.amount ?? 1;
-    const drift = x.drift ?? (x.size === "fill" ? "none" : "push");
-    if (drift === "push") c.dist *= 1 - .075 * u * amount; else if (drift === "pull") c.dist *= 1 + .12 * u * amount;
+    if (x.size === "fill") { c.dist *= 1 - .045 * u; return c; }
+    const drift = x.drift ?? "push";
+    // A push ends on the framing asked for, so that it never pushes a face under the captions.
+    if (drift === "push") c.dist *= 1 + .075 * (1 - Math.min(1, u)) * amount; else if (drift === "pull") c.dist *= 1 + .12 * u * amount;
     if (drift === "orbit") c.yaw += (u - .5) * .42 * amount; else if (drift !== "none") c.yaw += (u - .5) * .05 * amount;
     if (drift !== "none") { c.yaw += noise(t * .35, 1) * .008; c.pitch += noise(t * .3, 2) * .006; c.roll += noise(t * .25, 3) * .004; }
     return c;
@@ -305,7 +323,7 @@ export async function stage(input, o = {}) {
       const c = pose3d(n === 1 ? t : Math.max(0, t + shutter * ((i + .5) / n - .5)));
       if (!i) {
         const near = places.reduce((m, p) => !m || p.center.distanceTo(c.target) < m.center.distanceTo(c.target) ? p : m, undefined);
-        lit.copy(near?.center ?? V()); lightFor(lit, near?.radius ?? 7, near?.face ?? 0);
+        useLook(near?.look ?? look, near?.fog); lit.copy(near?.center ?? V()); lightFor(lit, near?.radius ?? 7, near?.face ?? 0);
         for (const p of places) p.group.visible = places.length < 2 || p === near || p.center.distanceTo(camera.position) < 60;
         renderer.shadowMap.needsUpdate = true;
       }
@@ -344,6 +362,6 @@ export async function stage(input, o = {}) {
   };
   Object.defineProperty(window, "stageReport", { value: world.report, configurable: true });
   if (o.set !== undefined) world.set(o.set, { ...o.setOptions });
-  lightFor(V(), 7);
+  useLook(look); lightFor(V(), 7);
   return world;
 }
