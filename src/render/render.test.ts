@@ -9,6 +9,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 const { Timeline } = await import("../core/schema.ts");
 const { FFMPEG, FFPROBE, ffmpeg, run } = await import("../core/ffmpeg.ts");
 const render = await import("./index.ts");
+const { fitSize } = await import("./video.ts");
 const { measureLoudness } = render;
 // Face detection has its own tests; without it these fixtures are framed on the centre.
 const faces = async () => undefined;
@@ -155,6 +156,11 @@ test("layouts put each source where it belongs", async () => {
   near(await pixel(pip, 0.75, 0.7), blue); near(await pixel(pip, 0.3, 0.3), red); near(await pixel(pip, 0.605, 0.605), red, 60);
   const fit = await still({ type: "fit", background: "style" });
   near(await pixel(fit, 0.5, 0.05), [16, 17, 20]); near(await pixel(fit, 0.25, 0.5), red);
+  // Half way: as wide as the frame, taller than the whole picture, cropped around the focus, and the background still shows.
+  const between = await still({ type: "fit", background: "style", amount: 0.5, focus: { x: 0.9, y: 0.5 } }), { w: bw, h: bh } = fitSize({ width: 640, height: 640 }, 360, 640, 0.5);
+  assert.deepEqual([bw, bh], [360, 500]);
+  near(await pixel(between, 0.5, 0.05), [16, 17, 20]); near(await pixel(between, 0.5, 0.16), blue); near(await pixel(fit, 0.5, 0.16), [16, 17, 20]);
+  near(await pixel(await still({ type: "fit", background: "style", amount: 1, focus: { x: 0.9, y: 0.5 } }), 0.5, 0.05), blue);
   near(await pixel(await still({ type: "fill", focus: { x: 0.9, y: 0.5 } }), 0.5, 0.5), blue);
   const turned = await still({ type: "fit" }, { mediaId: "turned" });
   near(await pixel(turned, 0.5, 0.25), blue); near(await pixel(turned, 0.5, 0.75), red);
@@ -255,7 +261,7 @@ test("scenes are told where the face is in every layout, and titles keep clear o
   const count = async (file: string) => { const { stdout: d } = await run(FFMPEG, ["-v", "error", "-i", file, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]); let green = 0, white = 0; for (let i = 0; i < d.length; i += 3) { if (d[i + 1]! > 150 && d[i]! < 110) green++; if (d[i]! > 220 && d[i + 1]! > 220 && d[i + 2]! > 220) white++; } return { green, white }; };
   const cam = { id: "a", mediaId: "cam", in: 0, out: 3 }, game = { id: "a", mediaId: "rb", in: 0, out: 3, secondary: { mediaId: "cam", in: 0.5 } };
   for (const [name, clip] of Object.entries({
-    fill: { ...cam }, zoom: { ...cam, zoom: { from: 1.1, to: 1.8 } }, fit: { ...cam, layout: { type: "fit" } }, point: { ...cam, layout: { type: "fill", focus: { x: 0.6, y: 0.5 } } },
+    fill: { ...cam }, zoom: { ...cam, zoom: { from: 1.1, to: 1.8 } }, fit: { ...cam, layout: { type: "fit" } }, between: { ...cam, layout: { type: "fit", amount: 0.5 } }, closer: { ...cam, layout: { type: "fit", amount: 0.5 }, zoom: { from: 1.2, to: 1.4 } }, point: { ...cam, layout: { type: "fill", focus: { x: 0.6, y: 0.5 } } },
     split: { ...game, layout: { type: "split", ratio: 0.6 } }, pip: { ...game, layout: { type: "pip", rect: { x: 0.5, y: 0.1, w: 0.45, h: 0.3 }, secondaryCrop: { x: 0.5, y: 0.1, w: 0.4, h: 0.7 } } },
   })) {
     const main = [clip], bare = await count((await renderStill(p, make({ main }), 1.5, { quality: "final", faces: track })).file);

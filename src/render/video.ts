@@ -121,12 +121,17 @@ type Panel = { src: Source; from: number; x: number; y: number; w: number; h: nu
  * What a clip shows. A voice-over clip has sound-only media: its secondary, if that has a picture, then fills the clip in
  * any layout, and undefined means only the background is seen.
  */
-export function clipView(sources: Map<string, Source>, clip: Clip): { layout: Clip["layout"]; id: string; from: number } | undefined {
+export function clipView(sources: Map<string, Pick<Source, "video">>, clip: Clip): { layout: Clip["layout"]; id: string; from: number } | undefined {
   if (sources.get(clip.mediaId)?.video) return { layout: clip.layout, id: clip.mediaId, from: clip.in };
   const other = clip.secondary?.mediaId;
   if (!other || !sources.get(other)?.video) return undefined;
   // Split and pip need two pictures.
   return { layout: clip.layout.type === "split" || clip.layout.type === "pip" ? { type: "fill", focus: "auto" } : clip.layout, id: other, from: clip.secondary?.in ?? clip.in };
+}
+/** The size of a fitted picture. It grows evenly from the whole picture at 0 to the full frame at 1, and what no longer fits is cropped. */
+export function fitSize(src: { width: number; height: number }, W: number, H: number, amount = 0) {
+  const least = Math.min(W / src.width, H / src.height), most = Math.max(W / src.width, H / src.height), k = least + (most - least) * amount;
+  return { w: Math.min(W, even(src.width * k)), h: Math.min(H, even(src.height * k)) };
 }
 function panels(c: VideoContext, clip: Clip): Panel[] {
   const view = clipView(c.sources, clip);
@@ -142,8 +147,8 @@ function panels(c: VideoContext, clip: Clip): Panel[] {
     const down = (v: number) => Math.floor(v / 2) * 2;
     return [{ ...main, x: 0, y: 0, w: W, h: H, crop: l.primaryCrop }, { ...second(), x: down(l.rect.x * W), y: down(l.rect.y * H), w: Math.min(W, even(l.rect.w * W)), h: Math.min(H, even(l.rect.h * H)), crop: l.secondaryCrop }];
   }
-  const k = Math.min(W / src.width, H / src.height), w = Math.min(W, even(src.width * k)), h = Math.min(H, even(src.height * k));
-  return [{ ...main, x: (W - w) / 2, y: (H - h) / 2, w, h, whole: true }];
+  const { w, h } = fitSize(src, W, H, l.amount);
+  return [{ ...main, x: (W - w) / 2, y: (H - h) / 2, w, h, ...(l.amount ? { focus: l.focus === "auto" ? undefined : l.focus } : { whole: true }) }];
 }
 
 /** The part of the source a panel shows: window size in source pixels, its path, and the zoom already contained in it. */
@@ -236,17 +241,19 @@ function clipPicture(g: Graph, span: Span): string {
     }
     return g.add([drawn[0]!, b], `overlay=${x}:${y}:shortest=1`)[0]!;
   }
-  const { w, h } = views[0]!;
+  const { w, h, whole } = views[0]!;
+  // Cropped part of the way, it is framed like any other panel: following the face, with the zoom inside it.
+  const drawn = (from: string) => whole ? g.one(from, scaleTo(src, w, h)) : cover(g, span, views[0]!, from, time(views[0]!));
   let out: string;
-  if (w === W && h === H) out = g.one(main, scaleTo(src, W, H));
-  else if (layout.background === "style") out = g.one(main, `${scaleTo(src, w, h)},pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=${background}`);
+  if (w === W && h === H) out = drawn(main);
+  else if (layout.background === "style") out = g.one(drawn(main), `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=${background}`);
   else {
     const [a, b] = g.add([main], "split", 2) as [string, string], sw = even(W / 8), sh = even(H / 8), k = Math.max(sw / src.width, sh / src.height);
     const back = g.one(b, `${scaleTo(src, even(src.width * k + 1), even(src.height * k + 1))},crop=${sw}:${sh},gblur=sigma=${n4(Math.min(W, H) / 135)},scale=${W}:${H}:flags=bilinear,eq=brightness=-0.12:saturation=1.1`);
-    out = g.add([back, g.one(a, scaleTo(src, w, h))], "overlay=(W-w)/2:(H-h)/2:shortest=1")[0]!;
+    out = g.add([back, drawn(a)], "overlay=(W-w)/2:(H-h)/2:shortest=1")[0]!;
   }
   const z = clip.zoom;
-  if (!z) return out;
+  if (!z || !whole) return out;
   const total = span.endFrame - span.startFrame, p = `clip((on+${g.start - span.startFrame})/${Math.max(1, total - 1)},0,1)`;
   return g.one(out, zoomFilter(`(${z.from}+${n4(z.to - z.from)}*${ease(z.ease, p, total / rate)})`, 0.5, 0.5));
 }

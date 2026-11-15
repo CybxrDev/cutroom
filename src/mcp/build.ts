@@ -95,6 +95,10 @@ function besideOf(c: Clip) {
 }
 /** In a pip over another file the inset speaks, so the clip's own media is the timeline's secondary. */
 const inverted = (c: Clip) => c.layout.type === "pip" && !!c.secondary?.mediaId && c.secondary.mediaId !== c.mediaId;
+/** Layout "medium": how far a fitted picture is cropped in. In a vertical frame a wide picture becomes nearly square and fills two thirds of the height. */
+const MEDIUM = 0.5;
+/** Cropped around the face, so the framing can alternate at jump cuts. */
+const followsFace = (l: Clip["layout"]) => (l.type === "fill" || l.type === "fit" && l.amount > 0) && l.focus === "auto";
 const rect = (b?: number[]): Rect | undefined => b && { x: b[0]!, y: b[1]!, w: Math.min(b[2]!, 1 - b[0]!), h: Math.min(b[3]!, 1 - b[1]!) };
 const box = (r?: Rect) => r && [r.x, r.y, r.w, r.h];
 
@@ -216,9 +220,9 @@ export class Editor {
       const clip = this.look(f, media, a, b, [...before.map((x) => x.clip), ...out], ranges[0]![0]);
       const zoom = this.zoom(f.zoom, done / total, (done + b - a) / total);
       if (zoom) clip.zoom = zoom;
-      else if (f.zoom === undefined && this.punch && spoken && media.kind !== "audio" && clip.layout.type === "fill" && clip.layout.focus === "auto" && !["gameplay", "screen", "broll"].includes(media.role)) {
+      else if (f.zoom === undefined && this.punch && spoken && media.kind !== "audio" && followsFace(clip.layout) && !["gameplay", "screen", "broll"].includes(media.role)) {
         // Alternating the framing makes a jump cut look intended.
-        const prev = out.at(-1) ?? previous, near = prev?.zoom?.from === PUNCH && prev.zoom.to === PUNCH, same = prev?.mediaId === media.id && prev.layout.type === "fill" && Math.abs(prev.out - clip.in) > 0.05;
+        const prev = out.at(-1) ?? previous, near = prev?.zoom?.from === PUNCH && prev.zoom.to === PUNCH, same = prev?.mediaId === media.id && prev.layout.type === clip.layout.type && Math.abs(prev.out - clip.in) > 0.05;
         if (same && (prev.out - prev.in >= 0.9 ? !near : near)) clip.zoom = { from: PUNCH, to: PUNCH, ease: "smooth" };
       }
       if (!done && f.transition && f.transition !== "none") clip.transitionIn = { type: f.transition, duration: f.transition === "flash" ? 0.2 : 0.35 };
@@ -247,16 +251,17 @@ export class Editor {
     // A narration from a sound file has no picture of its own: the second file fills the frame.
     const sound = media.kind === "audio", shown = sound ? f.second?.media === undefined ? undefined : getMedia(this.ctx.project, f.second.media) : media;
     const type = f.layout ?? (f.second && !sound ? "split" : shown?.role === "screen" && shown.width! / shown.height! > 1.2 * width / height ? "fit" : "fill");
-    if (sound && (type === "split" || type === "pip")) fail(`"${media.id}" is sound only, so "${type}" has just one picture to show. Leave out layout, or use "fill" or "fit", and give the footage in second.`);
+    if (sound && (type === "split" || type === "pip")) fail(`"${media.id}" is sound only, so "${type}" has just one picture to show. Leave out layout, or use "fill", "medium" or "fit", and give the footage in second.`);
     if (sound && f.second && !shown) fail(`"${media.id}" is sound only: second needs media, the footage to show over it.`);
     if (sound && f.second?.crop) fail("second.crop only works with layout split or pip. Over a narration, use focus or zoom.");
     const clip = { id: "new", mediaId: media.id, in: round(a), out: round(b), speed, volume: f.volume ?? 1,
       ...(f.game_volume !== undefined && { trackVolumes: Object.fromEntries(media.audioTracks!.filter((t) => t.index !== media.voiceTrack).map((t) => [String(t.index), f.game_volume!])) }) } as Clip;
-    const wrong = ([["crop", "split", "pip"], ["box", "pip"], ["ratio", "split"], ["focus", "fill"]] as const).find(([k, ...types]) => f[k] !== undefined && !(types as readonly string[]).includes(type));
+    const wrong = ([["crop", "split", "pip"], ["box", "pip"], ["ratio", "split"], ["focus", "fill", "medium", ...(f.amount ? ["fit"] : [])], ["amount", "fit", "medium"]] as const).find(([k, ...types]) => f[k] !== undefined && !(types as readonly string[]).includes(type));
     if (wrong) fail(`${wrong[0]} only works with layout ${wrong.slice(1).join(" or ")}, not "${type}".`);
     if (type === "fill") clip.layout = { type, focus: f.focus ? { x: f.focus[0]!, y: f.focus[1]! } : "auto" };
-    if (type === "fit") clip.layout = { type, background: "blur" };
-    if (type === "fill" || type === "fit") {
+    const amount = f.amount ?? (type === "medium" ? MEDIUM : 0);
+    if (type === "fit" || type === "medium") clip.layout = { type: "fit", background: "blur", amount, focus: f.focus && amount ? { x: f.focus[0]!, y: f.focus[1]! } : "auto" };
+    if (type === "fill" || type === "fit" || type === "medium") {
       if (sound && f.second) {
         if (shown!.kind === "audio") fail(`"${shown!.id}" has no picture either, so it cannot be shown over "${media.id}".`);
         clip.secondary = { mediaId: shown!.id, in: round(shown!.kind === "video" ? keep ?? this.beside(f.second, media, shown!, a, length, before, start) : 0), volume: f.second.volume ?? (!shown!.hasAudio || shown!.role === "broll" || (this.ctx.transcripts.get(shown!.id)?.words.length ?? 0) > 20 ? 0 : 0.2) };
@@ -311,7 +316,8 @@ export class Editor {
   private lookOf(c: Clip): ClipForm {
     const l = c.layout, flip = inverted(c), form: ClipForm = { speed: c.speed, volume: flip ? c.secondary!.volume : c.volume, layout: l.type };
     if (c.trackVolumes) form.game_volume = Object.values(c.trackVolumes)[0];
-    if (l.type === "fill" && l.focus !== "auto") form.focus = [l.focus.x, l.focus.y];
+    if ((l.type === "fill" || l.type === "fit") && l.focus !== "auto") form.focus = [l.focus.x, l.focus.y];
+    if (l.type === "fit" && l.amount) form.amount = l.amount;
     if (!twoPictures(c) && c.secondary?.mediaId) form.second = { media: c.secondary.mediaId, from: c.secondary.in ?? c.in, volume: c.secondary.volume };
     if (l.type === "split" || l.type === "pip") {
       const other = flip ? c.mediaId : c.secondary?.mediaId;
@@ -340,7 +346,7 @@ export class Editor {
   }
   /** A replacement keeps the speed and layout of what it replaces unless it says otherwise. */
   private inherit(look: ClipForm, f: ClipForm): ClipForm {
-    if (f.layout || f.second || f.crop || f.focus) return { speed: look.speed, volume: look.volume, ...f };
+    if (f.layout || f.second || f.crop || f.focus || f.amount !== undefined) return { speed: look.speed, volume: look.volume, ...f };
     return { ...look, ...f };
   }
 
@@ -559,7 +565,7 @@ export class Editor {
         const { clip } = this.items[i]!, v = voiceOf(clip), old = this.lookOf(clip), length = v.out - v.in, media = getMedia(this.ctx.project, v.mediaId), start = voiceOf(this.items[at[0]!]!.clip).in;
         const layout = f.layout ?? (f.second && !old.second ? undefined : old.layout);
         // What only the old layout knows is left behind; what both share, such as crops and volumes, moves along.
-        for (const [k, ...fits] of [["focus", "fill"], ["ratio", "split"], ["box", "pip"], ["crop", "split", "pip"], ["second", "split", "pip", ...(media.kind === "audio" ? ["fill", "fit"] : [])]] as const) if (!(fits as readonly string[]).includes(layout ?? "split")) delete old[k];
+        for (const [k, ...fits] of [["focus", "fill", "medium", ...(f.layout ? [] : ["fit"])], ["amount", ...(f.layout ? [] : ["fit"])], ["ratio", "split"], ["box", "pip"], ["crop", "split", "pip"], ["second", "split", "pip", ...(media.kind === "audio" ? ["fill", "fit", "medium"] : [])]] as const) if (!(fits as readonly string[]).includes(layout ?? "split")) delete old[k];
         const same = !!old.second && (!f.second?.media || f.second.media === old.second.media), was = old.second?.from;
         if (!same) delete old.second; else delete old.second!.from;
         const second = old.second || f.second ? { ...old.second, ...f.second } : undefined, move = f.second?.from !== undefined || f.second?.sync !== undefined;

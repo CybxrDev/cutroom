@@ -9,6 +9,7 @@ const { Timeline } = await import("../core/schema.ts");
 const time = await import("../core/time.ts");
 const { Editor } = await import("./build.ts");
 const { describe, review } = await import("./describe.ts");
+const { largeFaces } = await import("./faces.ts");
 const { speech, testProject } = await import("./fixture.ts");
 
 const ctx = { project: testProject(), transcripts: new Map([["m1", speech("m1")]]) }, words = ctx.transcripts.get("m1")!.words;
@@ -264,4 +265,27 @@ test("an operation that changes nothing fails with a reason", async () => {
 });
 test("without the transcript a revision is refused, and nothing is dropped", () => {
   assert.throws(() => new Editor({ project: ctx.project, transcripts: new Map() }, base, undefined, {}, base), /transcript of m1 is missing.*o1.*import_media/);
+});
+
+test("medium sits between fill and fit, keeps the face, and can be changed either way", async () => {
+  const { t } = await make([{ from: "p0", to: "p2", layout: "medium" }, { from: "p5", layout: "fit", amount: 0.3, focus: [0.4, 0.5] }], {}, { punch_cuts: true });
+  assert.deepEqual(t.main[0]!.layout, { type: "fit", background: "blur", amount: 0.5, focus: "auto" });
+  assert.ok(t.main.some((c) => c.zoom), "jump cuts still change the framing");
+  assert.deepEqual(t.main.at(-1)!.layout, { type: "fit", background: "blur", amount: 0.3, focus: { x: 0.4, y: 0.5 } });
+  assert.match(describe(ctx, t), /\[medium\].*\[fit amount 0.3, focus 0.4,0.5\]/s);
+  const last = t.main.at(-1)!.id, layout = async (set: Record<string, unknown>) => (await revise(t, { op: "change", ids: [last], set })).t.main.at(-1)!.layout;
+  assert.deepEqual(await layout({ layout: "fit" }), { type: "fit", background: "blur", amount: 0, focus: "auto" });
+  assert.deepEqual(await layout({ amount: 0.6 }), { type: "fit", background: "blur", amount: 0.6, focus: { x: 0.4, y: 0.5 } });
+  assert.deepEqual(await layout({ layout: "fill" }), { type: "fill", focus: { x: 0.4, y: 0.5 } });
+  assert.equal((await layout({ speed: 1.5 }) as { amount: number }).amount, 0.3);
+  await assert.rejects(make([{ from: "p0", layout: "fit", focus: [0.4, 0.5] }]), /focus only works with layout fill or medium/);
+  await assert.rejects(make([{ from: "p0", amount: 0.4 }]), /amount only works with layout fit or medium/);
+});
+test("a face that fills the frame is reported with the change that helps", async () => {
+  const track = (w: number) => async (_: string, mediaId: string) => ({ mediaId, step: 0.2, cuts: [], samples: [{ t: 0.6, x: 0.4, y: 0.2, w, h: 0.4, score: 1 }] });
+  const { t } = await make([{ from: "p0" }, { media: "m2", from: 0, to: 2 }]), look = (x: Timeline, w: number) => largeFaces(ctx.project, x, [0.2, 3.5], undefined, track(w));
+  // A vertical frame shows 32% of the width of a wide picture, so a face of 20% takes 63% of it.
+  assert.match((await look(t, 0.2))!, /up to 63%.* in 1 clip \(c1\).*"ids":\["c1"\],"set":\{"layout":"medium"\}/);
+  assert.equal(await look(t, 0.12), undefined);
+  assert.equal(await look((await make([{ from: "p0", layout: "medium" }])).t, 0.2), undefined);
 });

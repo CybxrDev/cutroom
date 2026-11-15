@@ -15,9 +15,9 @@ function look(c: Clip, last: Clip): string {
   const l = c.layout, z = c.zoom && { from: c.zoom.from, to: last.zoom?.to ?? c.zoom.to }, out: string[] = [];
   if (l.type === "split") out.push(`split with ${c.secondary?.mediaId ?? "itself"}`);
   if (l.type === "pip") out.push(c.secondary?.mediaId ? `${c.secondary.mediaId} inset over ${c.mediaId}` : "pip");
-  if (l.type === "fit") out.push("fit");
+  if (l.type === "fit") out.push(!l.amount ? "fit" : l.amount === 0.5 ? "medium" : `fit amount ${l.amount}`);
   if (l.type !== "split" && l.type !== "pip" && c.secondary?.mediaId) out.push(`over ${c.secondary.mediaId}`);
-  if (l.type === "fill" && l.focus !== "auto") out.push(`focus ${l.focus.x},${l.focus.y}`);
+  if ((l.type === "fill" || l.type === "fit") && l.focus !== "auto") out.push(`focus ${l.focus.x},${l.focus.y}`);
   if (z && z.from !== z.to) out.push(`zoom ${z.from}-${z.to}`); else if (z && z.from > 1.13) out.push(`zoom ${z.from}`);
   if (c.trackVolumes) out.push(`game at ${Object.values(c.trackVolumes)[0]}`);
   if (c.speed !== 1) out.push(`${c.speed}x`);

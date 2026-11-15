@@ -17,6 +17,10 @@ description: One person talking to camera, cut to a vertical short of 20 to 60 s
 - Every cut between two pieces of the same shot must change the framing, or it looks like a mistake: alternate zoom 1.0 and about 1.15, or cover the cut with b-roll.
 - Use a slow push of 1.0 to 1.08 on lines that build, a `snap` zoom to 1.2 on one key word. At most one snap zoom every 8 seconds.
 
+## Framing
+- Look with `check_frames` before choosing. If the face is wider than about half of a vertical frame, use layout `medium` (a nearly square crop on a blurred background) for that shot, not `fill`. Selfies filmed wide usually need it.
+- Keep one layout for all clips of the same shot. Use `fit` only when the whole picture matters: as a strip, a face is too small.
+
 ## On screen
 - Title in the first second: `hook-blocks` or `title-pop`, up to 3 seconds, with fewer words than are being said. Keep it off the face.
 - `lower-third` only if the speaker's name matters. `big-number` when a figure is spoken, `list-build` when they count, `screenshot-frame` when they mention something viewers could see.

@@ -122,7 +122,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
       const s = sources.get(p.id)!, sameShape = Math.abs(s.width / s.height - format.width / format.height) < 0.02;
       // Looking for faces in gameplay and screen recordings is slow and finds game characters.
       if (s.kind === "image" || ["gameplay", "screen"].includes(getMedia(project, p.id).role)) continue;
-      const framing = !p.crop && l.type !== "fit" && !(l.type === "fill" && (l.focus !== "auto" || sameShape && !clip.zoom));
+      const framing = !p.crop && !(l.type === "fit" && (!l.amount || l.focus !== "auto")) && !(l.type === "fill" && (l.focus !== "auto" || sameShape && !clip.zoom));
       if (framing || watched) wanted.set(p.id, [...(wanted.get(p.id) ?? []), { start: p.from, end: p.from + clip.out - clip.in }]);
     }
   }
