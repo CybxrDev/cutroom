@@ -40,7 +40,7 @@ before(async () => {
   const transport = new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp"], env, stderr: "pipe" });
   transport.stderr!.on("data", (b: Buffer) => { noise += b; });
   stdio = new Client({ name: "test", version: "1" });
-  server = await serveHttp({ port: 0 }); locked = await serveHttp({ port: 0, allowHosts: ["cut.example.com"], token: TOKEN });
+  server = await serveHttp({ port: 0 }); locked = await serveHttp({ port: 0, allowHosts: ["cut.example.com"], token: TOKEN, failDelay: 50 });
   web = new Client({ name: "test", version: "1" });
   await Promise.all([stdio.connect(transport), web.connect(new StreamableHTTPClientTransport(new URL(server.url)))]);
 });
@@ -74,7 +74,7 @@ for (const [name, client] of [["stdio", () => stdio], ["http", () => web]] as co
   assert.match(made.text, new RegExp(`Created output ${output} v1`)); assert.match(made.text, /Never trust your camera\./); assert.match(made.text, /under the usual/);
   assert.equal((await good(c, "check_frames", { project, output, times: [0.5, 5] })).images, 1);
   const done = await finish(c, await good(c, "render", { project, output }));
-  const file = /: (\/.*v001\.mp4)/.exec(done.text)![1]!;
+  const file = /: (\/.*v001-draft\.mp4)/.exec(done.text)![1]!;
   assert.ok((await stat(file)).size > 10_000); assert.match(done.text, /Studio: http:\/\/127\.0\.0\.1:\d+\/#\/dev-log\//);
   await store.updateNotes(project, output, 1, () => [
     { id: "n1", start: 0.2, end: 1.2, text: "drop this line", status: "open", createdAt: "2026-01-01" },
@@ -119,9 +119,15 @@ test("HTTP refuses other hosts, other sites, tunnels without a token, and wrong 
   const host = `127.0.0.1:${server.port}`, auth = { Authorization: `Bearer ${TOKEN}` };
   assert.equal(await ask(server.port, { Host: host }), 200); assert.equal(await ask(server.port, { Host: host, Origin: `http://${host}` }), 200);
   assert.equal(await ask(server.port, { Host: "evil.example" }), 403); assert.equal(await ask(server.port, { Host: host, Origin: "https://evil.example" }), 403);
-  assert.equal(await ask(server.port, { Host: host, "X-Forwarded-For": "1.2.3.4" }), 403); assert.equal(await ask(server.port, { Host: host }, "/other"), 404);
+  assert.equal(await ask(server.port, { Host: host, "X-Forwarded-For": "1.2.3.4" }), 403);
+  for (const h of ["Via", "X-Forwarded-Proto", "X-Forwarded-Anything", "Forwarded", "CF-Ray"]) assert.equal(await ask(server.port, { Host: host, [h]: "x" }), 403, h);
+  assert.equal(await ask(server.port, { Host: host }, "/other"), 404);
   assert.equal(await ask(locked.port, { Host: "cut.example.com" }), 401); assert.equal(await ask(locked.port, { Host: "cut.example.com", Authorization: "Bearer wrong" }), 401);
   assert.equal(await ask(locked.port, { Host: "cut.example.com", ...auth, "X-Forwarded-For": "1.2.3.4" }), 200); assert.equal(await ask(locked.port, { Host: `127.0.0.1:${locked.port}` }), 401); assert.equal(await ask(locked.port, { Host: "other.example.com", ...auth }), 403);
+  // Guessing is slow and narrow; the holder of the token never waits.
+  const from = performance.now(), wrong = Array.from({ length: 30 }, () => ask(locked.port, { Host: "cut.example.com", Authorization: "Bearer guess" }).then((s) => [s, performance.now() - from] as const));
+  assert.equal(await ask(locked.port, { Host: "cut.example.com", ...auth }), 200);
+  const answers = await Promise.all(wrong); assert.ok(answers.some(([s]) => s === 429)); assert.ok(answers.filter(([s]) => s === 401).every(([, ms]) => ms >= 45));
   await assert.rejects(serveHttp({ port: 0, allowHosts: ["a.example.com"] }), /needs a token/);
 });
 

@@ -164,6 +164,8 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
 
   const send = (event: string, data: unknown) => { for (const s of streams) s.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
   const changed = (projects: string[]) => send("change", { projects } satisfies ChangeEvent);
+  /** Only a render's state moved, so the app need not load the version again. */
+  const progressed = (projects: string[]) => send("progress", { projects } satisfies ChangeEvent);
   const rendering = (p: string, o: string, n: number): RenderState | undefined => {
     const jobId = renders.get(key(p, o, n));
     if (!jobId) return undefined;
@@ -173,11 +175,11 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
   let ticker: NodeJS.Timeout | undefined, last = "";
   const track: Studio["trackRender"] = ({ projectId, outputId, version }, job) => {
     renders.set(key(projectId, outputId, version), job.id);
-    changed([projectId]);
+    progressed([projectId]);
     ticker ??= setInterval(() => {
       const states = [...renders].map(([k, id]) => { const j = getJob(id); return { k, status: j.status, p: Math.round(j.progress * 100), stage: j.stage }; });
       const now = JSON.stringify(states);
-      if (now !== last) { last = now; changed([...new Set(states.map((s) => s.k.split("/")[0]!))]); }
+      if (now !== last) { last = now; progressed([...new Set(states.map((s) => s.k.split("/")[0]!))]); }
       if (states.every((s) => s.status !== "queued" && s.status !== "running")) { clearInterval(ticker); ticker = undefined; }
     }, 400);
   };
@@ -236,6 +238,7 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
         const next: Note = { ...rest, ...span(patch.start ?? start, patch.end === undefined ? end : patch.end) };
         if (patch.text) next.text = patch.text;
         if (patch.rect === null) delete next.rect; else if (patch.rect) next.rect = patch.rect;
+        if (["text", "start", "end", "rect"].some((k) => JSON.stringify(next[k as keyof Note]) !== JSON.stringify(old[k as keyof Note]))) next.editedAt = new Date().toISOString();
         if (patch.status) { next.status = patch.status; if (patch.status === "open") delete next.addressedIn; }
         result = next;
         return all.map((x) => x === old ? next : x);

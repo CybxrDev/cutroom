@@ -1,5 +1,5 @@
 /** Small preview pictures from rendered videos, kept in memory and made one at a time. */
-import { FFMPEG, run } from "../core/ffmpeg.ts";
+import { FFMPEG, run, SAFE_INPUT } from "../core/ffmpeg.ts";
 import type { RenderFile } from "./view.ts";
 
 const cache = new Map<string, Promise<Buffer>>();
@@ -19,9 +19,9 @@ function cached(key: string, args: string[]): Promise<Buffer> {
 const id = (f: RenderFile) => `${f.path}:${f.mtimeMs}:${f.size}`;
 
 export const poster = (f: RenderFile, duration: number) =>
-  cached(`poster:${id(f)}`, ["-ss", String(Math.min(1, duration / 3)), "-i", f.path, "-frames:v", "1", "-vf", "scale=-2:192", "-q:v", "4"]);
+  cached(`poster:${id(f)}`, ["-ss", String(Math.min(1, duration / 3)), ...SAFE_INPUT, "-i", f.path, "-frames:v", "1", "-vf", "scale=-2:192", "-q:v", "4"]);
 
 /** Evenly spaced frames in one grid. Long videos decode key frames only. */
 export const strip = (f: RenderFile, duration: number, s: { count: number; columns: number; rows: number }) =>
-  cached(`strip:${id(f)}:${s.count}`, [...(duration > 180 ? ["-skip_frame", "nokey"] : []), "-i", f.path, "-an",
+  cached(`strip:${id(f)}:${s.count}`, [...(duration > 180 ? ["-skip_frame", "nokey"] : []), ...SAFE_INPUT, "-i", f.path, "-an",
     "-vf", `fps=${s.count}/${duration.toFixed(4)},scale=-2:96,tile=${s.columns}x${s.rows}`, "-frames:v", "1", "-q:v", "5"]);

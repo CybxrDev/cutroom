@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "./server.ts";
 
 export const HTTP_PORT = 4748;
-export type HttpOptions = { port?: number; /** Extra host names, for a tunnel. They need a token. */ allowHosts?: string[]; token?: string | undefined };
+export type HttpOptions = { port?: number; /** Extra host names, for a tunnel. They need a token. */ allowHosts?: string[]; token?: string | undefined; /** Milliseconds before a wrong token is answered. */ failDelay?: number };
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
 export async function serveHttp(o: HttpOptions = {}): Promise<{ url: string; port: number; close: () => Promise<void> }> {
@@ -20,16 +20,23 @@ export async function serveHttp(o: HttpOptions = {}): Promise<{ url: string; por
     res.writeHead(status, { "Content-Type": "application/json", ...headers });
     res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message }, id: null }));
   };
+  let waiting = 0;
+  /** A wrong token is answered late, and only a few at a time, so guessing gets nowhere. A right one is never slowed. */
+  const late = (answer: () => void) => { waiting++; setTimeout(() => { waiting--; answer(); }, o.failDelay ?? 1000); };
   const guard = (req: IncomingMessage, res: ServerResponse, port: number): boolean => {
     const local = ["127.0.0.1", "localhost", "[::1]"].map((h) => `${h}:${port}`), host = req.headers.host?.toLowerCase() ?? "", { origin } = req.headers;
     const stop = (status: number, message: string, headers?: Record<string, string>) => { refuse(res, status, message, headers); return false; };
     if (!local.includes(host) && !extra.includes(host)) return stop(403, "This host name is not allowed. Start with: cutroom http --allow-host NAME");
     if (origin !== undefined && !local.some((h) => origin === `http://${h}`) && !extra.some((h) => origin === `https://${h}`)) return stop(403, "Requests from other sites are not allowed.");
     // A tunnel may rewrite Host to localhost. Without a token such a request must not pass as local.
-    if (!wanted && ["x-forwarded-for", "x-forwarded-host", "forwarded", "cf-connecting-ip", "x-real-ip"].some((h) => req.headers[h] !== undefined)) return stop(403, "Requests through a tunnel or proxy need a token. Set CUTROOM_TOKEN and --allow-host.");
+    if (!wanted && Object.keys(req.headers).some((h) => /^(via|forwarded|x-forwarded-.*|x-real-ip|cf-.*|true-client-ip)$/.test(h))) return stop(403, "Requests through a tunnel or proxy need a token. Set CUTROOM_TOKEN and --allow-host.");
     if (wanted) {
       const given = /^Bearer (.+)$/i.exec(req.headers.authorization ?? "")?.[1];
-      if (!given || !timingSafeEqual(digest(given), wanted)) return stop(401, "A valid bearer token is needed.", { "WWW-Authenticate": "Bearer" });
+      if (!given || !timingSafeEqual(digest(given), wanted)) {
+        if (waiting >= 20) return stop(429, "Too many attempts with a wrong token. Wait a moment.", { "Retry-After": "5" });
+        late(() => { if (!res.destroyed) refuse(res, 401, "A valid bearer token is needed.", { "WWW-Authenticate": "Bearer" }); });
+        return false;
+      }
     }
     return true;
   };

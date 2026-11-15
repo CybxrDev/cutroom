@@ -79,7 +79,13 @@ export CUTROOM_TOKEN="$(openssl rand -hex 32)"
 cutroom http --allow-host your-name.example.com
 ```
 
-Cutroom refuses to start with `--allow-host` unless a token is set, and refuses requests that came through a proxy without one. This suits clients that can send `Authorization: Bearer <token>`. OpenAI's documentation offers OAuth or no authentication for ChatGPT and does not mention bearer tokens, so this way probably does not work there. Do not remove the token to make it work: whoever finds the address could then read your footage and import files from your computer.
+Cutroom refuses to start with `--allow-host` unless a token is set, and refuses requests that came through a proxy without one. This suits clients that can send `Authorization: Bearer <token>`. A wrong token is answered slowly. OpenAI's documentation offers OAuth or no authentication for ChatGPT and does not mention bearer tokens, so this way probably does not work there. Do not remove the token to make it work: whoever finds the address could then read your footage and import files from your computer.
+
+### What the token protects
+
+Whoever holds the token can do everything your assistant can: read your projects, transcripts and notes, look at frames of any footage, import any media file your user account can read, download files into your projects, start renders, and change edits, rules and your library. There is no read-only token and no list of who used it. Treat it like a password: do not paste it into a chat or commit it, and restart `cutroom http` with a new one if it may have leaked.
+
+Never point a tunnel or proxy at Cutroom without a token. Cutroom refuses requests that show signs of a proxy, but a tunnel that passes only raw connections leaves no sign, and then anyone with the address would have that access.
 
 ## Settings
 

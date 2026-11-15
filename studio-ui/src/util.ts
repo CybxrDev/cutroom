@@ -21,7 +21,8 @@ export function sameMoment(from: VersionView, to: VersionView, t: number): numbe
   if (!c) return undefined;
   const source = c.in + (t - c.start) * c.speed;
   const hits = to.clips.filter((x) => x.mediaId === c.mediaId && source >= x.in - 1e-6 && source < x.out);
-  const hit = hits.find((x) => x.id === c.id) ?? hits[0];
+  const whole = (id: string) => id.replace(/_\d+$/, "");
+  const hit = hits.find((x) => x.id === c.id) ?? hits.find((x) => whole(x.id) === whole(c.id)) ?? hits[0];
   return hit && clamp(hit.start + (source - hit.in) / hit.speed, hit.start, hit.end);
 }
 /** Like sameMoment, but moves on to the next surviving moment, then back to the previous one. */

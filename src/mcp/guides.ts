@@ -1,9 +1,12 @@
 /** Rules the caller must follow, and editing guides for kinds of content. Guides are Markdown files in library/rules. */
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { libraryDirs, userLibrary } from "../core/paths.ts";
+import { z } from "zod";
+import { home, libraryDirs, userLibrary } from "../core/paths.ts";
 import type { Project } from "../core/schema.ts";
-import { serialize } from "../core/store.ts";
+import { readJson, serialize, writeJson } from "../core/store.ts";
+import { inside } from "../scenes/library.ts";
+import { oneLine } from "./text.ts";
 
 /** The user's rules for every project, one per line. */
 const ALWAYS = "always";
@@ -16,9 +19,12 @@ export async function guides(): Promise<Guide[]> {
   for (const dir of libraryDirs("rules")) for (const name of (await readdir(dir).catch(() => [] as string[])).sort()) {
     const id = name.replace(/\.md$/, "");
     if (id === name || found.has(id) || id === ALWAYS || id.toLowerCase() === "readme") continue;
-    const raw = (await readFile(join(dir, name), "utf8")).replace(/^---\n[\s\S]*?\n---\n/, "").trim(), lines = raw.split("\n").filter((l) => l.trim());
+    // A link could pass off any file on this computer as a guide.
+    const file = await inside(dir, name);
+    if (!file) continue;
+    const raw = (await readFile(file, "utf8")).replace(/^---\n[\s\S]*?\n---\n/, "").trim(), lines = raw.split("\n").filter((l) => l.trim());
     const title = lines[0]?.replace(/^#+\s*/, "") ?? id, next = lines[1] && !/^[#*\-|\d]/.test(lines[1]) ? ` - ${lines[1]}` : "";
-    found.set(id, { id, about: `${title}${next}`.slice(0, 160), text: raw });
+    found.set(id, { id, about: oneLine(`${title}${next}`, 160), text: raw });
   }
   return [...found.values()];
 }
@@ -34,7 +40,18 @@ export const changeAlways = (change: (rules: string[]) => string[]) => serialize
   await writeFile(`${alwaysFile()}.tmp`, rules.map((r) => `- ${r}\n`).join(""));
   await rename(`${alwaysFile()}.tmp`, alwaysFile());
 });
-export const projectRules = (p: Project) => p.rules.filter((r) => !r.startsWith(PICKED));
+/** Rules the user gave on this computer, by project. Kept outside the project folder, so a folder from someone else cannot bring rules that pass as the user's. */
+const Stated = z.record(z.string(), z.array(z.string()));
+const statedFile = () => join(home(), "stated-rules.json");
+export const changeStated = (id: string, change: (rules: string[]) => string[]) => serialize("stated-rules", async () => {
+  const all = await readJson(statedFile(), Stated) ?? {};
+  await writeJson(statedFile(), { ...all, [id]: [...new Set(change(all[id] ?? []))] });
+});
+/** A project's rules: the user's own, and those that only its folder claims. */
+export async function projectRules(p: Project): Promise<{ own: string[]; claimed: string[] }> {
+  const stated = new Set((await readJson(statedFile(), Stated).catch(() => undefined))?.[p.id]), rules = p.rules.filter((r) => !r.startsWith(PICKED));
+  return { own: rules.filter((r) => stated.has(r)), claimed: rules.filter((r) => !stated.has(r)) };
+}
 export const pickGuide = (rules: string[], id: string) => [...rules.filter((r) => !r.startsWith(PICKED)), `${PICKED}${id}`];
 
 /** The guide the user or caller picked, else the one whose name and title best match the project's title and footage. */

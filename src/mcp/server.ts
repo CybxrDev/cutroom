@@ -9,6 +9,7 @@ import { z } from "zod";
 import { REPO } from "../core/paths.ts";
 import { INSTRUCTIONS, promptArgs, PROMPTS } from "./prompts.ts";
 import { closeStudio } from "./studio.ts";
+import { cut } from "./text.ts";
 import { TOOLS } from "./tools.ts";
 import type { Tool } from "./tools.ts";
 import { stopAll } from "./work.ts";
@@ -56,7 +57,7 @@ export async function callTool(name: string, args: unknown): Promise<Result> {
   if (!t) throw new McpError(ErrorCode.InvalidParams, `There is no tool "${name}".`);
   const c = check(t, args);
   if ("problem" in c) return { content: [{ type: "text", text: c.problem }], isError: true };
-  try { return await t.run(c.data as never); } catch (e) { return { content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true }; }
+  try { return await t.run(c.data as never); } catch (e) { return { content: [{ type: "text", text: cut(e instanceof Error ? e.message : String(e), 4000) }], isError: true }; }
 }
 
 /** Results are text and pictures only. Codex shows a model nothing but structuredContent when a result has it, which would hide the pictures. */

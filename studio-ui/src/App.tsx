@@ -101,6 +101,7 @@ export function App() {
     const events = new EventSource("/api/events");
     let timer: ReturnType<typeof setTimeout> | undefined;
     events.addEventListener("hello", () => { clearTimeout(timer); timer = undefined; setOffline(false); loadLibrary(); loadNotes(); loadView(); });
+    events.addEventListener("progress", loadLibrary);
     events.addEventListener("change", (e) => {
       const { projects } = JSON.parse((e as MessageEvent<string>).data) as ChangeEvent;
       loadLibrary();

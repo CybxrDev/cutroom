@@ -4,6 +4,7 @@ import type { FSWatcher } from "node:fs";
 import { join, sep } from "node:path";
 import { home } from "../core/paths.ts";
 
+const SHOWN = /^(project\.json|outputs\/[^/]+\/[^/]+\.json|analysis\/[^/]+\/transcript\.json)$/;
 export function watchProjects(onChange: (projectIds: string[]) => void): () => void {
   const root = join(home(), "projects");
   const pending = new Set<string>();
@@ -20,9 +21,9 @@ export function watchProjects(onChange: (projectIds: string[]) => void): () => v
       mkdirSync(root, { recursive: true });
       watcher = watch(root, { recursive: true }, (_event, name) => {
         if (!name) return mark("*");
-        const parts = name.toString().split(sep), last = parts.at(-1)!;
-        // A folder event covers a project being added or removed. Media and temp files are noise.
-        if (parts.length === 1 || last.endsWith(".json")) mark(parts[0]!);
+        const parts = name.toString().split(sep);
+        // Only what the app shows: a project coming or going, its file, versions, notes and transcripts. A render writes many other files.
+        if (parts.length === 1 || SHOWN.test(parts.slice(1).join("/"))) mark(parts[0]!);
       });
       watcher.on("error", again);
     } catch { again(); }

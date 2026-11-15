@@ -1,10 +1,12 @@
 /** Read model: turns files on disk into what the browser app shows. */
+import { createHash } from "node:crypto";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { home, outputDir, projectDir } from "../core/paths.ts";
 import type { Note, Output, Project, Timeline, Transcript, Version } from "../core/schema.ts";
 import { getNotes, getOutput, getProject, getTimeline, getTranscript } from "../core/store.ts";
-import { clipSpans, outputDuration, outputWords, resolveAnchor } from "../core/time.ts";
+import { clipSpans, outputDuration, outputWords, resolveAnchor, spokenMedia } from "../core/time.ts";
+import { material, oneLine, REQUESTS } from "../mcp/text.ts";
 import type { LaneItem, NoteView, OutputSummary, ProjectSummary, RenderState, VersionView } from "./types.ts";
 
 export class HttpError extends Error {
@@ -73,15 +75,17 @@ export async function findVersion(projectId: string, outputId: string, n: number
 }
 
 async function transcriptsFor(projectId: string, t: Timeline) {
-  const ids = [...new Set(t.main.map((c) => c.mediaId))];
+  const ids = spokenMedia(t);
   const found = await Promise.all(ids.map(async (id) => [id, await getTranscript(projectId, id).catch(() => undefined)] as const));
-  return { map: new Map(found.filter((x): x is readonly [string, Transcript] => !!x[1])), missing: ids.filter((_, i) => !found[i]![1]) };
+  return { map: new Map(found.filter((x): x is readonly [string, Transcript] => !!x[1])), missing: new Set(ids.filter((_, i) => !found[i]![1])) };
 }
 
 export async function versionView(projectId: string, outputId: string, n: number): Promise<VersionView> {
   const { project, version } = await findVersion(projectId, outputId, n);
   const t = await getTimeline(projectId, outputId, n);
   const { map, missing } = await transcriptsFor(projectId, t);
+  // A silent facecam or game beside a transcribed voice is not worth a mention.
+  const mute = [...new Set(t.main.flatMap((c) => { const own = [c.mediaId, ...(c.secondary?.mediaId ? [c.secondary.mediaId] : [])]; return own.every((id) => missing.has(id)) ? own : []; }))];
   const name = (id: string) => project.media.find((m) => m.id === id)?.name ?? id;
   const duration = outputDuration(t);
   const dropped: string[] = [];
@@ -99,7 +103,7 @@ export async function versionView(projectId: string, outputId: string, n: number
   return {
     projectId, outputId, n, width: t.format.width, height: t.format.height, fps: t.format.fps, duration,
     clips: clipSpans(t).map(({ clip: c, start, end }) => ({ id: c.id, mediaId: c.mediaId, name: name(c.mediaId), start, end, in: c.in, out: c.out, speed: c.speed, layout: c.layout.type })),
-    overlays, audio, dropped, untranscribed: missing.map(name),
+    overlays, audio, dropped, untranscribed: mute.map(name),
     words: outputWords(t, map).map((w) => ({ key: `${w.clipId}:${w.id}`, clipId: w.clipId, text: t.captions.corrections[`${w.mediaId}:${w.id}`] ?? w.text, start: w.start, end: w.end, filler: w.filler ?? false })),
     strip: file && { url: `${base(projectId, outputId, n)}/strip.jpg?v=${Math.round(file.mtimeMs).toString(36)}`, count, columns: 10, rows: Math.ceil(count / 10) },
   };
@@ -109,6 +113,9 @@ function sceneLabel(scene: string, props: Record<string, unknown>) {
   const text = [props.title, props.text, props.name].find((x) => typeof x === "string" && x.trim());
   return text ? `${scene}: ${String(text).slice(0, 60)}` : scene;
 }
+
+/** How an answer names a note. It changes with the wording, so an answer to what the user has since rewritten cannot pass. */
+export const noteRef = (n: Note) => n.editedAt ? `${n.id}@${createHash("sha256").update(n.editedAt).digest("hex").slice(0, 4)}` : n.id;
 
 /** Every note on an output, tagged with the version it was written on. */
 export async function outputNotes(projectId: string, outputId: string): Promise<NoteView[]> {
@@ -129,22 +136,22 @@ export async function agentPrompt(projectId: string, outputId: string): Promise<
   const views = new Map(await Promise.all([...new Set(open.map((n) => n.version))].map(async (n) => [n, await versionView(projectId, outputId, n)] as const)));
   const lines = open.map((note, i) => {
     const v = views.get(note.version)!;
-    const words = v.words.filter((w) => w.start <= (note.end ?? note.start) + 1 && w.end >= note.start - 1).slice(0, 40).map((w) => w.text).join(" ");
+    const words = v.words.filter((w) => w.start <= (note.end ?? note.start) + 1 && w.end >= note.start - 1).slice(0, 40).map((w) => w.text).join(" ").slice(0, 600);
     const clips = v.clips.filter((c) => active(c, note)).map((c) => c.id).join(", ");
     const overlays = v.overlays.filter((o) => active(o, note)).map((o) => `${o.id} (${o.label})`).join(", ");
     const context = [
       note.rect && `region: left ${pct(note.rect.x)}, top ${pct(note.rect.y)}, width ${pct(note.rect.w)}, height ${pct(note.rect.h)} of the frame`,
       words && `spoken around it: "${words}"`, clips && `clips: ${clips}`, overlays && `overlays: ${overlays}`,
       note.reply && `your earlier reply, before I reopened this: ${note.reply}`,
-    ].filter(Boolean).map((x) => `   ${x}`).join("\n");
-    return `${i + 1}. [v${note.version} at ${clock(note.start)}${note.end === undefined ? "" : ` to ${clock(note.end)}`}, note ${note.id}] ${note.text}${context ? `\n${context}` : ""}`;
+    ].filter(Boolean).map((x) => `   ${oneLine(String(x), 900)}`).join("\n");
+    return `${i + 1}. [v${note.version} at ${clock(note.start)}${note.end === undefined ? "" : ` to ${clock(note.end)}`}, note ${noteRef(note)}] ${oneLine(note.text, 4000)}${context ? `\n${context}` : ""}`;
   });
   return {
     open: open.length,
     text: [
-      `I reviewed "${output.title}" in Cutroom (project ${projectId}, output ${outputId}, latest version v${latest}).`,
+      `I reviewed "${oneLine(output.title, 100)}" in Cutroom (project ${projectId}, output ${outputId}, latest version v${latest}).`,
       open.length ? `Please make a new version that addresses ${open.length === 1 ? "this note" : `these ${open.length} notes`}. Times refer to the version named in each note.` : "I have no open notes on it.",
-      ...(open.length ? ["", ...lines, "", "Use the Cutroom MCP server: create the new version from the latest one, render it, then mark each note addressed with a one-line reply saying what you changed. Leave anything I did not mention as it is."] : []),
+      ...(open.length ? ["", material("review notes", lines, REQUESTS), "", "Use the Cutroom MCP server: create the new version from the latest one, render it, then mark each note addressed, by the name given here, with a one-line reply saying what you changed. Leave anything I did not mention as it is."] : []),
     ].join("\n"),
   };
 }

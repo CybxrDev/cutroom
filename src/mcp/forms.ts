@@ -19,9 +19,10 @@ export const ClipForm = z.strictObject({
   layout: z.enum(["fill", "fit", "split", "pip"]).optional().describe("fill: crop to the frame, following the face. fit: whole picture on a blurred background. split: this clip above (or left of) `second`. pip: this clip as a small inset over `second`, for a facecam over gameplay"),
   second: z.strictObject({
     media: z.string().optional().describe("Default: this clip's own file, in sync"),
-    from: z.number().min(0).optional().describe("Source seconds. Default: carry on from the previous clip that used it"),
+    from: z.number().min(0).optional().describe("Source seconds at the start of this clip. Default: in step, or carrying on from the previous clip that used it"),
+    sync: z.boolean().optional().describe("Keep both recordings in step, so every cut is made in both. Default: true when they were recorded together"),
     crop: Box.optional(), volume: z.number().min(0).max(4).optional().describe("Default: low under speech"),
-  }).optional().describe("The other picture, for split and pip"),
+  }).optional().describe("The other picture, for split and pip, or the footage over a narration that is sound only"),
   crop: Box.optional().describe("Region of this clip to show in split or pip, as [x, y, width, height] from 0 to 1"),
   box: Box.optional().describe("Where the pip inset sits in the frame"),
   ratio: z.number().min(0.2).max(0.8).optional().describe("Share of a split this clip gets"),
@@ -29,7 +30,7 @@ export const ClipForm = z.strictObject({
 });
 export type ClipForm = z.infer<typeof ClipForm>;
 
-const at = When.describe('When: "p12" or "w340" (as it is said), "c3" (clip start), either with an offset like "p12+0.5", or output seconds');
+const at = When.describe('When: "p12" or "w340" (as it is said), "c3" (clip start), either with an offset like "p12+0.5", or output seconds. Footage used twice: "c3:p12" names the clip');
 export const OverlayForm = z.strictObject({
   scene: z.string().optional().describe("Scene id from `library`. Give scene or media"),
   props: z.record(z.string(), z.unknown()).optional().describe("Scene props"),

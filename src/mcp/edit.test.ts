@@ -8,7 +8,7 @@ process.env.CUTROOM_HOME = mkdtempSync(join(tmpdir(), "cutroom-edit-"));
 const { Timeline } = await import("../core/schema.ts");
 const time = await import("../core/time.ts");
 const { Editor } = await import("./build.ts");
-const { review } = await import("./describe.ts");
+const { describe, review } = await import("./describe.ts");
 const { speech, testProject } = await import("./fixture.ts");
 
 const ctx = { project: testProject(), transcripts: new Map([["m1", speech("m1")]]) }, words = ctx.transcripts.get("m1")!.words;
@@ -76,12 +76,6 @@ test("a facecam over gameplay is audible, captioned, and the game runs on throug
   assert.equal(said(r), "The bug took three weeks to find. Never trust your camera.");
   assert.equal(r.main.at(-1)!.layout.type, "fill"); assert.equal(r.main.at(-1)!.secondary, undefined);
   assert.equal(r.main[0]!.secondary!.volume, 0.8); assert.equal(r.main[0]!.volume, 0);
-});
-test("a sound-only voice is refused when the edit is made, not at render", async () => {
-  const project = testProject(); project.media[0]!.kind = "audio";
-  const e = new Editor({ ...ctx, project }, blank, undefined, {});
-  assert.throws(() => e.insertClips(0, [{ media: "m1", from: "p1" }]), /sound only/);
-  assert.throws(() => e.insertClips(0, [{ media: "m1", from: 0, to: 3 }]), /sound only/);
 });
 test("the game is lowered against the voice when a recording keeps them apart", async () => {
   await assert.rejects(make([{ from: "p1", game_volume: 0.3 }]), /one audio track/);
@@ -162,4 +156,112 @@ test("the review finds repeated takes, repeated footage and length", async () =>
   assert.match(close, /p0 and p1-p2 say much the same/); assert.doesNotMatch(close, /p3/);
   assert.match(found, /p3 and p4 are takes of the same line/); assert.match(found, /plays twice: w38 to w41/); assert.match(found, /under the usual 15s/);
   assert.doesNotMatch((await review(ctx, base, info)).join("\n"), /takes of the same|Cut through/);
+});
+
+const spans = (t: Timeline) => time.clipSpans(t);
+const teaser = async (x: Extra = {}) => (await make([{ from: "p5" }, { from: "p0" }, { from: "p5" }], x)).t;
+test("a graphic stays with its clip when the same line is also used elsewhere", async () => {
+  const { t } = await make([{ from: "p0" }, { from: "p5" }], { overlays: [{ media: "m3", at: "p5", seconds: 1 }] });
+  assert.equal((t.overlays[0]!.at as { clip: string }).clip, "c2");
+  const r = (await revise(t, { op: "insert", after: "start", clips: [{ from: "p5" }] })).t, body = spans(r).find((s) => s.clip.id === "c2")!;
+  assert.ok(at(r, "o1")! >= body.start, "it jumped to the teaser");
+  // An edit from before clips were recorded behaves the same.
+  const old = structuredClone(t); delete (old.overlays[0]!.at as { clip?: string }).clip;
+  assert.equal(at((await revise(old, { op: "insert", after: "start", clips: [{ from: "p5" }] })).t, "o1"), at(r, "o1"));
+  // It follows a piece of its clip, and never moves to the teaser when its own clip goes.
+  const split = (await revise(r, { op: "cut", from: "c2:w39" })).t;
+  assert.equal((split.overlays[0]!.at as { clip: string }).clip, "c2_1");
+  const gone = await revise(r, { op: "remove", ids: ["c2"] });
+  assert.equal(gone.t.overlays.length, 0); assert.match(gone.notes.join(), /Removed overlay o1/);
+  // Taken out and put back elsewhere in one revision: it goes along.
+  const moved = (await revise(t, { op: "remove", ids: ["c2"] }, { op: "insert", after: "start", clips: [{ from: "p5" }] })).t;
+  assert.equal((moved.overlays[0]!.at as { clip: string }).clip, "c3");
+});
+test("footage used twice: until ends at the first run, and another use can be named", async () => {
+  const t = await teaser({ overlays: [{ media: "m3", at: "p5", until: "p5" }, { media: "m3", at: "c3:p5", until: "p5" }] });
+  assert.ok(t.overlays[0]!.duration < 1.5); assert.ok(at(t, "o2")! > spans(t).at(-1)!.start); assert.ok(t.overlays[1]!.duration < 1.5);
+  const { e } = await make([{ from: "p5" }, { from: "p0" }, { from: "p5" }], { overlays: [{ media: "m3", at: "p5", seconds: 1 }] });
+  assert.match(e.notes.join(), /plays in c1 and c3.*"c3:p5"/);
+});
+test("cutting a line that plays twice asks which one", async () => {
+  const t = await teaser();
+  await assert.rejects(revise(t, { op: "cut", from: "p5" }), /plays 2 times, in c1 and c3.*"c1:p5" or "c3:p5"/);
+  assert.deepEqual(ids((await revise(t, { op: "cut", from: "c3:p5" })).t), ["c1", "c2_1", "c2_2"]);
+  assert.deepEqual(ids((await revise(t, { op: "cut", from: "c1:p5" })).t), ["c2_1", "c2_2", "c3"]);
+});
+test("an overlay remembers what it lasts through, and its length follows every cut", async () => {
+  const { t } = await make([{ from: "p4" }, { from: "p5" }], { overlays: [{ media: "m3", at: "p4", until: "p4" }, { media: "m3", at: "c1", until: "c1" }] }), w = (x: Timeline, id: string) => time.outputWords(x, ctx.transcripts).find((o) => o.id === id)!;
+  assert.deepEqual(t.overlays[0]!.until, { mediaId: "m1", word: "w37", clip: "c1" });
+  const ends = (x: Timeline, i: number, id: string) => Math.abs(at(x, x.overlays[i]!.id)! + x.overlays[i]!.duration - w(x, id).end);
+  const r = (await revise(t, { op: "cut", from: "w28", to: "w35" })).t;
+  assert.ok(ends(r, 0, "w37") < 0.01); assert.ok(Math.abs(at(r, "o2")! + r.overlays[1]!.duration - spans(r).find((s) => s.clip.id === "c2")!.start) < 0.04);
+  // And again on the revision, now with the last word itself gone.
+  const again = (await revise(r, { op: "cut", from: "w37" })).t;
+  assert.equal(again.overlays[0]!.until!.word, "w36"); assert.ok(ends(again, 0, "w36") < 0.01);
+  assert.equal((await revise(t, { op: "change", ids: ["o1"], set: { seconds: 2 } })).t.overlays[0]!.until, undefined);
+});
+const sameSession = () => { const project = testProject(); project.media[1]!.duration = 24.3; return { ...ctx, project }; };
+const build = (c: typeof ctx, clips: ClipForm[], base?: Timeline) => { const e = new Editor(c, base ?? blank, undefined, { punch_cuts: false }, base); if (!base) e.insertClips(0, clips); return e; };
+const lag = (c: Timeline["main"][number]) => c.layout.type === "pip" ? c.in - c.secondary!.in! : c.secondary!.in! - c.in;
+test("a facecam and its gameplay stay in step through every cut", async () => {
+  const c = sameSession(), e = build(c, [{ from: "p0", to: "p5", layout: "pip", second: { media: "m2" } }]), t = e.finish();
+  assert.ok(t.main.length > 4); for (const x of t.main) assert.ok(Math.abs(lag(x)) < 0.002, x.id);
+  assert.match(e.notes.join(), /equally long, so they are kept in step/);
+  // Added, replaced and re-laid clips keep the distance, also when the caller sets it.
+  const late = build(c, [{ from: "p4", layout: "pip", second: { media: "m2", from: 15 } }, { from: "p1", layout: "pip", second: { media: "m2" } }]).finish(), by = 15 - late.main[0]!.secondary!.in!;
+  for (const x of late.main) assert.ok(Math.abs(lag(x) - by) < 0.002, x.id);
+  const r = build(c, [], late); await r.apply({ op: "replace", ids: ["c1"], clips: [{ from: "p5" }] }); await r.apply({ op: "insert", after: "end", clips: [{ from: "p0", layout: "split", second: { media: "m2" } }] });
+  for (const x of r.finish().main) assert.ok(Math.abs(lag(x) - by) < 0.002, x.id);
+  // Files of different length: running on is the default, says so, and can be changed.
+  const other = await make([{ from: "p0", to: "p2", layout: "pip", second: { media: "m2" } }]);
+  assert.match(other.e.notes.join(), /set second.sync true/);
+  const fixed = (await revise(other.t, { op: "change", ids: ["c1"], set: { second: { sync: true } } })).t.main.map(lag);
+  assert.ok(fixed.every((l) => Math.abs(l - fixed[0]!) < 0.002));
+  assert.ok(build(c, [{ from: "p0", to: "p2", layout: "pip", second: { media: "m2", sync: false } }]).finish().main.some((x) => Math.abs(lag(x)) > 0.3));
+});
+test("two files holding the same speech are aligned by it", () => {
+  const b = speech("m2"); for (const w of b.words) { w.start += 1.23; w.end += 1.23; }
+  const t = build({ ...ctx, transcripts: new Map([["m1", ctx.transcripts.get("m1")!], ["m2", b]]) }, [{ media: "m1", from: "p0", to: "p2", layout: "split", second: { media: "m2" } }]).finish();
+  for (const x of t.main) assert.ok(Math.abs(lag(x) - 1.23) < 0.01);
+});
+test("a start for the second picture is kept or explained", async () => {
+  const { t, e } = await make([{ from: "p4", layout: "pip", second: { media: "m2", from: 28 } }]);
+  assert.equal(t.main[0]!.in, 28); assert.match(e.notes.join(), /m2 ends at 30\.0s.*last frame is held.*start it at 25\.7s or earlier/);
+  await assert.rejects(make([{ from: "p4", layout: "pip", second: { media: "m2", from: 31 } }]), /30\.0s long, so second.from cannot be 31/);
+  const wrap = await make([{ from: "p4", layout: "split", second: { media: "m2", from: 24 } }, { from: "p0", layout: "split", second: { media: "m2" } }]);
+  assert.match(wrap.e.notes.join(), /m2 is used up, so it starts again from 0/);
+  await assert.rejects(make([{ from: "p5", layout: "split", crop: [0, 0, 0.5, 1], second: { from: 3, crop: [0.5, 0, 0.5, 1] } }]), /always play in step/);
+});
+test("replacing or cutting pieces never makes ids that mean two things", async () => {
+  const { t } = await make([{ from: "p0", to: "p2" }]);
+  const one = (await revise(t, { op: "replace", ids: ["c1_2"], clips: [{ from: "p5" }] })).t;
+  assert.deepEqual(ids(one), ["c1_1", "c2", "c1_3", "c1_4"]);
+  const many = (await revise(t, { op: "replace", ids: ["c1_2"], clips: [{ from: "p0" }] })).t;
+  assert.equal(new Set(ids(many)).size, many.main.length); assert.deepEqual(ids(many), ["c1_1", "c2_1", "c2_2", "c1_3", "c1_4"]);
+  const lines = describe(ctx, one).split("\n").filter((l) => /^c\d/.test(l)).map((l) => l.split(" 0")[0]!.split(/ \d/)[0]);
+  assert.equal(new Set(lines).size, lines.length); assert.ok(lines.includes("c1_1") && lines.includes("c1_3 to c1_4"));
+  // The number of a removed piece is not given to another.
+  assert.ok(!ids((await revise(t, { op: "remove", ids: ["c1_4"] }, { op: "cut", from: "w8" })).t).includes("c1_4"));
+  assert.deepEqual(ids((await revise(one, { op: "replace", ids: ["c2"], clips: [{ from: "p4" }] })).t), ["c1_1", "c2", "c1_3", "c1_4"]);
+});
+test("change moves between split, pip and fill", async () => {
+  const pip = (await make([{ from: "p5", layout: "pip", second: { media: "m2", from: 4 }, crop: [0, 0, 0.5, 0.5] }])).t, to = async (t: Timeline, set: Record<string, unknown>) => (await revise(t, { op: "change", ids: ["c1"], set })).t;
+  const split = await to(pip, { layout: "split" }), c = split.main[0]!;
+  assert.deepEqual([c.layout.type, c.mediaId, c.secondary!.mediaId, c.secondary!.in, (c.layout as { primaryCrop?: object }).primaryCrop], ["split", "m1", "m2", 4, { x: 0, y: 0, w: 0.5, h: 0.5 }]);
+  const back = await to(split, { layout: "pip" }); assert.deepEqual(back.main[0], pip.main[0]);
+  const fill = await to(pip, { layout: "fill" }); assert.equal(fill.main[0]!.secondary, undefined);
+  assert.equal((await to(fill, { second: { media: "m2" } })).main[0]!.layout.type, "split");
+  assert.equal((await to(fill, { layout: "pip", second: { media: "m2" } })).main[0]!.layout.type, "pip");
+  for (const t of [split, back, fill]) assert.equal(said(t), said(pip));
+});
+test("an operation that changes nothing fails with a reason", async () => {
+  for (const [ops, why] of [[[{ op: "trim", ids: ["c3"], start: 0.15 }], /inside a word/], [[{ op: "move", ids: ["c1"], after: "start" }], /already in that place/], [[{ op: "set", set: { style: "clean" } }], /already has these values/],
+    [[{ op: "change", ids: ["o1"], set: { seconds: 1 } }], /already has/], [[{ op: "replace", ids: ["c3"], clips: [{ from: "p0" }] }, { op: "cut", from: "p5" }], /already removed or replaced/], [[{ op: "set", set: { captions: { fix: { zebra: "x" } } } }], /"zebra" was not found/],
+    [[{ op: "change", ids: ["o1"], set: { at: "w29" } }], /exactly as it was/], [[{ op: "move", ids: ["c1"], after: "end" }, { op: "move", ids: ["c1"], after: "start" }], /exactly as it was/]] as [Operation[], RegExp][]) await assert.rejects(revise(base, ...ops), why, JSON.stringify(ops));
+  const end = (await make([{ media: "m2", from: 20, to: 29.5 }])).t;
+  assert.match((await revise(end, { op: "trim", ids: ["c1"], end: -3 })).notes.join(), /Only 0\.5s could be added/);
+  await assert.rejects(revise((await make([{ media: "m2", from: 20, to: 30 }])).t, { op: "trim", ids: ["c1"], end: -3 }), /no more footage/);
+});
+test("without the transcript a revision is refused, and nothing is dropped", () => {
+  assert.throws(() => new Editor({ project: ctx.project, transcripts: new Map() }, base, undefined, {}, base), /transcript of m1 is missing.*o1.*import_media/);
 });

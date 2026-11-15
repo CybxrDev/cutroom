@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { FFMPEG, run } from "../core/ffmpeg.ts";
+import { FFMPEG, run, SAFE_INPUT } from "../core/ffmpeg.ts";
 import { home } from "../core/paths.ts";
 import type { Rect } from "../core/schema.ts";
 import { captureAll } from "../render/capture.ts";
@@ -28,7 +28,7 @@ export const sheet = (frames: Frame[], size: { width: number; height: number }, 
     const draw = [`scale=${width}:${height}`, "setsar=1", ...(b ? [`drawbox=x=${Math.round(b.x * width)}:y=${Math.round(b.y * height)}:w=${Math.round(b.w * width)}:h=${Math.round(b.h * height)}:color=red:t=3`] : []), "format=rgb24", `drawtext=${FONT ? `fontfile='${FONT}':` : ""}text='${label}':fontsize=22:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=5:x=6:y=6`];
     const out = join(dir, `${String(i).padStart(3, "0")}.png`);
     for (const back of f.t === undefined ? [0] : [0, 0.15, 0.6]) {
-      await run(FFMPEG, ["-v", "error", "-nostdin", "-y", ...(f.t === undefined ? [] : ["-ss", String(Math.max(0, f.t - back))]), "-i", f.file, "-frames:v", "1", "-vf", draw.join(","), out], o);
+      await run(FFMPEG, ["-v", "error", "-nostdin", "-y", ...(f.t === undefined ? [] : ["-ss", String(Math.max(0, f.t - back))]), ...SAFE_INPUT, "-i", f.file, "-frames:v", "1", "-vf", draw.join(","), out], o);
       if (existsSync(out)) return;
     }
     throw new Error(`No picture at ${f.t}s.`);
