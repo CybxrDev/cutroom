@@ -24,7 +24,7 @@ import numpy as np
 REPO, REVISION = "hexgrad/Kokoro-82M", "f3ff3571791e39611d31c381e3a41a3af07b4987"
 SR = 24000
 FRAME = 600       # samples per step of the model's durations
-LONGEST = 300     # phonemes at once; the model takes 510 but hurries above 400
+LONGEST = 240     # phonemes at once: the model takes 510, but reads best at 100 to 200, and memory grows with length
 
 
 def progress(fraction):
@@ -98,7 +98,9 @@ def sound(model, phonemes, style, speed):
     spans = np.maximum(np.array(mx.round(spans)[0]).astype(int), 1)
     path = mx.array(np.repeat(np.eye(n, dtype=np.float32), spans, axis=1))[None]
     f0, energy = model.predictor.F0Ntrain(d.transpose(0, 2, 1) @ path, prosody)
-    audio = model.decoder(model.text_encoder(ids, length, mask) @ path, f0, energy, timbre)
+    text = model.text_encoder(ids, length, mask) @ path
+    mx.eval(text, f0, energy)
+    audio = model.decoder(text, f0, energy, timbre)
     return np.array(audio.squeeze(), dtype=np.float32), spans * FRAME
 
 
@@ -342,6 +344,9 @@ def speak(job_file, out_file):
     config, weights, voice = fetch(["config.json", "kokoro-v1_0.pth", f"voices/{job['voice']}.pt"])
     read = Reader(job["voice"][0] == "b", job.get("say", {}))
     parts = [read(line) for line in job["lines"]]
+    del read  # the dictionaries are not needed any more
+    # Freed memory goes back to the system: on a small Mac, what MLX would keep for later is needed elsewhere.
+    mx.set_cache_limit(64 << 20)
     model, style = load_model(config, weights), mx.array(tensors(voice))
     result, at = [], 0
     with open(out_file, "wb") as f:

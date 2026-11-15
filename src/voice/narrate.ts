@@ -31,6 +31,7 @@ const stateFile = (p: string, m: string) => join(analysisDir(p, m), "narration.j
 
 const Spoken = z.object({ lines: z.array(z.object({ start: z.number(), end: z.number(), words: z.array(z.tuple([z.number(), z.number()]).nullable()) })) });
 type Spoken = z.infer<typeof Spoken>;
+type Voiced = { sound: Buffer; spoken: Spoken; language: string };
 type Voicing = { voice: string; speed: number; say: Record<string, string> };
 
 export type NarrateOptions = Partial<Voicing> & { /** The whole script, one entry per line. */ script?: string[]; /** An existing narration to change. */ narration?: string; /** New text by line number, from 1. An empty text takes the line out. */ lines?: Record<string, string>; signal?: AbortSignal; report?: (progress: number, stage?: string) => void };
@@ -52,7 +53,7 @@ async function systemVoice(voice: string): Promise<string> {
   const known = [...(await run("/usr/bin/say", ["-v", "?"])).stdout.toString().matchAll(/^(.+?)\s+([a-z]{2,3}_\w+)\s+#/gm)].map((m) => ({ name: m[1]!.trim(), language: m[2]! }));
   if (!name) return "";
   const hit = known.find((v) => v.name.toLowerCase() === name.toLowerCase()) ?? known.find((v) => v.name.toLowerCase().startsWith(name.toLowerCase()));
-  if (!hit) throw new Error(`This Mac has no voice "${name}". It has: ${known.slice(0, 60).map((v) => `${v.name} [${v.language}]`).join(", ")}.`);
+  if (!hit) throw new Error(`This Mac has no voice "${name}". It has: ${known.filter((v) => !v.name.includes("(")).slice(0, 45).map((v) => `${v.name} [${v.language}]`).join(", ")}, among others.`);
   return hit.name;
 }
 async function checkVoice(voice: string, lines: string[]): Promise<string> {
@@ -65,7 +66,7 @@ async function checkVoice(voice: string, lines: string[]): Promise<string> {
 }
 
 /** Voices of macOS do not tell when they say each word, so the result is listened to like a recording, and the script laid over it. */
-async function bySystem(lines: string[], v: Voicing, dir: string, o: NarrateOptions): Promise<{ sound: Buffer; spoken: Spoken }> {
+async function bySystem(lines: string[], v: Voicing, dir: string, o: NarrateOptions): Promise<Voiced> {
   const name = v.voice.replace(/^say:?/, ""), parts: Buffer[] = [], starts: number[] = [], say = new Map(Object.entries(v.say).filter(([, s]) => !s.startsWith("/")).map(([w, s]) => [plain(w), s]));
   let at = 0;
   for (const [i, line] of lines.entries()) {
@@ -84,8 +85,8 @@ async function bySystem(lines: string[], v: Voicing, dir: string, o: NarrateOpti
   await writeFile(all, sound);
   await ffmpeg(["-f", "s16le", "-ar", String(RATE), "-ac", "1", "-i", all, "-ar", "16000", "-f", "s16le", pcm]);
   await writeFile(heardFile, JSON.stringify(await worker("audio", [pcm], { signal: o.signal })));
-  const { words: heard } = await worker<{ words: { text: string; start: number; end: number }[] }>("transcribe", [pcm, heardFile, "mlx-community/whisper-large-v3-turbo"], { signal: o.signal, onProgress: (f) => o.report?.(0.3 + 0.65 * f, "Finding when each word is said") });
-  return { sound, spoken: { lines: lines.map((line, i) => { const start = starts[i]!, end = (starts[i + 1] ?? at / RATE) - 1; return { start, end, words: laid(line.split(" "), heard.filter((w) => w.start >= start - 0.2 && w.start < end + 0.2), start + 0.06, end - 0.09) }; }) } };
+  const { words: heard, language } = await worker<{ language: string; words: { text: string; start: number; end: number }[] }>("transcribe", [pcm, heardFile, "mlx-community/whisper-large-v3-turbo"], { signal: o.signal, onProgress: (f) => o.report?.(0.3 + 0.65 * f, "Finding when each word is said") });
+  return { sound, language, spoken: { lines: lines.map((line, i) => { const start = starts[i]!, end = (starts[i + 1] ?? at / RATE) - 1; return { start, end, words: laid(line.split(" "), heard.filter((w) => w.start >= start - 0.2 && w.start < end + 0.2), start + 0.06, end - 0.09) }; }) } };
 }
 /** Times for written words from recognised ones. Words the recognizer missed share the time between their neighbours. */
 export function laid(script: string[], heard: { text: string; start: number; end: number }[], start: number, end: number): [number, number][] {
@@ -102,7 +103,7 @@ export function laid(script: string[], heard: { text: string; start: number; end
   return out as [number, number][];
 }
 
-async function speak(lines: string[], v: Voicing, o: NarrateOptions): Promise<{ sound: Buffer; spoken: Spoken }> {
+async function speak(lines: string[], v: Voicing, o: NarrateOptions): Promise<Voiced> {
   const dir = await mkdtemp(join(tmpdir(), "cutroom-voice-"));
   try {
     if (v.voice.startsWith("say")) return await bySystem(lines, v, dir, o);
@@ -110,7 +111,7 @@ async function speak(lines: string[], v: Voicing, o: NarrateOptions): Promise<{ 
     await writeFile(job, JSON.stringify({ ...v, lines }));
     o.report?.(0.02, "Loading the voice");
     const spoken = Spoken.parse(await worker("speak", [job, out], { signal: o.signal, onProgress: (f) => o.report?.(0.05 + 0.9 * f, "Speaking") }));
-    return { sound: await readFile(out), spoken };
+    return { sound: await readFile(out), spoken, language: "en" };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -202,7 +203,7 @@ async function make(projectId: string, o: NarrateOptions): Promise<Narrated> {
     const system = v.voice.startsWith("say");
     await updateProject(projectId, (x) => { getMedia(x, media!.id).attribution = { source: system ? "macOS voice" : `Kokoro-82M voice ${v.voice}`, license: system ? "not licensed for publishing: Apple allows its voices for personal, non-commercial use only" : "synthetic voice, free to publish (model Apache-2.0)", creditRequired: false }; });
   }
-  const { id } = media, transcript: Transcript = { mediaId: id, language: previous?.language ?? "en", model: v.voice.startsWith("say") ? "macos-say" : "kokoro-82m", words, phrases };
+  const { id } = media, transcript: Transcript = { mediaId: id, language: previous?.language ?? made?.language ?? "en", model: v.voice.startsWith("say") ? "macos-say" : "kokoro-82m", words, phrases };
   if (made || replaced.length) media = await writeSpoken(projectId, id, before ? save : async () => {}, transcript);
   await writeJson(stateFile(projectId, id), { ...v, lines: texts.map((text, i) => ({ text, phrase: have[i]! })), voiced: [...(old?.voiced ?? []), ...todo.map((x) => ({ key: keyOf(x.text, v), phrase: have[x.i]! }))] } satisfies State);
   return {
