@@ -42,7 +42,10 @@ export const Media = z.object({
 export const Layout = z.discriminatedUnion("type", [
   /** Cover the frame. focus "auto" follows the detected face, else centre. */
   z.object({ type: z.literal("fill"), focus: z.union([z.literal("auto"), z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) })]).default("auto") }),
-  z.object({ type: z.literal("fit"), background: z.enum(["blur", "style"]).default("blur") }),
+  z.object({ type: z.literal("fit"), background: z.enum(["blur", "style"]).default("blur"),
+    /** 0 shows the whole picture, 1 fills the frame; between them the picture is cropped part of the way, around focus. */
+    amount: z.number().min(0).max(1).default(0),
+    focus: z.union([z.literal("auto"), z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) })]).default("auto") }),
   /** Two sources stacked, or side by side in landscape. Crops are regions of each source. */
   z.object({ type: z.literal("split"), ratio: z.number().min(0.2).max(0.8).default(0.5), primaryCrop: Rect.optional(), secondaryCrop: Rect.optional() }),
   z.object({ type: z.literal("pip"), rect: Rect, primaryCrop: Rect.optional(), secondaryCrop: Rect.optional(), radius: z.number().min(0).max(0.5).default(0.08) }),
