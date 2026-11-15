@@ -8,6 +8,12 @@ dependencies = [
   "numpy",
   "onnxruntime>=1.20",
   "opencv-python-headless>=4.10,<5",
+  # Voice: the Kokoro network in MLX, and misaki for English pronunciation.
+  "kokoro-mlx==0.1.4",
+  "misaki==0.9.4",
+  "num2words>=0.5.14",
+  "spacy>=3.8.7,<3.9",
+  "en-core-web-sm",
 ]
 
 [tool.uv]
@@ -15,4 +21,14 @@ package = false
 python-preference = "managed"
 environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
 # mlx-whisper lists torch only for converting checkpoints, which we never do.
-override-dependencies = ["torch; sys_platform == 'never'"]
+# misaki's "en" extra brings espeak-ng and phonemizer, which are GPL-3. Unknown words go through worker/models/g2p instead.
+override-dependencies = [
+  "torch; sys_platform == 'never'",
+  "misaki==0.9.4",
+  "phonemizer-fork; sys_platform == 'never'",
+  "espeakng-loader; sys_platform == 'never'",
+  "soundfile; sys_platform == 'never'",
+]
+
+[tool.uv.sources]
+en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }

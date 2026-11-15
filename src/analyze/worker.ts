@@ -10,7 +10,9 @@ const PYTHON = join(DIR, ".venv/bin/python");
 const UV = ["/opt/homebrew/bin/uv", "/usr/local/bin/uv", join(homedir(), ".local/bin/uv"), join(homedir(), ".cargo/bin/uv")].find((f) => existsSync(f)) ?? "uv";
 
 let ready: Promise<void> | undefined;
-/** Creates or updates the locked Python environment. The first run downloads about 300MB. */
+/** Voice work has a program of its own; speech recognition and faces share the other. */
+const PROGRAM: Record<string, string> = { speak: "cutroom_voice.py", words: "cutroom_voice.py" };
+/** Creates or updates the locked Python environment. The first run downloads about 350MB. */
 export function setupWorker(): Promise<void> {
   ready ??= run(UV, ["sync", "--frozen", "--quiet", "--project", DIR]).then(() => {}, (e: unknown) => {
     ready = undefined;
@@ -22,7 +24,7 @@ export function setupWorker(): Promise<void> {
 export async function worker<T>(command: string, args: string[], o: { signal?: AbortSignal | undefined; onProgress?: (f: number) => void } = {}): Promise<T> {
   await setupWorker();
   try {
-    const { stdout } = await run(PYTHON, ["-I", join(DIR, "cutroom_worker.py"), command, ...args], {
+    const { stdout } = await run(PYTHON, ["-I", join(DIR, PROGRAM[command] ?? "cutroom_worker.py"), command, ...args], {
       ...(o.signal && { signal: o.signal }),
       onStderr: (line) => { const m = /^progress ([\d.]+)/.exec(line); if (m) o.onProgress?.(+m[1]!); },
     });

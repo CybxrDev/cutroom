@@ -77,12 +77,12 @@ function splitRestarts(line: Word[]): Word[][] {
 // ---------- takes ----------
 
 type Line = { words: string[]; whole: boolean; start: number; end: number };
-const weight = (w: string) => (STOP.has(w) ? 0.25 : 1);
+export const weight = (w: string) => (STOP.has(w) ? 0.25 : 1);
 const total = (ws: string[]) => ws.reduce((s, w) => s + weight(w), 0);
 const content = (ws: string[]) => ws.filter((w) => !STOP.has(w)).length;
 
 /** Speech recognition spells the same word differently between takes. */
-function same(a: string, b: string): boolean {
+export function same(a: string, b: string): boolean {
   if (a === b) return true;
   const long = Math.max(a.length, b.length), short = Math.min(a.length, b.length);
   if (short < 4 || long - short > 2) return false;

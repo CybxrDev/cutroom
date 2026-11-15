@@ -114,6 +114,21 @@ export async function refresh(projectId: string, mediaId: string): Promise<Media
   });
 }
 
+/** Changes a file that belongs to Cutroom, and its results with it, so that no other process takes the change for an outside one. */
+export async function extended(projectId: string, mediaId: string, write: () => Promise<void>, results: (media: Media) => Promise<void>): Promise<Media> {
+  const dir = analysisDir(projectId, mediaId);
+  return serialize(`stamp:${projectId}/${mediaId}`, async () => {
+    await write();
+    const { path } = getMedia(await getProject(projectId), mediaId), [{ duration }, s] = await Promise.all([probe(path), stat(path)]);
+    const media = getMedia(await updateProject(projectId, (p) => { getMedia(p, mediaId).duration = duration; }), mediaId);
+    await clear(dir);
+    await results(media);
+    await writeJson(join(dir, "source.json"), { cache: CACHE, size: s.size, modified: s.mtimeMs });
+    await rm(outdatedMark(projectId, mediaId), { force: true });
+    return media;
+  });
+}
+
 /** Registers a file, referenced in place. The same path returns the existing entry; a role given then replaces the old one. */
 export async function importMedia(projectId: string, path: string, role?: Media["role"]): Promise<Media> {
   await getProject(projectId);

@@ -10,7 +10,7 @@ import { getMedia, getTranscript, readJson, serialize, updateProject, writeJson 
 import { follow } from "./faces.ts";
 import { findHighlights } from "./highlights.ts";
 import { makeSheet, sheetTimes } from "./sheet.ts";
-import { outdatedMark, refresh } from "./import.ts";
+import { extended, outdatedMark, refresh } from "./import.ts";
 import { groupTakes, markFillers, toPhrases } from "./text.ts";
 import type { RawWord } from "./text.ts";
 import { Analysis } from "./types.ts";
@@ -18,7 +18,7 @@ import type { AnalyzeOptions, AnalyzeResult, ContactSheet, FaceTrack } from "./t
 import { extractSound, makeProxy, scaled, tracksOf } from "./video.ts";
 import { worker } from "./worker.ts";
 export { importMedia, probe, refresh } from "./import.ts";
-export { setupWorker } from "./worker.ts";
+export { setupWorker, worker } from "./worker.ts";
 export type { Analysis, AnalyzeOptions, AnalyzeResult, ContactSheet, FaceSample, FaceTrack } from "./types.ts";
 
 const Pairs = z.array(z.tuple([z.number(), z.number()]));
@@ -161,6 +161,20 @@ export async function analyzeMedia(projectId: string, mediaId: string, o: Analyz
     o.report?.(1, "Done");
     return { media, analysis, ...(transcript && { transcript }) };
   });
+}
+
+/**
+ * For sound Cutroom made itself, whose words are known. `write` puts the new file in place; what was in it before must stay where it was, so that
+ * word ids and earlier edits keep their meaning. Then the transcript given here is the file's transcript, and nothing is left to analyze.
+ */
+export async function writeSpoken(projectId: string, mediaId: string, write: () => Promise<void>, transcript: Transcript): Promise<Media> {
+  const dir = analysisDir(projectId, mediaId), speech = transcript.phrases.map((p): [number, number] => [p.start, p.end]).sort((a, b) => a[0] - b[0]);
+  return serialize(`analyze:${projectId}/${mediaId}`, () => extended(projectId, mediaId, write, async (media) => {
+    const silences = [0, ...speech.map(([, end]) => end)].map((end, i): [number, number] => [end, speech[i]?.[0] ?? media.duration]).filter(([a, b]) => b - a >= 0.3);
+    await writeJson(soundFile(dir, 0), Sound.parse({ speech, silences, loudness: [] }));
+    await writeJson(join(dir, "transcript.json"), Transcript.parse(transcript));
+    await writeJson(join(dir, "analysis.json"), Analysis.parse({ mediaId, duration: media.duration, silences: silences.map(range), speech: speech.map(range), shots: [], highlights: [], warnings: [] }));
+  }));
 }
 
 /** Cached result, or undefined when analyzeMedia has not finished or another voiceTrack was chosen since. */
