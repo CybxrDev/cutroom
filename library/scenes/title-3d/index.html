@@ -1,0 +1,36 @@
+<script type="module">
+  import { stage, clamp } from "stage";
+  const LIGHT = { room: "warm", island: "day", classroom: "day", rooftop: "warm", machines: "night", studio: "studio", grid: "stage" };
+  let s;
+  window.scene = {
+    async mount(input) {
+      const p = input.props;
+      s = await stage(input, { set: p.set, look: p.light === "auto" ? LIGHT[p.set] : p.light, setOptions: { board: false }, captions: false });
+      const tall = s.tall, width = tall ? 3.1 : 6, most = (list) => Math.max(...list.map((w) => w.length));
+      // Lines given by the caller are kept when they fit at a good size; otherwise words wrap.
+      const rows = most(p.title.trim().split("\n")), size = Math.min(tall ? .95 : 1.05, width / .8 / (rows <= (tall ? 8 : 16) ? Math.max(3, rows) : Math.max(tall ? 7 : 12, most(p.title.split(/\s+/)))));
+      const pale = p.set === "studio" && new s.THREE.Color(input.style.colors.accent).getHSL({}).l > .5, title = await s.text(p.title, { size, depth: size * .34, width, ...(p.color ? { color: p.color } : pale ? { color: "#ffffff" } : {}), side: p.side || (pale ? "#14161c" : undefined) }), box = title.children[0].userData;
+      const foot = .02 + box.height / 2 - size * .16, words = box.words; title.position.set(0, foot, -.1);
+      const STEP = Math.min(.2, .9 / words.length);
+      s.each((t) => words.forEach((w, i) => {
+        // Upper rows land last, on top of the lower ones.
+        const order = words.length - 1 - i, at = .12 + order * STEP, u = clamp((t - at) / .42), fall = u < 1 ? 1 - u * u : 0, after = t - at - .42, hit = after > 0 ? Math.exp(-after * 9) : 0;
+        w.visible = t >= at; w.position.y = w.userData.home.y + fall * 4.2 + Math.abs(Math.sin(after * 12)) * hit * .16 * (after > 0);
+        w.rotation.z = (i % 2 ? 1 : -1) * (fall * .22 + hit * .05 * Math.sin(after * 20)); w.rotation.x = -fall * .5; w.scale.set(1 + hit * .1, 1 - hit * .14, 1);
+      }));
+      let stander;
+      const landed = .12 + words.length * STEP + .3;
+      if (p.character) {
+        // Lands on top of the finished word, last of all.
+        const row = words.filter((w) => w.userData.home.y > box.height / 2 - size), top = foot + row[0].userData.home.y + size * .74 - size * .36, spot = row.length > 1 ? row.at(-1).userData.home.x : 0;
+        const who = await s.person(p.character, { at: [spot, top, -.1], size: .8 }), at = landed + .05, air = .42; stander = who;
+        who.look("camera").act((u) => { const k = Math.min(1, u / air), a = Math.max(0, u - air), hit = u > air ? Math.exp(-a * 8) * Math.cos(a * 14) : 0; return { hop: (1 - k * k) * 4.5, sq: 1 - .16 * hit, Rf: .3, Lf: .3, Ro: 2.2 * (1 - k) + .35, Lo: 2.2 * (1 - k) + .35, Rb: .4, Lb: .4 }; }, { at, in: .01, for: air + .5 }).act("celebrate", { at: at + 1 }).feel("happy", { at });
+        s.each((t) => { who.group.visible = t >= at; });
+      }
+      if (p.kicker) await s.card({ title: p.kicker, kind: "accent", width: Math.min(tall ? 1.5 : 1.9, .5 + p.kicker.length * .1) }, { at: [-box.width * .22, foot + box.height / 2 + .2, .15], face: 0, enter: "pop", from: landed });
+      s.shots([{ at: 0, on: title, size: "medium", yaw: -34, pitch: 2, air: 1.02, drift: "none" }, { at: .1, on: stander ? [title, stander] : title, size: "full", yaw: -13, pitch: 4, air: tall ? .92 : 1.08, move: "ease", for: landed + .4, drift: "push", place: [(s.region.l + s.region.r) / 2, tall ? .45 : .5] }]);
+      const land = (t) => words.reduce((n, _, i) => { const a = t - (.54 + i * STEP); return a > 0 ? n + Math.exp(-a * 11) * Math.sin(a * 46) : n; }, 0), y = title.parent.position.y; s.each((t) => { title.parent.position.y = y + land(t) * .014; });
+    },
+    update(t) { s.draw(t); },
+  };
+</script>

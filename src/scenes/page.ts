@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { Rect, Timeline } from "../core/schema.ts";
-import { inside } from "./library.ts";
+import { STAGE_DIR, inside } from "./library.ts";
 import type { FormatInfo, Scene, Style } from "./library.ts";
 
 export const RUNTIME_SOURCE = await readFile(join(import.meta.dirname, "runtime.js"), "utf8");
@@ -9,7 +9,9 @@ export const RUNTIME_SOURCE = await readFile(join(import.meta.dirname, "runtime.
 export type SceneFormat = { width: number; height: number; fps: number; safe: { top: number; right: number; bottom: number; left: number } };
 export type SceneInput = { props: Record<string, unknown>; style: Omit<Style, "fontFiles" | "hash">; format: SceneFormat; duration: number } & Surroundings;
 /** What else is on screen while the scene is up, as Rects of the frame (0..1). */
-export type Surroundings = { face: Rect | null; captions: Rect | null };
+export type Surroundings = { face: Rect | null; captions: Rect | null; speech?: SpokenWord[] };
+/** A word heard while the scene is up, in seconds from the start of the scene. */
+export type SpokenWord = { text: string; start: number; end: number };
 
 /** Sizes and safe areas in pixels. Without a named format, platform-like margins are chosen from the shape. */
 export function sceneFormat(f: Timeline["format"], info?: FormatInfo): SceneFormat {
@@ -48,16 +50,19 @@ html,body{margin:0;width:var(--w);height:var(--h);overflow:hidden;background:tra
 *,*::before,*::after{box-sizing:border-box;transition:none!important}</style><script>${RUNTIME_SOURCE}</script>`;
   const page = await inside(scene.dir, "index.html");
   if (!page) throw new Error(`Scene "${scene.id}" has no index.html of its own.`);
-  return head + (await readFile(page, "utf8")).replace(/^\s*<!doctype[^>]*>/i, "");
+  // Inside the page the 3D files have names of their own; the browser finds them here, not on the network.
+  const names = scene.stage ? `<script type="importmap">{"imports":{"three":"/three/vendor/three.module.js","stage":"/three/stage.js"}}</script>` : "";
+  return head + names + (await readFile(page, "utf8")).replace(/^\s*<!doctype[^>]*>/i, "");
 }
 
 const TYPES: Record<string, string> = {
   ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml",
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif",
+  ".glb": "model/gltf-binary", ".gltf": "model/gltf+json",
   ".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2",
 };
 export type Asset = { body: Buffer; type: string };
-/** Resolves /scene/<file>, /fonts/<file> and /media/<id>. Undefined for everything else, including paths that leave the scene folder. */
+/** Resolves /scene/<file>, /fonts/<file>, /media/<id> and, for 3D scenes, /three/<file>. Undefined for everything else, including paths that leave the scene folder. */
 export async function sceneAsset(path: string, scene: Scene, style: Style, images: Record<string, string>): Promise<Asset | undefined> {
   let name: string;
   try { name = decodeURIComponent(path); } catch { return undefined; }
@@ -65,6 +70,7 @@ export async function sceneAsset(path: string, scene: Scene, style: Style, image
   if (name.startsWith("/fonts/")) file = Object.hasOwn(style.fontFiles, name.slice(7)) ? style.fontFiles[name.slice(7)] : undefined;
   else if (name.startsWith("/media/")) file = Object.hasOwn(images, name.slice(7)) ? images[name.slice(7)] : undefined;
   else if (name.startsWith("/scene/")) file = await inside(scene.dir, name.slice(7));
+  else if (scene.stage && /^\/three\/[\w/.]+\.js$/.test(name)) file = await inside(STAGE_DIR, name.slice(7));
   if (!file) return undefined;
   const type = TYPES[extname(file).toLowerCase()];
   const body = type ? await readFile(file).catch(() => undefined) : undefined;

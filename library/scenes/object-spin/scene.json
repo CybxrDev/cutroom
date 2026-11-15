@@ -1,0 +1,17 @@
+{
+  "description": "One 3D object turns on a lit podium: a logo cut out of a picture, your own .glb model, or a built-in object. With an optional name. Full frame.",
+  "tags": ["3d", "logo", "product", "object"],
+  "duration": 3.5,
+  "stage": true,
+  "props": {
+    "object": { "type": "choice", "options": ["trophy", "coin", "cash", "gem", "heart", "bulb", "rocket", "controller", "lock", "warning", "phone", "laptop", "server", "crate", "book"], "default": "trophy" },
+    "image": { "type": "image", "default": "", "description": "A logo. Transparent parts are cut away, the rest gets depth" },
+    "model": { "type": "model", "default": "", "description": "A .glb file in CUTROOM_HOME/library/models" },
+    "title": { "type": "text", "default": "" },
+    "label": { "type": "text", "default": "", "description": "A small line under the title" },
+    "spin": { "type": "choice", "options": ["show", "full", "sway"], "default": "show", "description": "show: comes in fast and settles facing the viewer; full: keeps turning; sway: only swings a little" },
+    "set": { "type": "choice", "options": ["studio", "grid", "machines", "rooftop", "island", "none"], "default": "grid" },
+    "light": { "type": "choice", "options": ["auto", "day", "warm", "night", "stage", "studio", "neon"], "default": "auto" },
+    "color": { "type": "color", "default": "", "description": "Backdrop of the studio set. Empty: the style's accent" }
+  }
+}

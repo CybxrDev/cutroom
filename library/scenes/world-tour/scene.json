@@ -1,0 +1,17 @@
+{
+  "description": "One 3D world for a whole explanation. Starts inside a flat picture, pulls back to show it hangs on a stage with a crowd, then whips from set to set: a speaker with a card, a row of labelled blocks, a character who acts out the line. Full frame.",
+  "tags": ["3d", "explainer", "character", "story"],
+  "duration": 9,
+  "stage": true,
+  "props": {
+    "title": { "type": "text", "default": "How it works", "description": "On the screen the scene starts in" },
+    "subtitle": { "type": "text", "default": "" },
+    "image": { "type": "image", "default": "", "description": "A picture for that screen, in place of the title" },
+    "hold": { "type": "number", "default": 0.7, "description": "Seconds inside the flat picture before the camera pulls back" },
+    "crowd": { "type": "number", "default": 6, "description": "People in front of the screen, 0 to 8" },
+    "sign": { "type": "text", "default": "", "description": "Words on a wooden sign beside the stage" },
+    "stops": { "type": "list", "default": [{ "set": "machines", "character": "nova", "do": "present", "items": ["1", "2", "3"] }, { "set": "room", "character": "dev", "do": "type", "feel": "thinking" }], "description": "Up to 5 further sets: [{ \"at\": 4, \"set\": \"room\", \"character\": \"dev\", \"do\": \"type\", \"feel\": \"happy\", \"prop\": \"trophy\", \"items\": [\"labels of blocks that drop in\"], \"card\": { \"author\": \"@name\", \"text\": \"...\" }, \"highlight\": \"words to mark\", \"shot\": \"medium\" }]. at: seconds from the start of the scene; without it they are spread evenly. Names as in character-scene" },
+    "stage": { "type": "choice", "options": ["island", "studio", "rooftop", "grid"], "default": "island", "description": "Where the screen hangs" },
+    "light": { "type": "choice", "options": ["day", "warm", "night", "stage", "neon"], "default": "stage" }
+  }
+}

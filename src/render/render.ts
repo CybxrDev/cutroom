@@ -8,9 +8,9 @@ import { renderCacheDir } from "../core/paths.ts";
 import type { Timeline, Transcript } from "../core/schema.ts";
 import { Timeline as TimelineSchema } from "../core/schema.ts";
 import { getMedia, getProject, getTranscript } from "../core/store.ts";
-import { clipSpans, resolveAnchor } from "../core/time.ts";
+import { clipSpans, outputWords, resolveAnchor } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
-import { captionBand, captionPages, hashOf, loadFormat, loadScene, loadStyle, resolveProps, sceneFormat, sceneInput } from "../scenes/index.ts";
+import { captionBand, captionPages, hashOf, loadFormat, loadScene, loadStyle, resolveProps, sceneFiles, sceneFormat, sceneInput } from "../scenes/index.ts";
 import type { Scene, Surroundings } from "../scenes/index.ts";
 import { renderAudio } from "./audio.ts";
 import { WARNINGS, captureAll, startsWith } from "./capture.ts";
@@ -68,22 +68,15 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
   const hidden: [number, number][] = [];
   type Placed = { scene: Scene; given: Record<string, unknown>; startFrame: number; endFrame: number; layer: number };
   const scenes: Placed[] = [], pages: [number, number][] = [];
-  const addScene = ({ scene, given, startFrame, endFrame, layer }: Placed, around?: Surroundings) => {
-    const props = resolveProps(scene, given), images: Record<string, string> = {}, keys: string[] = [];
-    for (const [key, spec] of Object.entries(scene.props)) {
-      const value = props[key];
-      if (spec.type !== "image" || typeof value !== "string" || !value) continue;
-      const m = getMedia(project, value);
-      if (m.kind !== "image") throw new Error(`Prop "${key}" of scene "${scene.id}" needs an image, but "${value}" is ${m.kind}.`);
-      images[value] = m.path; props[key] = `/media/${value}`; keys.push(m.path);
-    }
+  const addScene = async ({ scene, given, startFrame, endFrame, layer }: Placed, around?: Surroundings) => {
+    const props = resolveProps(scene, given), { images, key: imageKey } = await sceneFiles(scene, props, (id) => getMedia(project, id));
     const length = endFrame - startFrame, inputFor = sceneInput(style, sceneSize, props, Math.round(length / format.fps * 1000) / 1000, around);
     for (let from = 0; from < length; from += CHUNK_FRAMES) {
       let a = from, b = Math.min(length, from + CHUNK_FRAMES);
       if (!shown(startFrame + a, startFrame + b)) continue;
       if (o.only !== undefined) { a = o.only - startFrame; b = a + 1; }
       pending.push({ layer, startFrame: startFrame + a, request: requests.length });
-      requests.push({ scene, style, input: inputFor, images, imageKey: keys.join("|"), scale, from: a, to: b });
+      requests.push({ scene, style, input: inputFor, images, imageKey, scale, from: a, to: b });
     }
   };
   for (const x of timeline.overlays) {
@@ -140,15 +133,20 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
     }
   }
 
+  const words = scenes.some((x) => x.scene.usesSpeech) ? outputWords(timeline, transcripts) : [];
+  /** What is said while a scene is up, on whole milliseconds from its start. */
+  const spokenIn = (x: Placed) => { const from = x.startFrame / format.fps, to = x.endFrame / format.fps, at = (t: number) => Math.round((t - from) * 1000) / 1000; return words.filter((w) => w.end > from && w.start < to).map((w) => ({ text: w.text.trim(), start: Math.max(0, at(w.start)), end: at(w.end) })); };
   const context: VideoContext = { timeline, width: format.width * scale, height: format.height * scale, fps: rational(format.fps), rate: format.fps, background: `0x${style.colors.bg.slice(1)}`, sources, faces, layers };
   for (const x of scenes) {
     const face = x.scene.usesFace && shown(x.startFrame, x.endFrame) ? faceBox(context, spans, x.startFrame, x.endFrame) : undefined;
     const captioned = x.layer !== CAPTION_LAYER && pages.some(([a, b]) => a < x.endFrame && b > x.startFrame);
-    addScene(x, x.scene.usesFace ? { face: face ?? null, captions: captioned ? captionBand(style, sceneSize, timeline.captions.position) : null } : undefined);
+    const around = x.scene.usesFace || x.scene.usesSpeech ? { face: face ?? null, captions: captioned ? captionBand(style, sceneSize, timeline.captions.position) : null, ...(x.scene.usesSpeech && { speech: spokenIn(x) }) } : undefined;
+    await addScene(x, around);
   }
   /** Draws the graphics and puts every layer in stacking order. */
   const drawGraphics = async (stop = signal, onProgress?: (f: number) => void) => {
-    const { captured } = await captureAll(requests, join(cacheDir, "overlays"), { signal: stop, onProgress });
+    const { captured, software } = await captureAll(requests, join(cacheDir, "overlays"), { signal: stop, onProgress });
+    if (software) warnings.push("The 3D scenes were drawn without the graphics chip, because the browser could not use it here. They look the same but take several times longer.");
     for (const p of pending) { const c = captured[p.request]!, r = requests[p.request]!; warnings.push(...c.warnings.map((w) => `Scene "${r.scene.id}" ${WARNINGS[w]}.`)); if (c.runs.some((x) => x.file)) layers.push({ kind: "scene", captured: c, layer: p.layer, startFrame: p.startFrame, endFrame: p.startFrame + r.to - r.from }); }
     layers.sort((a, b) => a.layer - b.layer);
   };

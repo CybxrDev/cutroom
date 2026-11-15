@@ -7,7 +7,7 @@ import { libraryDirs } from "../core/paths.ts";
 import type { LibraryKind } from "../core/paths.ts";
 
 const PropSpec = z.object({
-  type: z.enum(["text", "number", "boolean", "color", "choice", "list", "image", "any"]).default("text"),
+  type: z.enum(["text", "number", "boolean", "color", "choice", "list", "image", "skin", "model", "any"]).default("text"),
   default: z.unknown(), description: z.string().optional(), options: z.array(z.string()).optional(),
 });
 export const SceneInfo = z.strictObject({
@@ -17,6 +17,8 @@ export const SceneInfo = z.strictObject({
   props: z.record(z.string(), PropSpec).default({}),
   /** "hide" drops captions while this scene is up: use it for full-screen scenes. */
   captions: z.enum(["show", "hide"]).default("show"),
+  /** True for 3D scenes: the page may import "stage" and "three", and is drawn on the graphics processor. */
+  stage: z.boolean().optional(),
 });
 const Font = z.object({
   family: z.string(), weight: z.number().default(400),
@@ -52,8 +54,8 @@ export const FormatInfo = z.strictObject({
 export type SceneInfo = z.infer<typeof SceneInfo>;
 export type StyleInfo = z.infer<typeof StyleInfo>;
 export type FormatInfo = z.infer<typeof FormatInfo>;
-/** usesFace: the page reads `face` or `captions`, so they are worth working out. */
-export type Scene = SceneInfo & { dir: string; hash: string; usesFace: boolean };
+/** usesFace: the page reads `face` or `captions`, so they are worth working out. usesSpeech: it follows the words spoken while it is up. */
+export type Scene = SceneInfo & { dir: string; hash: string; usesFace: boolean; usesSpeech?: boolean };
 export type Style = StyleInfo & { fontFiles: Record<string, string>; hash: string };
 
 export const hashOf = (...parts: (string | Buffer)[]) => {
@@ -90,6 +92,10 @@ async function load<S extends z.ZodType>(kind: Kind, id: string, schema: S) {
   if (!parsed.success) throw new Error(`${file} is not valid:\n${z.prettifyError(parsed.error)}`);
   return { file, raw, value: parsed.data };
 }
+export const STAGE_DIR = join(import.meta.dirname, "three");
+let stage: Promise<string> | undefined;
+/** Changes when the 3D code does, so that pictures drawn by older code are not reused. */
+const stageHash = () => stage ??= readdir(STAGE_DIR, { recursive: true }).then(async (names) => hashOf(...(await Promise.all(names.filter((n) => n.endsWith(".js")).sort().map((n) => readFile(join(STAGE_DIR, n))))).flat()));
 export async function loadScene(id: string): Promise<Scene> {
   const { file, value } = await load("scenes", id, SceneInfo);
   const dir = join(file, "..");
@@ -97,7 +103,7 @@ export async function loadScene(id: string): Promise<Scene> {
   const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort();
   const parts = await Promise.all(files.map(async (f) => [relative(dir, f), await readFile(f)]));
   const code = parts.filter(([name]) => /\.(html|m?js)$/.test(String(name))).map(([, body]) => String(body)).join("\n");
-  return { ...value, dir, hash: hashOf(...parts.flat()), usesFace: /cutroom\.place|(?<!font-)\bface\b/.test(code) };
+  return { ...value, dir, hash: hashOf(...parts.flat(), ...(value.stage ? [await stageHash()] : [])), usesFace: !value.stage && /cutroom\.place|(?<!font-)\bface\b/.test(code), usesSpeech: Boolean(value.stage) || /\bspeech\b/.test(code) };
 }
 export async function loadStyle(id: string): Promise<Style> {
   const { raw, value } = await load("styles", id, StyleInfo);
@@ -120,7 +126,7 @@ export function resolveProps(scene: SceneInfo, given: Record<string, unknown>): 
     const v = given[key] ?? spec.default;
     const fail = (want: string) => { throw new Error(`Prop "${key}" of scene "${scene.id}" must be ${want}.`); };
     if (v !== undefined && v !== null) {
-      if (["text", "color", "image"].includes(spec.type) && typeof v !== "string") fail("text");
+      if (["text", "color", "image", "skin", "model"].includes(spec.type) && typeof v !== "string") fail("text");
       if (spec.type === "number" && !Number.isFinite(v)) fail("a number");
       if (spec.type === "boolean" && typeof v !== "boolean") fail("true or false");
       if (spec.type === "list" && !Array.isArray(v)) fail("a list");

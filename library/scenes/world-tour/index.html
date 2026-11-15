@@ -1,0 +1,56 @@
+<script type="module">
+  import { stage, V } from "stage";
+  const CAST = ["kai", "mia", "rex", "zoe", "sam", "nova", "dev", "guard", "boss", "bit"];
+  let s;
+  window.scene = {
+    async mount(input) {
+      const p = input.props;
+      s = await stage(input, { look: p.light });
+      const home = s.set(p.stage), tall = s.tall, screen = home.screen;
+      // The screen has the shape of the picture it opens in, so the first frame is flat and full.
+      const ratio = tall ? 3 / 4 : input.format.width / input.format.height, width = tall ? Math.min(2.25, screen.width) : screen.width, picture = await s.card({ kind: "screen", title: p.title, text: p.subtitle, image: p.image || undefined, width, ratio: tall ? .72 : ratio, margin: tall ? .13 : .1 }, { at: [screen.at[0], tall ? 1.95 : screen.at[1], screen.at[2] + .1] });
+      const n = Math.max(0, Math.min(8, p.crowd)), wide = tall ? 1.05 : 2.6;
+      for (let i = 0; i < n; i++) {
+        const x = ((i + .5) / n * 2 - 1) * wide, e = await s.person(CAST[i % CAST.length], { at: [x + (i % 2 ? .1 : -.1), 0, .1 + (i % 3) * .42 - (tall ? .2 : 0)], face: Math.PI - x * .16, extra: true, size: .84 });
+        e.look(picture);
+        // Nobody stands in the way of the flat picture; they hop in as the camera pulls back.
+        const from = p.hold + .95 + i * .07; s.each((t) => { e.group.visible = t >= from; }); e.act((u) => { const k = Math.min(1, u / .38), a = Math.max(0, u - .38); return { hop: 1.5 * (1 - k) * (.35 + k) * 1.6, sq: 1 - .14 * (a > 0 ? Math.exp(-a * 9) * Math.cos(a * 15) : 0) }; }, { at: from, in: .01, for: .9 });
+        // They turn round one after another once the camera has shown the room.
+        const t = p.hold + 1.75 + (i * 37 % n) * .09; if (i % 3 !== 1) { e.turn(-x * .12, { at: t, for: .55 }).look("camera", { at: t }); e.act(["wave", "celebrate", "nod"][i % 3], { at: t + .35 }); } else e.act("clap", { at: p.hold + .8 });
+      }
+      if (p.sign) { await s.card({ title: p.sign, kind: "wood", width: 1.15, ratio: 1.6 }, { at: [tall ? -1 : -2.5, .95, 1.1], face: .3, tilt: -.03 }); s.prop("stool", { at: [tall ? -1 : -2.5, 0, 1.05], height: .6 }); }
+
+      const stops = p.stops.slice(0, 5), first = p.hold + 3, rest = Math.max(1.2, (input.duration - first) / Math.max(1, stops.length));
+      const shots = [{ at: 0, on: picture, size: "fill" }, { at: p.hold, on: V(0, tall ? 1.55 : 1.6, -1), radius: tall ? 1.75 : 2.15, size: "wide", yaw: -11, pitch: 9, air: 1.08, move: "pull", for: 1.7, drift: "orbit", place: [.5, tall ? .47 : .5] }];
+      for (const [i, x] of stops.entries()) {
+        const at = x.at ?? first + i * rest, end = stops[i + 1]?.at ?? (x.at === undefined ? at + rest : input.duration), place = s.set(x.set ?? "studio", { at: [(i + 1) * 90, 0, 0], board: false }), side = i % 2 ? 1 : -1, on = [];
+        const items = (x.items ?? []).slice(0, 6), solo = !items.length && !x.card, z = items.length ? -.35 : .4;
+        const seated = x.do === "type" || x.do === "sit", mark = [solo ? 0 : tall ? side * .28 : side * (items.length ? 1.9 : 1.15), 0, z];
+        const who = x.character === "" ? undefined : await s.person(x.skin ? { skinFile: x.skin } : x.character ?? CAST[(i + 3) % CAST.length], { at: mark, face: solo ? 0 : -side * .3 });
+        if (who) {
+          on.push(who); who.look("camera");
+          if (seated) { s.prop("desk", { at: [mark[0], 0, z + .76], width: 1.5 }); s.prop("chair", { at: [mark[0], 0, z - .04] }); s.prop("laptop", { at: [mark[0], .775, z + .72], face: Math.PI }); s.prop("mug", { at: [mark[0] + .5, .775, z + .8] }); who.act("sit", { in: .01 }).look([mark[0], 1.02, z + 1], { at }); }
+          if (x.do && x.do !== "sit" && x.do !== "idle") who.act(x.do, { at: at + .12, for: x.do === "fall" ? Infinity : end - at, target: [0, 1.3, z + .4] });
+          if (x.feel) who.feel(x.feel, { at: at - .3 });
+          const heard = s.speech.filter((w) => w.start >= at - .1 && w.start < end - .05); if (heard.length) who.say(heard, { gestures: !x.do });
+        }
+        if (x.prop) { const g = s.prop(x.prop, { at: [solo ? .95 * -side : 0, 0, .7], size: x.prop === "server" ? .8 : 1 }), y = g.position.y; s.each((t) => { const k = s.pop(t - at - .15, .5); g.visible = t > at + .15; g.position.y = y + (1 - k) * 1.2; g.rotation.y = Math.sin(t * 1.5) * .4; }); if (!tall) on.push(g); }
+        if (x.card) {
+          const c = await s.card({ kind: "comment", ...x.card, width: tall ? 1.5 : 2 }, tall ? { at: [0, 2.45, z - .55], enter: "pop", from: at + .1 } : { at: [-side * .75, 1.35, z - .2], face: side * .2, enter: "pop", from: at + .1 });
+          if (x.highlight) c.highlight(x.highlight, { at: at + .7 }); on.push(c); who?.look(c, { at: at + .1 }).look("camera", { at: at + Math.min(1.4, (end - at) * .6) });
+        }
+        // Ideas become blocks with a label on the front that land one after another.
+        const step = Math.min(.3, (end - at) * .5 / Math.max(1, items.length)), cols = tall ? Math.min(3, items.length) : items.length, big = tall ? .56 : .68;
+        for (const [k, label] of items.entries()) {
+          const row = Math.floor(k / cols), inRow = Math.min(cols, items.length - row * cols), X = (k % cols - (inRow - 1) / 2) * big * 1.22 - (tall ? 0 : side * .35), t0 = at + .25 + k * step, tone = [input.style.colors.accent, "#ff7a59", "#38b6a4", "#6f8cff", "#e85d9a", "#8bc34a"][k % 6];
+          const g = new s.THREE.Group(); s.prop("box", { parent: g, color: tone, size: big / .7 }); await s.card({ title: String(label), kind: "paper", width: big * .8, ratio: 1.35, margin: .07, frame: "edge" }, { parent: g, at: [0, big * .36, big * .42] });
+          g.position.set(X, row * big * .75, .85 - row * .1); place.group.add(g); s.each((t) => { const u = Math.min(1, Math.max(0, (t - t0) / .34)), after = Math.max(0, t - t0 - .34), hit = u >= 1 ? Math.exp(-after * 10) : 0; g.visible = t >= t0; g.position.y = row * big * .75 + (1 - u * u) * 2.4; g.scale.set(1 + hit * .12, 1 - hit * .16, 1 + hit * .12); g.rotation.z = (k % 2 ? 1 : -1) * (1 - u) * .25; }); on.push(g);
+        }
+        const c = place.point(0, .95, .3);
+        shots.push({ at, on: items.length ? V(c.x + (tall ? 0 : side * .5), tall ? .98 : .82, c.z) : on.filter((q) => q !== undefined), ...(items.length ? { radius: tall ? .98 : 1.02 + items.length * .06, home: place } : {}), size: x.shot ?? "medium", yaw: side * (items.length ? 12 : 20), pitch: seated ? 1 : 6, move: "whip", way: side, ...(items.length ? { air: tall ? 1.05 : 1.12 } : {}) });
+      }
+      s.shots(shots);
+    },
+    update(t) { s.draw(t); },
+  };
+</script>

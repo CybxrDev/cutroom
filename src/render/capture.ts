@@ -14,7 +14,8 @@ export type Captured = { dir: string; x: number; y: number; w: number; h: number
 
 type Warning = "frame" | "image";
 /** Names given to captured pictures. */
-export const PICTURE = /^\d{1,3}\.png$/;
+export const PICTURE = /^\d{1,3}\.(png|jpg)$/;
+const SIGNATURE = { png: "\x89PNG\r\n\x1a\n", jpg: "\xff\xd8\xff" };
 const pixels = z.number().min(0).max(16_384);
 /** Project folders are passed around, so a cached manifest may have been written by anyone. */
 const Manifest = z.object({
@@ -36,7 +37,7 @@ async function readCaptured(dir: string, frames: number): Promise<Captured | und
   try {
     const m = Manifest.parse(JSON.parse(await readFile(join(dir, "manifest.json"), "utf8")));
     if (m.runs.reduce((n, r) => n + r.frames, 0) !== frames) return undefined;
-    for (const file of new Set(m.runs.flatMap((r) => r.file ?? []))) if (!await startsWith(join(dir, file), "\x89PNG\r\n\x1a\n")) return undefined;
+    for (const file of new Set(m.runs.flatMap((r) => r.file ?? []))) if (!await startsWith(join(dir, file), SIGNATURE[file.endsWith(".jpg") ? "jpg" : "png"])) return undefined;
     return { ...m, dir };
   } catch { return undefined; }
 }
@@ -48,7 +49,7 @@ export const WARNINGS: Record<Warning, string> = { frame: "uses requestAnimation
 const coordinate = z.number().min(-1e6).max(1e6);
 const Scan = z.object({
   states: z.array(z.number().int().min(0)), frames: z.array(z.number().int().min(-1)),
-  box: z.tuple([coordinate, coordinate, coordinate, coordinate]).nullable(), warnings: z.array(z.enum(["frame", "image"])).max(2),
+  box: z.tuple([coordinate, coordinate, coordinate, coordinate]).nullable(), warnings: z.array(z.enum(["frame", "image"])).max(2), opaque: z.boolean().default(false),
 });
 
 /** A page kept busy by a broken scene must not hang the job. */
@@ -56,10 +57,18 @@ const STEP_MS = 30_000;
 const ORIGIN = "http://scene.invalid";
 /** Drawing time: 18.7ms a frame with one page, 12.7 with two, 10.4 with three, 9.5 with four. */
 const PAGES = 3;
+/** 3D scenes share one graphics chip. At full size two pages draw a frame of a busy world in 72ms; a third adds 400MB and little speed. */
+const STAGES = 2;
+/** Full-size pictures of an opaque scene: half the time of PNG, and the video keeps no more colour detail than this. */
+const JPEG = { format: "jpeg", quality: 94 } as const;
 
-async function launch(): Promise<Browser> {
+/** gpu: for 3D scenes. The others are drawn faster, and the same on every machine, without it. */
+export async function launch(gpu = false): Promise<Browser> {
   try {
     return await chromium.launch({ chromiumSandbox: true, args: [
+      ...(!gpu ? [] : process.env.CUTROOM_GPU === "off" ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+        // The last one lets the browser fall back to drawing by processor, which is reported.
+        : [...(process.platform === "darwin" ? ["--use-angle=metal"] : []), "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader"]),
       "--force-color-profile=srgb", "--hide-scrollbars",
       // Headless Chromium otherwise waits for two 60Hz ticks per capture (33ms).
       "--disable-frame-rate-limit", "--disable-gpu-vsync",
@@ -72,6 +81,15 @@ async function launch(): Promise<Browser> {
   }
 }
 
+/** True when 3D is drawn by the processor instead of the graphics chip. The browser is asked, not the page. */
+export async function isSoftware(browser: Browser): Promise<boolean> {
+  const cdp = await browser.newBrowserCDPSession();
+  try {
+    const { gpu } = await cdp.send("SystemInfo.getInfo"), name = String((gpu.auxAttributes as { glRenderer?: string } | undefined)?.glRenderer ?? "");
+    return !name || /swiftshader|llvmpipe|software|basic render/i.test(name);
+  } catch { return true; } finally { await cdp.detach().catch(() => {}); }
+}
+
 const withTimeout = <T>(work: Promise<T>, what: string): Promise<T> => {
   let timer: NodeJS.Timeout;
   return Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} took longer than ${STEP_MS / 1000}s. Check it for an endless loop.`)), STEP_MS); })]).finally(() => clearTimeout(timer));
@@ -79,7 +97,7 @@ const withTimeout = <T>(work: Promise<T>, what: string): Promise<T> => {
 
 async function openScene(browser: Browser, r: CaptureRequest) {
   const { width, height } = r.input.format;
-  const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: "block", acceptDownloads: false });
+  const context = await browser.newContext({ viewport: { width, height }, ...(r.scene.stage && { deviceScaleFactor: r.scale }), serviceWorkers: "block", acceptDownloads: false });
   const errors: string[] = [], html = await scenePage(r.scene, r.input);
   await context.routeWebSocket(/.*/, (ws) => { ws.close(); });
   await context.route("**/*", async (route) => {
@@ -103,9 +121,9 @@ async function openScene(browser: Browser, r: CaptureRequest) {
   return { page, cdp, name, close: () => context.close() };
 }
 
-async function shoot(page: Page, cdp: CDPSession, t: number, clip: { x: number; y: number; width: number; height: number; scale: number }) {
+async function shoot(page: Page, cdp: CDPSession, t: number, clip: { x: number; y: number; width: number; height: number; scale: number }, opaque: boolean) {
   await page.evaluate((at) => (window as any).cutroom.seek(at), t);
-  return Buffer.from((await cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true, clip })).data, "base64");
+  return Buffer.from((await cdp.send("Page.captureScreenshot", { ...(opaque ? JPEG : { format: "png" }), optimizeForSpeed: true, clip })).data, "base64");
 }
 
 async function captureOne(browser: Browser, r: CaptureRequest, dir: string, onFrame: () => void): Promise<Captured> {
@@ -120,11 +138,11 @@ async function captureOne(browser: Browser, r: CaptureRequest, dir: string, onFr
     const [l, t, right, bottom] = scan.box ?? [0, 0, 4, 4];
     const x = Math.floor(Math.min(width - 4, Math.max(0, l)) / 4) * 4, y = Math.floor(Math.min(height - 4, Math.max(0, t)) / 4) * 4;
     const w = Math.max(4, Math.ceil((Math.min(width, right) - x) / 4) * 4), h = Math.max(4, Math.ceil((Math.min(height, bottom) - y) / 4) * 4);
-    const files: string[] = [];
+    const files: string[] = [], opaque = Boolean(r.scene.stage) && scan.opaque;
     for (const [i, frame] of scan.states.entries()) {
-      const png = await withTimeout(shoot(page, cdp, frame / fps, { x, y, width: w, height: h, scale: r.scale }), name);
-      files.push(`${i}.png`);
-      await writeFile(join(dir, `${i}.png`), png);
+      const picture = await withTimeout(shoot(page, cdp, frame / fps, { x, y, width: w, height: h, scale: r.scene.stage ? 1 : r.scale }, opaque), name);
+      files.push(`${i}.${opaque ? "jpg" : "png"}`);
+      await writeFile(join(dir, files.at(-1)!), picture);
       onFrame();
     }
     const runs: Captured["runs"] = [];
@@ -138,7 +156,7 @@ async function captureOne(browser: Browser, r: CaptureRequest, dir: string, onFr
 }
 
 /** Draws every request, reusing pictures cached from earlier renders. Results keep the order of the requests. */
-export async function captureAll(requests: CaptureRequest[], cacheDir: string, o: { signal?: AbortSignal; onProgress?: (fraction: number) => void } = {}): Promise<{ captured: Captured[]; drawn: number }> {
+export async function captureAll(requests: CaptureRequest[], cacheDir: string, o: { signal?: AbortSignal; onProgress?: (fraction: number) => void } = {}): Promise<{ captured: Captured[]; drawn: number; software: boolean }> {
   const captured: Captured[] = [], todo: { index: number; r: CaptureRequest; dir: string }[] = [];
   const total = requests.reduce((n, r) => n + r.to - r.from, 0) || 1;
   let done = 0, drawn = 0;
@@ -147,8 +165,17 @@ export async function captureAll(requests: CaptureRequest[], cacheDir: string, o
     const saved = await readCaptured(dir, r.to - r.from);
     if (saved) { captured[index] = saved; const now = new Date(); await utimes(dir, now, now); done += r.to - r.from; } else todo.push({ index, r, dir });
   }
-  if (!todo.length) return { captured, drawn };
-  const browser = await launch();
+  let software = false;
+  // One browser after the other: 3D scenes use another way of drawing, and the memory of the first is free again.
+  for (const stage of [false, true]) {
+    const some = todo.filter((x) => Boolean(x.r.scene.stage) === stage); if (!some.length) continue;
+    const browser = await launch(stage);
+    if (stage) software = await isSoftware(browser);
+    await drawAll(browser, some, stage ? STAGES : PAGES);
+  }
+  return { captured, drawn, software };
+
+  async function drawAll(browser: Browser, todo: { index: number; r: CaptureRequest; dir: string }[], pages: number) {
   const stop = () => { browser.close().catch(() => {}); };
   o.signal?.addEventListener("abort", stop, { once: true });
   try {
@@ -170,10 +197,10 @@ export async function captureAll(requests: CaptureRequest[], cacheDir: string, o
         o.onProgress?.(done / total);
       }
     };
-    const results = await Promise.allSettled(Array.from({ length: Math.min(PAGES, todo.length) }, () => work().catch((e) => { todo.length = 0; throw e; })));
+    const results = await Promise.allSettled(Array.from({ length: Math.min(pages, todo.length) }, () => work().catch((e) => { todo.length = 0; throw e; })));
     o.signal?.throwIfAborted();
     const failed = results.find((x) => x.status === "rejected");
     if (failed) throw failed.reason;
-    return { captured, drawn };
   } finally { o.signal?.removeEventListener("abort", stop); await browser.close().catch(() => {}); }
+  }
 }

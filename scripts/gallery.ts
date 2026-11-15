@@ -1,7 +1,7 @@
 // Checks library items and draws contact sheets, through the same scene pages the renderer uses.
 //
 //   scripts/heavy.sh node scripts/gallery.ts check [ids] [--styles clean,hype] [--formats short,square,youtube] [--part 1/3]
-//   scripts/heavy.sh node scripts/gallery.ts sheet <ids> [--styles ...] [--formats ...] [--text long] [--bg gameplay] [--times 0,.1,.5,2] [--props JSON]
+//   scripts/heavy.sh node scripts/gallery.ts sheet <ids> [--styles ...] [--formats ...] [--text long] [--bg gameplay] [--times 0,.1,.5,2] [--props JSON] [--speech words] [--zoom 4]
 //   scripts/heavy.sh node scripts/gallery.ts grid  [ids] [--formats ...]        every scene in every style, one held frame each
 //
 // check prints one line per scene and exits 1 on failure. sheet and grid write JPEGs to --out and print their paths. sheet has
@@ -15,11 +15,12 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { ffmpeg } from "../src/core/ffmpeg.ts";
 import { REPO } from "../src/core/paths.ts";
-import { captionBand, listLibrary, loadFormat, loadScene, loadStyle, resolveProps, sceneAsset, sceneFormat, sceneInput, scenePage } from "../src/scenes/index.ts";
-import type { Rect } from "../src/core/schema.ts";
+import { captionBand, listLibrary, loadFormat, loadScene, loadStyle, resolveProps, sceneAsset, sceneFiles, sceneFormat, sceneInput, scenePage } from "../src/scenes/index.ts";
+import { launch } from "../src/render/capture.ts";
+import type { Media, Rect } from "../src/core/schema.ts";
 import type { Scene } from "../src/scenes/index.ts";
 
-const { positionals, values: opt } = parseArgs({ allowPositionals: true, options: { styles: { type: "string" }, formats: { type: "string" }, text: { type: "string", default: "default" }, bg: { type: "string" }, times: { type: "string" }, props: { type: "string" }, part: { type: "string" }, out: { type: "string" } } });
+const { positionals, values: opt } = parseArgs({ allowPositionals: true, options: { styles: { type: "string" }, formats: { type: "string" }, text: { type: "string", default: "default" }, bg: { type: "string" }, times: { type: "string" }, props: { type: "string" }, part: { type: "string" }, speech: { type: "string" }, zoom: { type: "string", default: "1" }, out: { type: "string" } } });
 const [mode = "check", only] = positionals, list = (s?: string) => s?.split(",").filter(Boolean);
 const OUT = opt.out ?? join(tmpdir(), "cutroom-gallery");
 const ORIGIN = "http://scene.invalid", PAGES = 3;
@@ -49,6 +50,14 @@ const CASES: Record<string, Record<string, Props>> = {
   "follow-prompt": { short: { handle: "@al", note: "" }, long: { handle: "@the_unreasonably_long_channel_name", note: "Weekly devlogs, postmortems and honest sales numbers", action: "Subscribe", done: "Subscribed", avatar: PHOTO } },
   "end-card": { short: { title: "Bye", action: "", handle: "", slots: 1 }, long: { title: "Next week the whole village burns down and it is entirely your fault", action: "Wishlist it now, it really helps small teams", handle: "@the_unreasonably_long_channel_name" } },
 };
+Object.assign(CASES, {
+  "character-scene": { walk: { action: "walk", set: "island", shot: "full" }, type: { action: "type", hold: "" }, fall: { action: "fall", shot: "full", set: "rooftop" }, extras: { extras: 6, shot: "wide", set: "classroom", hold: "phone", angle: "right" }, logo: { image: PHOTO, set: "studio", camera: "whip" }, over: { set: "none", shot: "close" }, skin: { skin: "skin", action: "celebrate", set: "machines" } },
+  "dialogue-3d": { long: { lines: [{ who: "left", text: "I rewrote the entire networking layer over the weekend and nobody has complained yet", feel: "proud" }, { who: "right", text: "Nobody can log in" }, { who: "left", text: "Oh", feel: "shocked", do: "facepalm" }] }, nocuts: { cuts: "none", set: "classroom" }, skins: { leftSkin: "skin", right: "bit", set: "room" } },
+  "react-card": { short: { text: "Wow", author: "" }, long: { title: "Tiny studio wins game of the year after eleven difficult years", text: "Critics called it unfinished, players called it home, and now it has outsold everything else this winter", author: "@the_daily_player", highlight: "outsold everything", reaction: "celebrate" }, picture: { text: "", author: "", image: PHOTO, reaction: "facepalm", set: "rooftop" }, fall: { reaction: "fall", set: "island" } },
+  "object-spin": { named: { title: "First place", label: "after eleven months" }, long: { title: "The most expensive mistake of the year", label: "Which we made twice, in the same week, on a live server" }, logo: { image: PHOTO, set: "studio" }, sway: { object: "rocket", spin: "sway", set: "island", title: "Launch" }, over: { object: "coin", set: "none", spin: "full" } },
+  "title-3d": { short: { title: "Go" }, long: { title: "Everything that went wrong with my multiplayer server", set: "studio" }, alone: { character: "", kicker: "Part 2", set: "machines" } },
+  "world-tour": { bare: { stops: [], crowd: 0 }, long: { title: "Why every online game eventually gets hacked", subtitle: "And what the people who run them do about it", sign: "Made with 3D blocks", stops: [{ set: "grid", character: "guard", card: { author: "@someone", text: "I got banned for walking too smoothly" }, highlight: "walking too smoothly", do: "shrug" }, { set: "rooftop", character: "zoe", items: ["Position", "Speed", "Timing", "Reach"] }] }, picture: { image: PHOTO, stage: "studio" } },
+} satisfies Record<string, Record<string, Props>>);
 const CAPTIONS: Record<string, Props> = { default: { words: words("this changed the entire game", 3) }, short: { words: words("No.") }, long: { words: words("extraordinarily complicated", 1) }, "one long word": { words: words("Counterrevolutionaries", 0) }, "many words": { words: words("I am on my way to do it so", 5) }, top: { words: words("this is the best part", 3), position: "top" }, middle: { words: words("wait for it", 1), position: "middle" } };
 /** Named sets of props. Scenes this file has never heard of get stretched and shortened versions of their own defaults. */
 function cases(scene: Scene): Record<string, Props> {
@@ -87,24 +96,29 @@ function faceIn(name: string, ratio: number): Rect | null {
 }
 /** Pictures for image props, made here so that nothing has to be committed. */
 async function pictures(): Promise<Record<string, string>> {
-  const made = { [PHOTO]: join(OUT, "photo.jpg"), tall: join(OUT, "tall.jpg") };
+  const made = { [PHOTO]: join(OUT, "photo.jpg"), tall: join(OUT, "tall.jpg"), skin: join(OUT, "skin.png") };
   if (!existsSync(made[PHOTO]!)) await ffmpeg(["-f", "lavfi", "-i", "gradients=s=1200x750:c0=0x2f6f8f:c1=0xe9c46a:x0=0:y0=0:x1=1200:y1=750,drawgrid=w=150:h=150:t=2:c=white@0.4", "-frames:v", "1", made[PHOTO]!]);
   if (!existsSync(made.tall!)) await ffmpeg(["-f", "lavfi", "-i", "gradients=s=600x1300:c0=0x264653:c1=0xe76f51:x0=0:y0=0:x1=600:y1=1300,drawgrid=w=600:h=130:t=3:c=white@0.5", "-frames:v", "1", made.tall!]);
+  // A skin in the 64x64 layout: flat colours for each part, drawn here.
+  if (!existsSync(made.skin)) await ffmpeg(["-f", "lavfi", "-i", "color=c=0x000000@0:s=64x64,format=rgba", "-vf", ["0:8:32:8:0xd9a27c", "8:0:16:8:0x5a3a22", "8:8:8:2:0x5a3a22", "10:12:2:1:0xffffff", "14:12:2:1:0xffffff", "11:12:1:1:0x3355aa", "14:12:1:1:0x3355aa", "24:8:8:8:0x5a3a22", "16:16:24:16:0x2f8f6f", "40:16:16:16:0x2f8f6f", "44:28:12:4:0xd9a27c", "40:28:4:4:0xd9a27c", "32:48:16:16:0x2f8f6f", "32:60:16:4:0xd9a27c", "0:16:16:16:0x3a3f66", "0:28:16:4:0x222222", "16:48:16:16:0x3a3f66", "16:60:16:4:0x222222"].map((b) => { const [x, y, w, h, c] = b.split(":"); return `drawbox=x=${x}:y=${y}:w=${w}:h=${h}:c=${c}@1:t=fill:replace=1`; }).join(","), "-frames:v", "1", "-update", "1", made.skin]);
   return made;
 }
 
 // ---- Pages
 
 const browser: Browser = await chromium.launch({ args: ["--force-color-profile=srgb", "--hide-scrollbars", "--host-resolver-rules=MAP * ~NOTFOUND"] });
+/** 3D scenes are drawn as the renderer draws them, on the graphics chip. Started when the first one comes up. */
+let chip: Promise<Browser> | undefined;
 type Open = { page: Page; band: Rect | null;  duration: number; fps: number; width: number; height: number; warnings: string[]; errors: string[]; shoot(t: number, width: number): Promise<Buffer>; close(): Promise<void> };
 async function open(scene: Scene, styleId: string, formatId: string, given: Props, face: Rect | null = null): Promise<Open> {
-  const style = await loadStyle(styleId), info = await loadFormat(formatId), images = await pictures(), errors: string[] = [];
+  const style = await loadStyle(styleId), info = await loadFormat(formatId), pics = await pictures(), errors: string[] = [];
   const format = sceneFormat({ width: info.width, height: info.height, fps: info.fps }, info);
   const props = resolveProps(scene, given);
-  for (const [k, p] of Object.entries(scene.props)) if (p.type === "image" && props[k]) props[k] = `/media/${props[k]}`;
+  const { images } = await sceneFiles(scene, props, (id) => ({ kind: "image", path: pics[id] ?? id }) as Media);
   const spoken = props.words as { end: number }[] | undefined, duration = spoken ? Math.round((spoken.at(-1)!.end + .3) * 30) / 30 : scene.duration;
-  const band = scene.captions === "show" && !spoken ? captionBand(style, format, "lower") : null, input = sceneInput(style, format, props, duration, { face, captions: band }), html = await scenePage(scene, input);
-  const context = await browser.newContext({ viewport: { width: format.width, height: format.height }, serviceWorkers: "block" });
+  const band = scene.captions === "show" && !spoken ? captionBand(style, format, "lower") : null, input = sceneInput(style, format, props, duration, { face, captions: band, ...(scene.usesSpeech && { speech: opt.speech ? words(opt.speech) : [] }) }), html = await scenePage(scene, input);
+  // Half size is plenty for a contact sheet, and what a draft uses.
+  const context = await (scene.stage ? await (chip ??= launch(true)) : browser).newContext({ ...(scene.stage && { deviceScaleFactor: .5 }), viewport: { width: format.width, height: format.height }, serviceWorkers: "block" });
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== ORIGIN) return route.abort();
@@ -123,7 +137,7 @@ async function open(scene: Scene, styleId: string, formatId: string, given: Prop
     page, band, duration, fps: format.fps, width: format.width, height: format.height, warnings, errors, close: () => context.close(),
     async shoot(t, width) {
       await page.evaluate((x) => (window as any).cutroom.seek(x), t);
-      return Buffer.from((await cdp.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: format.width, height: format.height, scale: width / format.width } })).data, "base64");
+      return Buffer.from((await cdp.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: format.width, height: format.height, scale: width / format.width / (scene.stage ? .5 : 1) } })).data, "base64");
     },
   };
 }
@@ -203,6 +217,7 @@ async function checkScene(scene: Scene, styles: string[], formats: string[]) {
       if (o.errors.length) continue;
       // A callout goes where it is told, and a meme bar belongs on top of the picture.
       const busy = /callout|meme-frame/.test(scene.id) ? [] : [...o.band ? [{ name: "captions", ...o.band }] : [], ...face && scene.captions === "show" ? [{ name: "face", ...face }] : []];
+      if (scene.stage) await checkStage(o, add);
       for (const t of caption ? [0, o.duration * .5, o.duration - .05] : [o.duration * .55, o.duration - .75]) {
         await o.page.evaluate((x) => (window as any).cutroom.seek(x), t);
         const r = await o.page.evaluate(inspect, { busy });
@@ -212,7 +227,7 @@ async function checkScene(scene: Scene, styles: string[], formats: string[]) {
       if (name !== "default" || styleId !== styles[0]) continue;
       const scan = await o.page.evaluate(([d, f]) => (window as any).cutroom.scan(0, Math.round(d! * f!), f), [o.duration, o.fps]) as { states: number[]; frames: number[] };
       drawn += scan.states.length; total += scan.frames.length;
-      if (!caption && scan.states.length > scan.frames.length * .75) add("never comes to rest, so every frame has to be drawn");
+      if (!caption && !scene.stage && scan.states.length > scan.frames.length * .75) add("never comes to rest, so every frame has to be drawn");
       // The same frames, visited in another order on a fresh page, must be identical.
       const times = [.1, .3, .7, 1.1, o.duration - .1];
       const again = await open(scene, styleId, formatId, props);
@@ -224,6 +239,23 @@ async function checkScene(scene: Scene, styles: string[], formats: string[]) {
     } finally { await o.close(); }
   }
   return { problems, runs, drawn, total };
+}
+
+/** 3D scenes: words live in the picture, so the scene reports where heads and cards are. */
+async function checkStage(o: Open, add: (what: string) => void) {
+  type Box = { l: number; r: number; t: number; b: number; behind: boolean };
+  type Report = { heads: Box[]; cards: (Box & { text: string; letter: number })[] };
+  const units = o.width / Math.min(o.width, o.height) * 1080, unread = new Set<string>(), read = new Set<string>(), inFrame = (b: Box) => !b.behind && b.l > -.005 && b.t > -.005 && b.r < 1.005 && b.b < 1.005;
+  let lost = 0;
+  for (let i = 1; i <= 12; i++) {
+    const t = o.duration * (i - .4) / 12, r = await o.page.evaluate((x) => (window as any).stageReport(x), t) as Report;
+    for (const c of r.cards) (inFrame(c) && c.letter * units >= 26 ? read : unread).add(c.text);
+    const clear = (b: Box) => !b.behind && b.l > 0 && b.t > 0 && b.r < 1 && b.b < 1 && !(o.band && b.b > o.band.y + .01 && b.t < o.band.y + o.band.h && b.r > o.band.x && b.l < o.band.x + o.band.w);
+    // Entrances, whips and looks at a card may hide faces for a moment.
+    lost = r.heads.length && !r.heads.some(clear) && !r.cards.some(inFrame) ? lost + 1 : 0;
+    if (i > 8 && lost > 1) add(`no face is clear of the edges and captions near ${t.toFixed(1)}s`);
+  }
+  for (const text of unread) if (!read.has(text)) add(`a card is never whole and large enough to read: "${text.slice(0, 24)}"`);
 }
 
 const light = (hex: string) => { const [r, g, b] = [1, 3, 5].map((i) => { const c = parseInt(hex.slice(i, i + 2), 16) / 255; return c <= .03928 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; }); return .2126 * r! + .7152 * g! + .0722 * b!; };
@@ -264,7 +296,7 @@ async function writeSheet(file: string, title: string, rows: { name: string; cel
   console.log(file);
 }
 const DEFAULT_TIMES = (d: number) => [0, .1, .2, .35, .6, 1.1, d * .6, d - .2, d - .1, d - .034].filter((t, i, all) => t >= 0 && all.indexOf(t) === i);
-const size = async (id: string, area = 58_000) => { const f = await loadFormat(id), r = f.width / f.height, h = Math.sqrt(area / r); return { w: Math.round(h * r), h: Math.round(h), ratio: r }; };
+const size = async (id: string, area = 58_000 * Number(opt.zoom)) => { const f = await loadFormat(id), r = f.width / f.height, h = Math.sqrt(area / r); return { w: Math.round(h * r), h: Math.round(h), ratio: r }; };
 const BACKGROUNDS = ["studio", "sky", "outdoor", "devlog", "gameplay", "white"];
 
 async function sheet(scenes: Scene[], styles: string[], formatId: string, name: string) {
@@ -320,5 +352,5 @@ try {
   } else if (mode === "sheet") for (const formatId of list(opt.formats) ?? ["short"]) await sheet(scenes, styles, formatId, opt.text!);
   else if (mode === "grid") for (const formatId of list(opt.formats) ?? ["short"]) await grid(scenes, styles, formatId);
   else throw new Error(`Unknown command "${mode}". Use check, sheet or grid.`);
-} finally { await browser.close(); }
+} finally { await browser.close(); await (await chip)?.close(); }
 process.exitCode = failures ? 1 : 0;

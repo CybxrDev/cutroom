@@ -18,6 +18,7 @@ test("a line break in a text prop starts a new line in every scene", async () =>
     const page = await browser.newPage({ viewport: { width: 1080, height: 1920 } });
     for (const id of await listLibrary("scenes")) {
       const scene = await loadScene(id);
+      if (scene.stage) continue; // Words there are part of the picture; scripts/gallery.ts checks them.
       for (const [key, spec] of Object.entries(scene.props)) {
         if (scene.props.words || !(spec.type === "text" || key === "items") || ONE_LINE.has(`${id}.${key}`)) continue;
         const text = "Upper\nLower", props = resolveProps(scene, { [key]: spec.type === "list" ? [text] : text, ...(id === "meme-frame" && key === "bottom" && { look: "classic" }) }), input = sceneInput(style, sceneFormat(format, format), props, 4), html = await scenePage(scene, input);

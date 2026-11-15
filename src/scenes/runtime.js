@@ -67,6 +67,8 @@
     scan(from, to, fps) {
       const states = [], seen = new Map(), frames = [];
       let box = null;
+      // An opaque 3D picture fills the frame and moves all the time, so there is nothing to find out by drawing it twice.
+      if (document.querySelector("canvas") && !/^rgba\(.*, 0\)$/.test(getComputedStyle(document.body).backgroundColor)) { for (let f = from; f < to; f++) frames.push(states.push(f) - 1); return { states, frames, box: [0, 0, innerWidth, innerHeight], warnings: [...warnings], opaque: true }; }
       for (let f = from; f < to; f++) {
         seek(f / fps);
         const live = document.querySelector("canvas") ? f : "";

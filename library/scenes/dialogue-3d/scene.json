@@ -1,0 +1,19 @@
+{
+  "description": "Two blocky 3D characters talk. The camera goes to whoever speaks, the other one listens and reacts. Lines follow the voice, or play by themselves with speech bubbles. Full frame.",
+  "tags": ["3d", "character", "dialogue", "story"],
+  "duration": 6,
+  "stage": true,
+  "props": {
+    "lines": { "type": "list", "default": [{ "who": "left", "text": "Did you test it?" }, { "who": "right", "text": "It works on my machine.", "feel": "smug" }], "description": "[{ \"who\": \"left\", \"text\": \"...\", \"feel\": \"happy\", \"do\": \"shrug\" }] in speaking order. Text should match the voice. feel and do are optional, with the names of character-scene." },
+    "left": { "type": "choice", "options": ["kai", "mia", "rex", "zoe", "boss", "dev", "guard", "nova", "sam", "bit"], "default": "mia" },
+    "right": { "type": "choice", "options": ["kai", "mia", "rex", "zoe", "boss", "dev", "guard", "nova", "sam", "bit"], "default": "dev" },
+    "leftSkin": { "type": "skin", "default": "", "description": "An imported Minecraft-format skin PNG in place of the character" },
+    "rightSkin": { "type": "skin", "default": "" },
+    "leftModel": { "type": "model", "default": "", "description": "A .glb file in CUTROOM_HOME/library/models in place of the character" },
+    "rightModel": { "type": "model", "default": "" },
+    "set": { "type": "choice", "options": ["room", "island", "classroom", "rooftop", "machines", "studio", "grid"], "default": "rooftop" },
+    "light": { "type": "choice", "options": ["auto", "day", "warm", "night", "stage", "studio", "neon"], "default": "auto" },
+    "bubbles": { "type": "choice", "options": ["auto", "on", "off"], "default": "auto", "description": "Speech bubbles. auto: only when nobody is heard" },
+    "cuts": { "type": "choice", "options": ["cut", "ease", "whip", "none"], "default": "cut", "description": "How the camera goes to the next speaker. none keeps both in view" }
+  }
+}

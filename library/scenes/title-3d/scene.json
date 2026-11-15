@@ -1,0 +1,16 @@
+{
+  "description": "A title as solid 3D letters standing in a world: the words drop in one by one with weight while the camera moves. For openings and chapters. Full frame.",
+  "tags": ["3d", "title", "hook", "chapter"],
+  "duration": 3.5,
+  "stage": true,
+  "captions": "hide",
+  "props": {
+    "title": { "type": "text", "default": "I made\na game" },
+    "kicker": { "type": "text", "default": "", "description": "A small sign beside the title" },
+    "set": { "type": "choice", "options": ["island", "studio", "rooftop", "machines", "grid", "classroom"], "default": "island" },
+    "light": { "type": "choice", "options": ["auto", "day", "warm", "night", "stage", "studio", "neon"], "default": "auto" },
+    "color": { "type": "color", "default": "", "description": "Colour of the letters. Empty: white, or dark on a light studio" },
+    "side": { "type": "color", "default": "", "description": "Colour of their depth. Empty: the style's accent" },
+    "character": { "type": "choice", "options": ["", "kai", "mia", "rex", "zoe", "boss", "dev", "guard", "nova", "sam", "bit"], "default": "kai", "description": "Someone who reacts to the falling letters. Empty: nobody" }
+  }
+}

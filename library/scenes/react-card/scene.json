@@ -1,0 +1,21 @@
+{
+  "description": "A character reacts to a comment, headline or screenshot: the camera starts close on the card, a marker sweeps over the key words, then it whips to the character's face. Full frame, 3D.",
+  "tags": ["3d", "character", "comment", "screenshot", "reaction"],
+  "duration": 5,
+  "stage": true,
+  "props": {
+    "text": { "type": "text", "default": "This will never work, just give up" },
+    "author": { "type": "text", "default": "@someone" },
+    "title": { "type": "text", "default": "", "description": "A headline instead of, or above, the text" },
+    "image": { "type": "image", "default": "", "description": "A screenshot. Leave text, author and title empty to show it alone" },
+    "highlight": { "type": "text", "default": "", "description": "Words of the text to mark" },
+    "reaction": { "type": "choice", "options": ["laugh", "shocked", "angry", "sad", "think", "facepalm", "celebrate", "scared", "shrug", "fall"], "default": "shocked" },
+    "reactAt": { "type": "number", "default": 0, "description": "Second at which the camera goes to the character. 0: after there was time to read" },
+    "character": { "type": "choice", "options": ["kai", "mia", "rex", "zoe", "boss", "dev", "guard", "nova", "sam", "bit"], "default": "sam" },
+    "skin": { "type": "skin", "default": "", "description": "An imported Minecraft-format skin PNG in place of the character" },
+    "model": { "type": "model", "default": "", "description": "A .glb file in CUTROOM_HOME/library/models in place of the character" },
+    "set": { "type": "choice", "options": ["room", "island", "classroom", "rooftop", "machines", "studio", "grid"], "default": "studio" },
+    "light": { "type": "choice", "options": ["auto", "day", "warm", "night", "stage", "studio", "neon"], "default": "auto" },
+    "color": { "type": "color", "default": "", "description": "Backdrop of the studio set. Empty: the style's accent" }
+  }
+}

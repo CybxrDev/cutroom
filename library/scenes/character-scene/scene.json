@@ -1,0 +1,25 @@
+{
+  "description": "A blocky 3D character acts on a set: walks in, waves, points, thinks, types, celebrates, talks in time with the voice. Full frame.",
+  "tags": ["3d", "character", "story"],
+  "duration": 4,
+  "stage": true,
+  "props": {
+    "character": { "type": "choice", "options": ["kai", "mia", "rex", "zoe", "boss", "dev", "guard", "nova", "sam", "bit"], "default": "kai" },
+    "outfit": { "type": "any", "default": null, "description": "Changes to the character, such as { \"shirt\": \"#e2483d\", \"hair\": \"cap\" }. Fields are in src/scenes/three/looks.js." },
+    "skin": { "type": "skin", "default": "", "description": "An imported Minecraft-format skin PNG (64x64). Replaces the character." },
+    "model": { "type": "model", "default": "", "description": "A .glb file in CUTROOM_HOME/library/models. Replaces the character." },
+    "set": { "type": "choice", "options": ["room", "island", "classroom", "rooftop", "machines", "studio", "grid", "none"], "default": "room", "description": "none puts the character over the footage" },
+    "light": { "type": "choice", "options": ["auto", "day", "warm", "night", "stage", "studio", "neon"], "default": "auto" },
+    "action": { "type": "choice", "options": ["idle", "wave", "point", "present", "think", "shrug", "facepalm", "celebrate", "jump", "fall", "type", "sit", "clap", "nod", "shake", "slump", "scared", "dance", "walk", "run"], "default": "wave", "description": "walk and run bring the character in from the side" },
+    "beats": { "type": "list", "default": [], "description": "Several actions in turn instead of one: [{ \"at\": 0, \"do\": \"walk\" }, { \"at\": 1.4, \"do\": \"point\", \"feel\": \"happy\", \"look\": \"camera\" }]. Seconds from the start of the scene." },
+    "feel": { "type": "choice", "options": ["auto", "neutral", "happy", "laughing", "sad", "angry", "annoyed", "shocked", "scared", "smug", "thinking", "unsure", "proud", "dizzy"], "default": "auto" },
+    "talk": { "type": "boolean", "default": true, "description": "The character says the words that are spoken while the scene is up" },
+    "hold": { "type": "choice", "options": ["", "phone", "mug", "book", "coin", "cash", "gem", "trophy", "heart", "bulb", "rocket", "controller", "lock", "warning", "laptop"], "default": "" },
+    "image": { "type": "image", "default": "", "description": "A logo or picture that drops in beside the character, cut out along its edge" },
+    "imageAt": { "type": "number", "default": 0.6 },
+    "extras": { "type": "number", "default": 0, "description": "People in the background, 0 to 6" },
+    "shot": { "type": "choice", "options": ["close", "medium", "full", "wide"], "default": "medium" },
+    "angle": { "type": "choice", "options": ["left", "front", "right", "low"], "default": "left", "description": "The side the camera stands on" },
+    "camera": { "type": "choice", "options": ["push", "pull", "orbit", "whip", "still"], "default": "push", "description": "whip starts with a fast pan" }
+  }
+}

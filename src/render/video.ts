@@ -327,10 +327,10 @@ function sceneLayer(g: Graph, base: string, l: Layer & { kind: "scene" }): strin
   // Neighbouring runs merge so the expression stays short.
   const merged: [number, number][] = [];
   for (const m of on.map((s) => s.match(/\d+/g)!.map(Number) as [number, number])) { const p = merged.at(-1); if (p && p[1] + 1 === m[0]) p[1] = m[1]; else merged.push([...m]); }
-  const input = g.input(["-protocol_whitelist", "file", "-format_whitelist", "concat,image2,png_pipe", "-f", "concat", "-safe", "0", "-i", `LIST${g.lists.length}`]);
+  const input = g.input(["-protocol_whitelist", "file", "-format_whitelist", "concat,image2,png_pipe,jpeg_pipe", "-f", "concat", "-safe", "0", "-i", `LIST${g.lists.length}`]);
   g.lists.push({ dir: c.dir, text: lines.join("\n") });
   // Early by the same quarter frame as onFrames; here one picture can last many frames, so durations carry the time.
-  const v = g.one(`${input}:v:0`, `settb=1/90000,setpts=PTS+${n4((first - g.start - 0.25) / g.c.rate)}/TB,scale=${cw}:${ch}:out_color_matrix=bt709:out_range=tv,format=yuva420p`);
+  const v = g.one(`${input}:v:0`, `settb=1/90000,setpts=PTS+${n4((first - g.start - 0.25) / g.c.rate)}/TB,scale=${cw}:${ch}${lastFile.endsWith(".jpg") ? ":in_color_matrix=bt601:in_range=pc" : ""}:out_color_matrix=bt709:out_range=tv,format=yuva420p`);
   return g.add([base, v], `overlay=${cx}:${cy}:eof_action=repeat:enable='${merged.map(([a, b]) => `between(n,${a},${b})`).join("+")}'`)[0]!;
 }
 

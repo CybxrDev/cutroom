@@ -1,0 +1,34 @@
+<style>
+  .words { position: absolute; left: var(--safe-left); right: var(--safe-right); bottom: calc(var(--safe-bottom) + 170 * var(--u)); text-align: center; }
+  .title { font: var(--weight-heading) calc(104 * var(--u))/1.04 var(--font-heading); white-space: pre-line; text-shadow: 0 calc(4 * var(--u)) calc(26 * var(--u)) rgba(0, 0, 0, .55); animation: rise .5s calc(.35s * var(--pace)) var(--pop) both; }
+  .label { font-size: calc(42 * var(--u)); margin-top: calc(14 * var(--u)); white-space: pre-line; text-shadow: 0 calc(2 * var(--u)) calc(14 * var(--u)) rgba(0, 0, 0, .6); animation: rise .5s calc(.5s * var(--pace)) var(--ease) both; }
+  .wide .words { left: 52%; bottom: auto; top: 50%; transform: translateY(-50%); text-align: left; }
+  .dark { color: #14161c; } .dark * { text-shadow: none; }
+  @keyframes rise { from { opacity: 0; translate: 0 calc(60 * var(--u)); filter: blur(calc(10 * var(--u))); } }
+</style>
+<div class="words"><div class="title"></div><div class="label"></div></div>
+<script type="module">
+  import { stage, V, clamp, ease } from "stage";
+  const LIGHT = { studio: "studio", grid: "stage", machines: "night", rooftop: "day", island: "day", none: "studio" };
+  let s;
+  window.scene = {
+    async mount(input) {
+      const p = input.props, named = Boolean(p.title || p.label), wide = !input.format || input.format.width > input.format.height * 1.05;
+      s = await stage(input, { set: p.set, look: p.light === "auto" ? LIGHT[p.set] : p.light, setOptions: { board: false, ...(p.color && { color: p.color }) }, captions: false });
+      document.body.classList.toggle("wide", wide); const words = document.querySelector(".words");
+      for (const k of ["title", "label"]) { const el = document.querySelector(`.${k}`); el.textContent = p[k]; if (!p[k]) el.remove(); else cutroom.fit(el, { height: input.format.height * (k === "title" ? .2 : .1) }); }
+      const c = new s.THREE.Color(p.set === "studio" ? p.color || input.style.colors.accent : "#000000"); if (p.set === "studio" && c.r * .3 + c.g * .59 + c.b * .11 > .35 || p.set === "island" || p.set === "rooftop") words.classList.add("dark");
+      const base = p.set === "none" ? 0 : .3; if (base) s.prop("podium", { height: base, radius: .85 });
+      const height = 1.35, spinner = p.image ? await s.extrude(p.image, { size: 1.35, depth: .24 }, { at: [0, base + .82, 0] }) : p.model ? (await s.model(p.model, { at: [0, base, 0], height })).group : s.prop(p.object);
+      if (!p.image && !p.model) { const b = new s.THREE.Box3().setFromObject(spinner), z = b.getSize(V()); spinner.scale.setScalar(Math.min(height / z.y, 1.5 / z.x)); }
+      const y = p.image ? base + .82 : base, float = p.model ? 0 : .07;
+      s.each((t) => {
+        const u = clamp(t / 1.15), k = s.pop(t, .55), turn = p.spin === "full" ? t * 1.7 : p.spin === "sway" ? Math.sin(t * 1.3) * .45 : -(1 - ease.out(u)) * Math.PI * 2 + Math.sin(Math.max(0, t - .8) * 1.2) * .3;
+        spinner.rotation.y = turn - .18; spinner.position.y = y + float * (1 + Math.sin(t * 2)) * k + (1 - k) * 1.1; if (!spinner.userData.size) spinner.userData.size = spinner.scale.x; spinner.scale.setScalar(spinner.userData.size * Math.max(.001, Math.min(1, t * 6 + .05)));
+      });
+      const x = wide && named ? .3 : .5;
+      s.shots([{ at: 0, on: V(0, base + .68, 0), radius: .98, size: "medium", yaw: 8, pitch: 9, air: wide || !named ? 1 : .96, place: [x, wide ? .5 : named ? .35 : .47], drift: "push" }]);
+    },
+    update(t) { s.draw(t); },
+  };
+</script>
