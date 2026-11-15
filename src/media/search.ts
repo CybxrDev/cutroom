@@ -108,19 +108,21 @@ export async function searchStock(o: SearchOptions): Promise<SearchResponse> {
   const names = (Object.keys(SOURCES) as SourceName[]).filter((n) => (!o.sources?.length || o.sources.includes(n)) && SOURCES[n].kinds.some((k) => kinds.includes(k)));
   if (!names.length) throw new Error(`None of the chosen sources has ${kinds.join(" or ")} results. Leave out "sources" to use all of them.`);
   const off = names.flatMap((source) => { const env = SOURCES[source].env; return env && !process.env[env] ? [{ source, reason: `Set ${env} to use it.` }] : []; });
-  const warnings: string[] = [], lists: Item[][] = [];
+  const warnings: string[] = [];
   const calls = names.filter((n) => !off.some((x) => x.source === n)).flatMap((name) => SOURCES[name].kinds.filter((k) => kinds.includes(k)).map(async (kind) => {
     const key = process.env[SOURCES[name].env ?? ""] ?? "", signal = o.signal ? AbortSignal.any([o.signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000);
     try {
       const { items, warning } = await ask(name, { query, kind, orientation: o.orientation, minDuration: o.minDuration, signal }, key) as { items: Item[]; warning?: string };
-      lists.push(items);
       if (warning && !warnings.includes(warning)) warnings.push(warning);
+      return items;
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e);
       warnings.push(`${name} gave no ${kind} results: ${key ? text.replaceAll(key, "[key]") : text}`);
+      return [];
     }
   }));
-  await Promise.all(calls);
+  // In the order asked, not the order answered: equal results keep their places from one search to the next.
+  const lists = await Promise.all(calls);
   o.signal?.throwIfAborted();
   let results = rank(lists, query, { orientation: o.orientation, minDuration: o.minDuration, limit });
   const items = new Map(lists.flat().map((i) => [refOf(i), i]));
