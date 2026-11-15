@@ -18,8 +18,7 @@
       const stage = document.querySelector(".stage"), title = document.querySelector(".title");
       const layout = (room) => {
         title.className = "title"; title.style.fontSize = "";
-        const words = props.text.trim().split(/\s+/).map((word) => { const span = document.createElement("span"); span.textContent = word; return span; });
-        title.replaceChildren(...words.flatMap((w) => [w, " "]));
+        const words = cutroom.words(title, props.text);
         cutroom.fit(title, { height: Math.min(room * .8, innerHeight * .34) });
 
         // Let the browser balance the lines first, then turn each line into its own block.

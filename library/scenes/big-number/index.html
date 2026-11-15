@@ -5,7 +5,7 @@
     animation: in calc(.34s * var(--pace)) var(--ease) backwards, out var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
   .number { padding: calc(20 * var(--u)) calc(44 * var(--u)) calc(16 * var(--u)); font: var(--weight-heading) calc(236 * var(--u))/1.02 var(--font-heading); letter-spacing: -.03em; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .value { display: inline-block; transform-origin: 0 80%; animation: land calc(.34s * var(--pace)) var(--land) var(--pop) backwards; }
-  .label { padding: calc(16 * var(--u)) calc(46 * var(--u)) calc(20 * var(--u)); background: var(--color-accent); color: var(--color-onAccent); font-size: calc(46 * var(--u)); line-height: 1.2; font-weight: max(600, var(--weight-body)); text-wrap: balance;
+  .label { white-space: pre-line; padding: calc(16 * var(--u)) calc(46 * var(--u)) calc(20 * var(--u)); background: var(--color-accent); color: var(--color-onAccent); font-size: calc(46 * var(--u)); line-height: 1.2; font-weight: max(600, var(--weight-body)); text-wrap: balance;
     animation: label calc(.4s * var(--pace)) calc(.14s * var(--pace)) var(--ease) backwards; }
   @keyframes in { from { clip-path: inset(100% 0 0 0); transform: translateY(calc(50 * var(--u))); } to { clip-path: inset(0); } }
   @keyframes out { to { opacity: 0; transform: translateY(calc(36 * var(--u))); } }

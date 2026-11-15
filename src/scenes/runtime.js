@@ -99,6 +99,17 @@
       Object.assign(el.style, { left: `${best.x}px`, top: `${best.y}px`, right: "auto", bottom: "auto", width: `${w}px`, translate: "none" });
       return { position: best.position, clear: covered(best) < 1 };
     },
+    /** Fills an element with a span for each word and returns them, for words that move one by one. Line breaks in the text stay. */
+    words(el, text) {
+      const spans = [];
+      el.replaceChildren(...String(text).trim().split(/\s*\n\s*/).flatMap((line, i) => [...(i ? [document.createElement("br")] : []), ...line.split(/\s+/).filter(Boolean).flatMap((word) => {
+        const span = document.createElement("span");
+        span.textContent = word;
+        spans.push(span);
+        return [span, " "];
+      })]));
+      return spans;
+    },
     /** Shrinks an element's font until it fits. Sizes default to the space of its parent. */
     fit(el, { width = el.parentElement.clientWidth, height = Infinity, min = 12 } = {}) {
       let size = parseFloat(getComputedStyle(el).fontSize);

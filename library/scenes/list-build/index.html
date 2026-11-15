@@ -2,12 +2,12 @@
   :root { --out: calc(.24s * var(--pace)); }
   .stage { position: absolute; top: var(--safe-top); left: var(--safe-left); max-width: calc(var(--w) - var(--safe-left) - var(--safe-right)); width: max-content; animation: leave var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
   .list { font-size: calc(54 * var(--u)); max-width: min(100%, calc(1000 * var(--u))); display: grid; justify-items: start; gap: .22em; }
-  .title { padding: .18em .5em .24em; margin-bottom: .1em; border-radius: calc(var(--radius) * .5); background: var(--color-accent); color: var(--color-onAccent); font: var(--weight-heading) 1.05em/1.12 var(--font-heading); animation: row calc(.36s * var(--pace)) var(--ease) backwards; }
+  .title { white-space: pre-line; padding: .18em .5em .24em; margin-bottom: .1em; border-radius: calc(var(--radius) * .5); background: var(--color-accent); color: var(--color-onAccent); font: var(--weight-heading) 1.05em/1.12 var(--font-heading); animation: row calc(.36s * var(--pace)) var(--ease) backwards; }
   .item { display: flex; align-items: stretch; border-radius: calc(var(--radius) * .5); overflow: hidden; background: var(--color-plate, var(--color-surface)); color: var(--color-onPlate, var(--color-text)); animation: row calc(.36s * var(--pace)) var(--at) var(--ease) backwards; }
   .marker { flex: none; width: 1.6em; display: grid; place-items: center; font: var(--weight-heading) .95em/1 var(--font-heading); background: color-mix(in srgb, currentColor 16%, transparent); }
   .marker svg { width: .8em; height: .8em; fill: none; stroke: currentColor; stroke-width: 4; stroke-linecap: square; }
   .newest .marker { background: var(--color-accent); color: var(--color-onAccent); }
-  .text { padding: .3em .55em .36em; line-height: 1.18; font-weight: max(600, var(--weight-body)); text-wrap: balance; }
+  .text { white-space: pre-line; padding: .3em .55em .36em; line-height: 1.18; font-weight: max(600, var(--weight-body)); text-wrap: balance; }
   @keyframes row { from { clip-path: inset(0 100% 0 0); transform: translateX(calc(-40 * var(--u))); } to { clip-path: inset(0); } }
   @keyframes leave { to { opacity: 0; transform: translateX(calc(-50 * var(--u))); } }
 </style>

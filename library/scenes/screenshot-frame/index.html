@@ -11,7 +11,7 @@
   .address { flex: 1; min-width: 0; margin-left: calc(10 * var(--u)); padding: calc(6 * var(--u)) calc(20 * var(--u)); border-radius: calc(var(--radius) * .5); background: var(--color-bg); font-size: calc(35 * var(--u)); line-height: 1.2; min-height: 1.6em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .frame img { display: block; object-fit: cover; object-position: top; }
   .empty { display: grid; place-items: center; color: var(--color-muted); font-size: calc(40 * var(--u)); }
-  .caption { max-width: 100%; padding: calc(12 * var(--u)) calc(28 * var(--u)) calc(15 * var(--u)); border-radius: calc(var(--radius) * .5); background: var(--color-accent); color: var(--color-onAccent); font-size: calc(46 * var(--u)); line-height: 1.2; font-weight: max(600, var(--weight-body)); text-align: center; text-wrap: balance;
+  .caption { white-space: pre-line; max-width: 100%; padding: calc(12 * var(--u)) calc(28 * var(--u)) calc(15 * var(--u)); border-radius: calc(var(--radius) * .5); background: var(--color-accent); color: var(--color-onAccent); font-size: calc(46 * var(--u)); line-height: 1.2; font-weight: max(600, var(--weight-body)); text-align: center; text-wrap: balance;
     animation: caption calc(.36s * var(--pace)) calc(.4s * var(--pace)) var(--ease) backwards, out var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
   @keyframes in { from { opacity: 0; transform: translateY(calc(160 * var(--u))) rotate(-3.5deg) scale(.94); } 45% { opacity: 1; } }
   @keyframes caption { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }

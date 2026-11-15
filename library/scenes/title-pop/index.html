@@ -21,12 +21,7 @@
       card.classList.add(props.position === "auto" ? "top" : props.position);
       const kicker = document.querySelector(".kicker"), title = document.querySelector(".title");
       if (props.kicker) kicker.textContent = props.kicker; else kicker.remove();
-      props.title.split(/\s+/).forEach((word, i) => {
-        const span = document.createElement("span");
-        span.textContent = word;
-        span.style.setProperty("--i", i);
-        title.append(span, " ");
-      });
+      cutroom.words(title, props.title).forEach((span, i) => span.style.setProperty("--i", i));
       const height = cutroom.fit(title, { height: innerHeight * .3 }) && title.offsetHeight;
       // A tight frame may only have room for a smaller title.
       if (props.position === "auto") for (const size of [1, .8, .62]) {

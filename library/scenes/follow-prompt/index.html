@@ -6,7 +6,7 @@
   .avatar { flex: none; width: calc(112 * var(--u)); height: calc(112 * var(--u)); object-fit: cover; border-radius: min(50%, calc(var(--radius) * 3)); }
   .who { min-width: 0; flex: 1 1 auto; }
   .handle { font: var(--weight-heading) calc(56 * var(--u))/1.15 var(--font-heading); letter-spacing: -.01em; white-space: nowrap; width: fit-content; }
-  .note { font-size: calc(36 * var(--u)); line-height: 1.25; opacity: .8; text-wrap: balance; }
+  .note { white-space: pre-line; font-size: calc(36 * var(--u)); line-height: 1.25; opacity: .8; text-wrap: balance; }
   .press { position: relative; flex: none; }
   .button { display: grid; padding: calc(20 * var(--u)) calc(34 * var(--u)) calc(22 * var(--u)); border-radius: calc(var(--radius) * .7); background: var(--color-accent); color: var(--color-onAccent); font: var(--weight-heading) calc(44 * var(--u))/1.1 var(--font-heading); white-space: nowrap; text-align: center; animation: press .24s calc(var(--tap) - .08s) ease-in-out; }
   .button span { grid-area: 1 / 1; } .off { visibility: hidden; }

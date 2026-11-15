@@ -7,8 +7,8 @@
   .number, .title, .subtitle { margin: 0; animation: rise calc(.5s * var(--pace)) calc((.2s + var(--i) * .09s) * var(--pace)) var(--ease) backwards; }
   .number { color: var(--mark); font: var(--weight-heading) calc(520 * var(--u))/.82 var(--font-heading); letter-spacing: -.04em; white-space: nowrap; width: fit-content; }
   .rule { height: calc(10 * var(--u)); background: var(--mark); transform-origin: left; animation: draw calc(.6s * var(--pace)) calc(.22s * var(--pace)) var(--ease) backwards; }
-  .title { font: var(--weight-heading) calc(132 * var(--u))/1.06 var(--font-heading); letter-spacing: -.02em; text-wrap: balance; }
-  .subtitle { font-size: calc(50 * var(--u)); line-height: 1.35; max-width: calc(1000 * var(--u)); text-wrap: pretty; }
+  .title { white-space: pre-line; font: var(--weight-heading) calc(132 * var(--u))/1.06 var(--font-heading); letter-spacing: -.02em; text-wrap: balance; }
+  .subtitle { white-space: pre-line; font-size: calc(50 * var(--u)); line-height: 1.35; max-width: calc(1000 * var(--u)); text-wrap: pretty; }
   @media (min-aspect-ratio: 5/4) {
     .content { grid-template-columns: auto 1fr; column-gap: calc(70 * var(--u)); align-items: center; }
     .number { grid-row: 1 / span 3; font-size: calc(560 * var(--u)); } .title { font-size: calc(156 * var(--u)); }

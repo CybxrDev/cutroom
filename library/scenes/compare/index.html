@@ -6,8 +6,8 @@
   .card { min-height: 0; display: flex; flex-direction: column; border-radius: var(--radius); overflow: hidden; }
   .before { background: var(--color-surface); color: var(--color-text); animation: in calc(.42s * var(--pace)) var(--ease) backwards; }
   .after { background: var(--color-accent); color: var(--color-onAccent); animation: land calc(.46s * var(--pace)) var(--reveal) var(--pop) backwards; }
-  .label { padding: calc(20 * var(--u)) calc(32 * var(--u)) 0; font-size: calc(42 * var(--u)); line-height: 1.2; font-weight: 700; } .before .label { color: var(--color-muted); }
-  .text { padding: calc(4 * var(--u)) calc(32 * var(--u)) calc(26 * var(--u)); font: var(--weight-heading) calc(88 * var(--u))/1.1 var(--font-heading); letter-spacing: -.015em; text-wrap: balance; }
+  .label { white-space: pre-line; padding: calc(20 * var(--u)) calc(32 * var(--u)) 0; font-size: calc(42 * var(--u)); line-height: 1.2; font-weight: 700; } .before .label { color: var(--color-muted); }
+  .text { white-space: pre-line; padding: calc(4 * var(--u)) calc(32 * var(--u)) calc(26 * var(--u)); font: var(--weight-heading) calc(88 * var(--u))/1.1 var(--font-heading); letter-spacing: -.015em; text-wrap: balance; }
   .images .text { font-size: calc(52 * var(--u)); }
   .picture { flex: 1; min-height: 0; margin: calc(14 * var(--u)) calc(14 * var(--u)) calc(14 * var(--u)); } .picture img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: calc(var(--radius) * .5); }
   @keyframes in { from { clip-path: inset(0 100% 0 0); transform: translateX(calc(-50 * var(--u))); } to { clip-path: inset(0); } }

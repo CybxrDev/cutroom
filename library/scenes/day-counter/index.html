@@ -10,7 +10,7 @@
   .track { display: flex; gap: calc(6 * var(--u)); height: calc(24 * var(--u)); margin-top: calc(14 * var(--u)); }
   .cell { flex: 1; overflow: hidden; border-radius: min(calc(6 * var(--u)), var(--radius)); background: color-mix(in srgb, currentColor 20%, transparent); }
   .fill { height: 100%; background: var(--color-accent); } .now { transform-origin: left; animation: fill var(--step) calc(var(--step) * 1.5) var(--ease) backwards; }
-  .note { margin-top: calc(24 * var(--u)); font-size: calc(46 * var(--u)); line-height: 1.22; font-weight: max(600, var(--weight-body)); text-wrap: balance; }
+  .note { white-space: pre-line; margin-top: calc(24 * var(--u)); font-size: calc(46 * var(--u)); line-height: 1.22; font-weight: max(600, var(--weight-body)); text-wrap: balance; }
   @keyframes in { from { clip-path: inset(0 0 100% 0); transform: translateY(calc(-50 * var(--u))); } to { clip-path: inset(0); } }
   @keyframes out { to { opacity: 0; transform: translateY(calc(-36 * var(--u))); } }
   @keyframes up { 99% { visibility: visible; } to { transform: translateY(-110%); visibility: hidden; } }

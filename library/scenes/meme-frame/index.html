@@ -1,10 +1,10 @@
 <style>
   @font-face { font-family: "Scene Meme"; src: url("Anton.ttf"); }
   .bar { position: absolute; top: 0; left: 0; right: 0; padding: max(var(--safe-top), calc(44 * var(--u))) max(var(--safe-right), calc(60 * var(--u))) calc(44 * var(--u)) max(var(--safe-left), calc(60 * var(--u))); background: #fff; color: #0b0b0b; }
-  .bar .text { font: 700 calc(80 * var(--u))/1.16 var(--font-body); letter-spacing: -.015em; text-wrap: pretty; }
+  .bar .text { white-space: pre-line; font: 700 calc(80 * var(--u))/1.16 var(--font-body); letter-spacing: -.015em; text-wrap: pretty; }
   .classic { position: absolute; left: max(var(--safe-left), var(--safe-right)); right: max(var(--safe-left), var(--safe-right)); }
   .classic.up { top: var(--safe-top); } .classic.down { bottom: var(--safe-bottom); }
-  .classic .text { font: 400 calc(128 * var(--u))/1.12 "Scene Meme"; text-transform: uppercase; text-align: center; text-wrap: balance; color: #fff; -webkit-text-stroke: calc(16 * var(--u)) #000; paint-order: stroke fill; }
+  .classic .text { white-space: pre-line; font: 400 calc(128 * var(--u))/1.12 "Scene Meme"; text-transform: uppercase; text-align: center; text-wrap: balance; color: #fff; -webkit-text-stroke: calc(16 * var(--u)) #000; paint-order: stroke fill; }
 </style>
 <script>
   window.scene = {

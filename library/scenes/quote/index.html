@@ -7,7 +7,7 @@
   .text span { display: inline-block; animation: word calc(.36s * var(--pace)) var(--at) var(--ease) backwards; }
   .by { display: flex; align-items: center; gap: calc(26 * var(--u)); margin-top: calc(52 * var(--u)); font-size: calc(46 * var(--u)); line-height: 1.25; animation: word calc(.4s * var(--pace)) var(--at) var(--ease) backwards; }
   .dash { flex: none; width: calc(70 * var(--u)); height: calc(8 * var(--u)); background: var(--mark); }
-  .author { font-weight: 700; } .source { opacity: .75; }
+  .author { white-space: pre-line; font-weight: 700; } .source { white-space: pre-line; opacity: .75; }
   @keyframes cover { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
   @keyframes uncover { from { clip-path: inset(0); } to { clip-path: inset(0 0 0 100%); } }
   @keyframes drop { from { opacity: 0; transform: translateY(calc(-50 * var(--u))); } }
@@ -23,12 +23,7 @@
     mount({ props, format, duration }) {
       const room = innerHeight - format.safe.top - format.safe.bottom;
       const text = document.querySelector(".text"), by = document.querySelector(".by");
-      const words = props.text.trim().split(/\s+/).map((word) => {
-        const span = document.createElement("span");
-        span.textContent = word;
-        text.append(span, " ");
-        return span;
-      });
+      const words = cutroom.words(text, props.text);
       cutroom.fit(text, { height: room * .58 });
 
       // Whole lines arrive together: easier to read than single words.

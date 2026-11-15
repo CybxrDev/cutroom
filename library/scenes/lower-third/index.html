@@ -3,7 +3,7 @@
   .tag { position: absolute; top: 0; width: max-content; max-width: calc(var(--w) - var(--safe-left) - var(--safe-right)); display: grid; justify-items: start; }
   .right { justify-items: end; }
   /* Two plates slide out of the same edge: the role leads, the name lands on top of it. */
-  .name, .role { max-width: 100%; animation: in calc(.45s * var(--pace)) var(--delay) var(--ease) backwards, out var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
+  .name, .role { white-space: pre-line; max-width: 100%; animation: in calc(.45s * var(--pace)) var(--delay) var(--ease) backwards, out var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
   .name { --delay: calc(.1s * var(--pace)); padding: calc(14 * var(--u)) calc(34 * var(--u)) calc(16 * var(--u)); border-radius: calc(var(--radius) * .6); background: var(--color-plate, var(--color-surface)); color: var(--color-onPlate, var(--color-text));
     font: var(--weight-heading) calc(64 * var(--u))/1.12 var(--font-heading); letter-spacing: -.01em; overflow-wrap: anywhere; text-wrap: balance; }
   .role { --delay: 0s; margin: 0 calc(22 * var(--u)); padding: calc(10 * var(--u)) calc(24 * var(--u)) calc(12 * var(--u)); border-radius: 0 0 calc(var(--radius) * .5) calc(var(--radius) * .5); background: var(--color-accent); color: var(--color-onAccent);
