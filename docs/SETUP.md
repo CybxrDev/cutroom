@@ -99,6 +99,17 @@ Never point a tunnel or proxy at Cutroom without a token. Cutroom refuses reques
 
 Put files in `library/music` and `library/sounds` in your projects folder. Every project can use them, and the assistant is told to prefer them. It can also search Openverse for free music and sounds; only licences that allow use in videos that earn money are offered, and the credit line comes with the video. Openverse allows few searches a day without an account.
 
+## Voices for a script
+
+Give your assistant a script and ask for a video, or read the script yourself and give it the recording as well. `cutroom setup` downloads the voice model (330 MB) from its authors' page; after that everything runs on this computer.
+
+- **Generated voices** come from Kokoro-82M (Apache-2.0), in English only, and you may publish them. Good ones to start with: `af_heart`, `af_bella`, `am_michael`, `am_puck`, `am_fenrir`, `bf_emma`, `bm_george`. Say how a name is pronounced and it is remembered for that narration.
+- **Voices of your Mac** (`say:Samantha`, `say:Thomas`) also work, in other languages too, but Apple's licence allows them for personal, non-commercial use only. Use them for drafts. Cutroom warns about them.
+- **Your own voice**: only as your recording. Cutroom does not copy anyone's voice.
+- YouTube, TikTok and Instagram ask you to say so when a realistic voice or picture was made with AI. There is a switch for it when you post.
+
+The parts used: `kokoro-mlx` (MIT), `misaki` (Apache-2.0) and spaCy (MIT) for pronunciation, `num2words` (LGPL, installed from its own page and not changed), and a small network from `g2p_en` (Apache-2.0) for unknown words. The usual espeak-ng (GPL-3) is left out on purpose.
+
 ## When something is wrong
 
 - Run `cutroom doctor`. Each problem comes with its fix.

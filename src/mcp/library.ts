@@ -51,7 +51,8 @@ export async function item(kind: Kind, id: string, o: { style?: string | undefin
   if (kind === "guide") return text((await getGuide(id)).text);
   if (kind === "format") return text(material(`format ${id}`, [JSON.stringify(await loadFormat(id), null, 1)]));
   if (kind === "style") { const { fontFiles: _, hash: __, ...s } = await loadStyle(id); return text(material(`style ${id}`, [JSON.stringify(s, null, 1)])); }
-  const s = await loadScene(id), { dir, hash: _, usesFace: __, ...info } = s;
+  // Only what the file itself says, without what loading adds: this can be saved again as it is.
+  const s = await loadScene(id), { dir } = s, info = Object.fromEntries(Object.entries(s).filter(([k]) => k in SceneInfo.shape));
   const about = [material(`scene ${id}`, [JSON.stringify(info, null, 1)]), o.source && material(`${id}/index.html`, [(await readFile(await inside(dir, "index.html") ?? "", "utf8")).slice(0, 30_000)])].filter(Boolean).join("\n");
   const formats = await listLibrary("formats"), styles = await listLibrary("styles");
   const shown = await scenePreview(id, { style: o.style ?? (styles.includes("clean") ? "clean" : styles[0]!), format: o.format ?? (formats.includes("short") ? "short" : formats[0]!), ...(o.props && { props: o.props }) }, signal).catch((e: Error) => { signal?.throwIfAborted(); return e; });

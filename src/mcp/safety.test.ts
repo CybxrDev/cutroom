@@ -135,7 +135,7 @@ test("a narration from a sound file plays over footage, with its captions", asyn
   const last = (await store.getTimeline(p, "v", 2)).main.at(-1)!; assert.deepEqual([last.layout.type, last.secondary!.volume, last.secondary!.mediaId], ["fit", 0, "m2"]); assert.doesNotMatch(v2, /background is seen/);
   const brief = await importMedia(p, at("brief.mp4"), "broll");
   assert.match(await good("create_edit", { project: p, title: "S", format: "short", clips: [{ from: "p4", second: { media: brief.id } }] }), /m3 ends at 4\.0s, before the speech over it does, so its last frame is held/);
-  assert.match(await good("create_edit", { project: p, title: "B", format: "short", clips: [{ from: "p4" }] }), /Nothing but the background is seen in c1/);
+  assert.match(await good("create_edit", { project: p, title: "B", format: "short", clips: [{ from: "p4" }] }), /1 beat without a picture/);
   await refused("create_edit", { project: p, title: "X", format: "short", clips: [{ from: "p4", layout: "pip", second: { media: "m2" } }] }, /sound only.*just one picture/);
   assert.equal((await callTool("check_frames", { project: p, output: "v", times: [1] })).content.filter((c) => c.type === "image").length, 1);
 });

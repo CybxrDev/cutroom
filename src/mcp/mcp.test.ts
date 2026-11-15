@@ -49,7 +49,7 @@ after(async () => { await stdio.close(); await web.close(); await server.close()
 test("the caller can learn the tools: few, described, small, with short instructions", async () => {
   for (const c of [stdio, web]) {
     const { tools } = await c.listTools(), size = JSON.stringify(tools).length;
-    assert.ok(tools.length <= 20); assert.ok(size < 29_300, `tool list is ${size} characters`);
+    assert.ok(tools.length <= 20); assert.ok(size < 31_000, `tool list is ${size} characters`);
     for (const t of tools) { assert.ok(t.description!.length > 60 && t.description!.length < 4096, t.name); assert.equal(t.inputSchema.type, "object"); assert.doesNotMatch(JSON.stringify(t.inputSchema), /\$ref|\$schema/); }
     const guide = c.getInstructions()!;
     assert.ok(guide.split(/\s+/).length < 400 && guide.length < 4096); assert.match(guide.slice(0, 512), /open_project.*render/s);
@@ -57,7 +57,7 @@ test("the caller can learn the tools: few, described, small, with short instruct
     for (const m of (guide + tools.map((t) => t.description).join(" ")).matchAll(/\b(?:open|import|read|compare|look|find|create|revise|check|job|save|search|fetch|review)_[a-z_]+/g)) assert.ok(names.has(m[0]) || /^(open_project|look_at)/.test(m[0]), `${m[0]} is not a tool`);
   }
   const { prompts } = await stdio.listPrompts();
-  assert.deepEqual(prompts.map((p) => p.name), ["make_short", "make_long_form", "make_devlog", "apply_notes"]);
+  assert.deepEqual(prompts.map((p) => p.name), ["make_short", "make_long_form", "make_devlog", "make_from_script", "apply_notes"]);
   assert.match((await stdio.getPrompt({ name: "make_short", arguments: { footage: "~/a.mp4", seconds: "30" } })).messages[0]!.content.type, /text/);
   await assert.rejects(stdio.getPrompt({ name: "make_short" }), /needs: footage/);
 });

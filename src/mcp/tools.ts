@@ -14,6 +14,7 @@ import { isSound } from "../media/search.ts";
 import { loadFormat, loadStyle } from "../scenes/library.ts";
 import { ensureStudio, IDLE_HOURS } from "../studio/service.ts";
 import { renderFile } from "../studio/view.ts";
+import { VOICES } from "../voice/index.ts";
 import { asSeconds, Editor, findWords, loadContext } from "./build.ts";
 import type { Context } from "./build.ts";
 import { describe, review } from "./describe.ts";
@@ -24,6 +25,7 @@ import { alwaysRules, changeAlways, changeStated, getGuide, guideFor, guides, pi
 import { picture, sheet } from "./images.ts";
 import type { Frame } from "./images.ts";
 import { catalogue, item, save } from "./library.ts";
+import { matchScript, voiceScript } from "./narrate.ts";
 import { allNotes, answerNotes, checkAnswers, describeNotes } from "./notes.ts";
 import { enough, uniqueSpeech } from "./speech.ts";
 import { startRender, studioLink } from "./studio.ts";
@@ -211,6 +213,28 @@ export const TOOLS: Tool[] = [
     },
   }),
   tool({
+    name: "narrate", title: "Voice a script, or match a recording to it",
+    description: `For a video that follows a written script. Gives sound and transcript, so captions use the script's spelling. Write one line for each picture: a sentence or half of one.
+With script: a local English voice reads it, as a job. No footage is needed. To reword, call again with narration and lines: only those are voiced anew.
+With script and recordings: finds every take of each line in the user's own recordings, chooses the best, and lists lines nobody said.`,
+    input: z.strictObject({
+      project, script: z.union([z.string(), z.array(z.string())]).optional().describe("One line per picture. Text in [brackets] is not spoken"),
+      recordings: z.array(z.string()).min(1).optional().describe("Analyzed media ids of the user reading the script"),
+      voice: z.string().optional().describe(`${Object.entries(VOICES).slice(0, 9).map(([id, d]) => `${id} (${d})`).join(", ")}. Default af_heart`),
+      speed: z.number().min(0.6).max(1.6).optional().describe("Default 1. About 1.15 suits shorts"),
+      say: z.record(z.string(), z.string()).optional().describe('Pronunciations, for names: {"Nguyen": "win"}'),
+      narration: z.string().optional().describe("Media id of a narration made here, to change it"),
+      lines: z.record(z.string(), z.string()).optional().describe('New text by line number: {"3": "..."}. "" removes one'),
+    }),
+    run: async (a) => {
+      if (a.recordings) return matchScript(a, await loadContext(a.project));
+      if (!a.script && !a.narration) throw new Error("Give script, or narration with what to change.");
+      if (a.lines && (a.script || !a.narration)) throw new Error("lines changes a narration: give it with narration, without script.");
+      if (a.narration) getMedia(await getProject(a.project), a.narration); else await getProject(a.project);
+      return report(await wait(heavy("narrate", "Narration", (c) => voiceScript(a, c, loadContext)).id, MAX_WAIT));
+    },
+  }),
+  tool({
     name: "look_at_footage", title: "See frames of footage", readOnly: true,
     description: "Shows frames of a video or image as one picture, each labelled with its source time in seconds. Use it to know what the footage looks like, to find where something happens, and to choose b-roll. Start wide, then narrow start and end.",
     input: z.strictObject({ project, media: z.string(), start: z.number().min(0).optional(), end: z.number().positive().optional(), count: z.number().int().min(1).max(24).optional().describe("Default 12") }),
@@ -239,7 +263,7 @@ export const TOOLS: Tool[] = [
     description: `Builds version 1 of a new edit from clips in playing order. Usual clip: {"from": "p12", "to": "p14"}. Cuts are placed between words; fillers and long pauses inside clips are removed; the picture follows the face; captions are added; framing alternates at jump cuts in short formats. Only give what should differ from that.
 Choose clips for meaning: open on the strongest line, use one take of each line, leave out what does not serve the point. The answer shows the exact words that remain: read it as the viewer hears it, and act on its warnings.
 Facecam over gameplay: clips from the facecam's words with layout "pip" or "split" and second {"media": game}. The voice stays up and the game is lowered.
-Narration from a sound file: clips from its words with second {"media": footage}, which then fills the frame and runs on under the voice.
+Narration from a sound file: clips from its words, each with second as its picture: {"media": footage or image} or {"scene": id, "props": {...}}. Footage runs on under the voice.
 For several versions or lengths, create several edits. To change an edit, use revise_edit.`,
     input: z.strictObject({
       project, title: z.string(), format: z.string().describe("Format id, such as short (vertical) or long (landscape). See library"), style: z.string().optional().describe("Style id. See library"),

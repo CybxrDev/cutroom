@@ -9,23 +9,27 @@ import type { OutputWord, Span } from "../core/time.ts";
 import { SFX } from "../render/sfx.ts";
 import { listLibrary, loadFormat, loadScene, loadStyle, resolveProps } from "../scenes/library.ts";
 import type { FormatInfo } from "../scenes/library.ts";
+import { getSpelling } from "../voice/index.ts";
 import { ClipForm, MusicForm, OverlayForm, SetEdit, SfxForm } from "./forms.ts";
 import type { CaptionsForm, Operation } from "./forms.ts";
 import { recordedTogether } from "./session.ts";
 import { oneLine, plural } from "./text.ts";
 
 type When = number | string;
-export type Context = { project: Project; transcripts: Map<string, Transcript>; /** Media whose file changed after it was transcribed. */ outdated?: string[] };
+export type Context = { project: Project; transcripts: Map<string, Transcript>; /** Media whose file changed after it was transcribed. */ outdated?: string[]; /** How the user's script spells the words of a recording, by "media:word". */ spelling?: Map<string, string> };
 export async function loadContext(projectId: string): Promise<Context> {
   const transcripts = new Map<string, Transcript>();
   // A file that changed is noticed here. One that is missing or half written must not block reading the project.
   await Promise.all((await getProject(projectId)).media.map((m) => refresh(projectId, m.id).catch(() => undefined)));
   const project = await getProject(projectId);
   await Promise.all(project.media.filter((m) => m.kind !== "image").map(async (m) => { const t = await getTranscript(projectId, m.id).catch(() => undefined); if (t?.words.length) transcripts.set(m.id, t); }));
-  return { project, transcripts, outdated: [...transcripts.keys()].filter((id) => isOutdated(projectId, id)) };
+  const spelling = new Map((await Promise.all([...transcripts.values()].map(async (t) => [...await getSpelling(projectId, t)].map(([w, s]) => [`${t.mediaId}:${w}`, s] as const)))).flat());
+  return { project, transcripts, spelling, outdated: [...transcripts.keys()].filter((id) => isOutdated(projectId, id)) };
 }
 
 const PUNCH = 1.12, SHORTEST = 0.12;
+/** Layer of a scene given as the picture of a clip: under titles and other graphics. */
+const PICTURE = 0;
 const round = (x: number) => Math.round(x * 1000) / 1000;
 const fail = (message: string): never => { throw new Error(message); };
 const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
@@ -335,15 +339,26 @@ export class Editor {
   insertClips(index: number, forms: ClipForm[], keep?: { id: string; replaces: string[]; look: ClipForm; media: string }) {
     forms.forEach((f, n) => {
       const look = keep && n && keep.look.second ? { ...keep.look, second: { ...keep.look.second, from: undefined } } : keep?.look;
-      const form = look ? this.inherit(look, f) : f;
+      const { form, scene } = this.picture(look ? this.inherit(look, f) : f);
       let made: Clip[];
       try { made = this.pieces(form, this.items.slice(0, index), n ? undefined : keep?.media); }
       catch (e) { throw new Error(`Clip ${n + 1} of ${forms.length}: ${(e as Error).message}`); }
       const id = keep && n === 0 ? keep.id : `c${this.nextGroup()}`;
       this.items.splice(index, 0, ...made.map((clip, i): Item => ({ clip: { ...clip, id: made.length > 1 ? `${id}_${i + 1}` : id }, ...(keep && n === 0 && { replaces: keep.replaces }) })));
+      if (scene) { if (keep && !n) this.dropPicture(keep.replaces); this.scenes.push({ clip: id, ...scene }); }
       index += made.length;
     });
   }
+  /** Scenes that are the picture of a clip, waiting to become overlays. */
+  private scenes: { clip: string; scene: string; props?: Record<string, unknown> | undefined }[] = [];
+  /** Takes the scene out of `second`: it is laid over the clip from its first to its last moment, and what is left of `second` is footage. */
+  private picture(f: ClipForm) {
+    if (!f.second?.scene) return f.second?.props ? fail("second.props belong to second.scene.") : { form: f, scene: undefined };
+    const { scene, props, ...rest } = f.second, { second: _, ...form } = f;
+    return { form: Object.keys(rest).length ? { ...form, second: rest } : form as ClipForm, scene: { scene, props } };
+  }
+  /** Removes the scene that was the picture of these clips. */
+  private dropPicture(clips: string[]) { this.t.overlays = this.t.overlays.filter((o) => !(o.type === "scene" && o.layer === PICTURE && "clip" in o.at && clips.some((c) => group(c) === group((o.at as { clip: string }).clip)))); }
   /** A replacement keeps the speed and layout of what it replaces unless it says otherwise. */
   private inherit(look: ClipForm, f: ClipForm): ClipForm {
     if (f.layout || f.second || f.crop || f.focus || f.amount !== undefined) return { speed: look.speed, volume: look.volume, ...f };
@@ -437,7 +452,7 @@ export class Editor {
   private onlyVoice() { const v = new Set(this.items.map((x) => this.voice(x.clip).mediaId)); return v.size === 1 ? [...v][0] : undefined; }
 
   async apply(op: Operation) {
-    const state = () => JSON.stringify([this.items.map((x) => x.clip), this.t, this.waiting.length]), before = state(), notes = this.notes.length;
+    const state = () => JSON.stringify([this.items.map((x) => x.clip), this.t, this.waiting.length, this.scenes]), before = state(), notes = this.notes.length;
     await this.perform(op);
     if (state() !== before) return;
     fail(this.notes.slice(notes).join(" ") || (op.op === "cut" ? "What plays there was already removed or replaced by an earlier operation in this list." : op.op === "move" ? "The clips are already in that place." : op.op === "replace" ? "The new clips are the same as the old ones." : "The edit already has these values, so this would change nothing."));
@@ -452,7 +467,8 @@ export class Editor {
     switch (op.op) {
       case "insert": {
         if (!op.clips?.length) fail(`"insert" needs clips.`);
-        return this.insertClips(this.after(op.after, "insert"), op.clips!);
+        this.insertClips(this.after(op.after, "insert"), op.clips!);
+        return this.queue();
       }
       case "replace": {
         needIds();
@@ -465,7 +481,7 @@ export class Editor {
         // The name stays with the clip only when all of it was replaced: c3 must not mean both a new clip and the old pieces around it.
         const rest = this.items.some((x) => group(x.clip.id) === group(old.clip.id));
         this.insertClips(first, op.clips!, { id: rest ? `c${this.nextGroup()}` : group(old.clip.id), replaces, media: speaker, look: { ...look, ...(second && { second }) } });
-        return;
+        return this.queue();
       }
       case "remove": {
         needIds();
@@ -557,7 +573,13 @@ export class Editor {
       Object.assign(s, pick({ sound: f.sound, volume: f.volume }));
       if (f.at !== undefined) this.waiting.push({ item: s, at: f.at });
     } else {
-      const f = parse(ClipForm, set, `clip "${id}"`), at = this.needAny(id);
+      const given = parse(ClipForm, set, `clip "${id}"`), { form: f, scene } = this.picture(given), at = this.needAny(id);
+      if (scene) {
+        this.dropPicture(at.map((i) => this.items[i]!.base ?? this.items[i]!.clip.id));
+        this.scenes.push({ clip: id, ...scene });
+        await this.queue();
+        if (!Object.keys(f).length) return;
+      }
       if (f.media !== undefined || f.from !== undefined || f.to !== undefined || f.tighten !== undefined) fail(`"change" keeps what a clip shows. To use other footage, use "replace"; to shorten it, "trim" or "cut".`);
       const total = at.reduce((n, i) => n + this.items[i]!.clip.out - this.items[i]!.clip.in, 0);
       let done = 0;
@@ -620,6 +642,7 @@ export class Editor {
   private waiting: { overlay?: Overlay; item?: { id: string; at: Anchor }; at?: When | undefined; until?: When | undefined }[] = [];
   private nextId(prefix: string) { return `${prefix}${Math.max(0, ...[this.t, ...(this.base ? [this.base.t] : [])].flatMap((t) => [...t.overlays, ...t.audio.music, ...t.audio.sfx]).map((x) => Number(new RegExp(`^${prefix}(\\d+)$`).exec(x.id)?.[1] ?? 0))) + 1}`; }
   async queue(overlays: OverlayForm[] = [], music: MusicForm[] = [], sfx: SfxForm[] = []) {
+    overlays = [...this.scenes.splice(0).map(({ clip, scene, props }) => ({ scene, props, at: clip, until: clip, layer: PICTURE })), ...overlays];
     const none: Anchor = { t: 0 }, { project } = this.ctx;
     for (const [n, f] of overlays.entries()) {
       const where = `Overlay ${n + 1} of ${overlays.length}`;
@@ -630,6 +653,8 @@ export class Editor {
         const wrong = (["from", "box", "fit", "motion", "enter", "exit", "volume"] as const).filter((k) => f[k] !== undefined);
         if (wrong.length) fail(`${where}: ${wrong.join(", ")} only work with media. A scene is placed through its props.`);
         const scene = await loadScene(f.scene);
+        // With nothing behind it the scene is the whole picture, so it belongs in the middle and not above a face.
+        if (f.layer === PICTURE && scene.props.position?.options?.includes("middle") && f.props?.position === undefined && this.need(String(f.at)).every((i) => { const { clip } = this.items[i]!; return !clip.secondary && getMedia(project, clip.mediaId).kind === "audio"; })) f.props = { ...f.props, position: "middle" };
         resolveProps(scene, f.props ?? {});
         o = { id: this.nextId("o"), type: "scene", scene: f.scene, props: f.props ?? {}, at: none, duration: f.seconds ?? scene.duration, layer: f.layer ?? 1 };
       } else {
@@ -715,7 +740,7 @@ export class Editor {
     };
   }
   /** Overlays that last through a word end with it again, however the cut changed around them. */
-  private stretch(o: Overlay, start: number, now: ReturnType<Editor["follow"]>, moved: boolean) {
+  private stretch(o: Overlay, start: number, now: ReturnType<Editor["follow"]>, all: OutputWord[], moved: boolean) {
     const { t, words } = this.base!, was = t.overlays.find((x) => x.id === o.id), until = o.until!;
     const from = was && resolveAnchor(t, was.at, this.ctx.transcripts), old = words.findIndex((w) => w.id === until.word && w.mediaId === until.mediaId && w.clipId === until.clip);
     if (!was || from === undefined || old < 0) return;
@@ -723,6 +748,8 @@ export class Editor {
     const tail = was.duration - (words[old]!.end - from);
     let end: OutputWord | undefined, i = old;
     for (; i >= 0 && !end && words[i]!.end > from; i--) { const w = words[i]!, hit = now({ mediaId: w.mediaId, word: w.id, clip: w.clipId }); if (hit && hit.end > start) end = hit; }
+    // It lasted to the end of a clip that was replaced: it lasts to the end of the new one.
+    if (!end && until.clip && words[old + 1]?.clipId !== until.clip) { const mine = new Set(this.items.filter((x) => x.replaces?.includes(until.clip!)).map((x) => x.clip.id)); end = all.findLast((w) => mine.has(w.clipId) && w.end > start); }
     if (!end) {
       if (moved) fail(`it now starts after ${until.word}, the word it should end on. Give until or seconds as well.`);
       delete o.until;
@@ -771,10 +798,10 @@ export class Editor {
           if (end.t - start < 0.1) fail(`until (${w.until}) comes before at.`);
           o.duration = round(end.t - start);
           if (end.spoken) o.until = { mediaId: end.spoken.mediaId, word: end.spoken.id, clip: end.spoken.clipId }; else delete o.until;
-        } else if (o?.until && this.base) this.stretch(o, resolveAnchor(t, o.at, ctx.transcripts)!, now, true);
+        } else if (o?.until && this.base) this.stretch(o, resolveAnchor(t, o.at, ctx.transcripts)!, now, words, true);
       } catch (e) { throw new Error(`${x.id} (${w.overlay ? w.overlay.type === "scene" ? w.overlay.scene : w.overlay.mediaId : music ? "music" : "sfx"}): ${(e as Error).message}`); }
     }
-    if (this.base) for (const o of t.overlays) if (o.until && !this.waiting.some((w) => w.overlay === o)) { const start = resolveAnchor(t, o.at, ctx.transcripts); if (start !== undefined) this.stretch(o, start, now, false); }
+    if (this.base) for (const o of t.overlays) if (o.until && !this.waiting.some((w) => w.overlay === o)) { const start = resolveAnchor(t, o.at, ctx.transcripts); if (start !== undefined) this.stretch(o, start, now, words, false); }
     for (const o of t.overlays) if (o.type === "media") {
       const m = getMedia(ctx.project, o.mediaId), start = resolveAnchor(t, o.at, ctx.transcripts) ?? 0;
       if (start + o.duration > total) o.duration = round(Math.max(0.1, total - start));
@@ -782,6 +809,8 @@ export class Editor {
     }
     const clash = (clips: Clip[]) => { const seen = new Set<string>(), all = new Set(clips.map((c) => c.id)); return clips.find((c) => (c.id !== group(c.id) && all.has(group(c.id))) || seen.size === seen.add(c.id).size)?.id; }, twice = clash(t.main);
     if (twice && !(this.base && clash(this.base.t.main))) fail(`Two clips would share the name ${group(twice)}. This is a fault in Cutroom: tell the user, and try the change in another way.`);
+    // The script's own spelling, unless someone chose another for this edit.
+    for (const w of words) { const key = `${w.mediaId}:${w.id}`, s = ctx.spelling?.get(key); if (s !== undefined) t.captions.corrections[key] ??= s; }
     const made = parse(Timeline, t, "edit") as Timeline;
     if (this.base && JSON.stringify(made) === JSON.stringify(parse(Timeline, this.base.t, "edit"))) fail("Together the operations leave the edit exactly as it was.");
     return made;

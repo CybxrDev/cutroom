@@ -63,6 +63,8 @@ const spokenIn = (words: OutputWord[], tr: Map<string, Transcript>) => {
   return [...heard.values()];
 };
 
+/** Tags of scenes that go with a picture and are not one themselves. */
+const SMALL = new Set(["lower-third", "label", "callout", "annotation", "caption", "follow", "subscribe"]);
 const COMMON = new Set("a an the and or but so if then than that this these those there here it its is am are was were be been do does did have has had will would can could should i you he she we they me him her us them my your his our their to of in on at by for with from as into about up out over just really very like well okay not no yes all some any one what which who how when where why because going go get got want gonna know mean think thing things also even".split(" "));
 /** Lines that say much the same in other words, or split over two phrases, which take grouping can miss. */
 function alike(words: OutputWord[], tr: Map<string, Transcript>): string[] {
@@ -115,10 +117,17 @@ export async function review(ctx: Context, t: Timeline, info?: FormatInfo): Prom
   const around = (id: string, x: number) => { const ws = ctx.transcripts.get(id)?.words ?? []; let a = 0, b = ws.length; while (a < b) { const m = (a + b) >> 1; if (ws[m]!.start < x) a = m + 1; else b = m; } return ws.slice(Math.max(0, a - 3), a); };
   const clipped = spans.flatMap((s) => { const v = voiceOf(s.clip); return [v.in, v.out].flatMap((x) => around(v.mediaId, x).filter((w) => x > w.start + 0.06 && x < w.end - 0.06).map((w) => `${bit(w.id)} "${bit(w.text)}" at the edge of ${s.clip.id}`)); });
   if (clipped.length) out.push(`Cut through a word: ${clipped.slice(0, 5).join(", ")}. Use word ids, or trim.`);
-  // A narration without footage of its own shows only the style's background, unless graphics fill the frame.
-  const full = t.overlays.flatMap((o) => { const at = o.type === "media" && !o.rect ? resolveAnchor(t, o.at, ctx.transcripts) : undefined; return at === undefined ? [] : [{ from: at, to: at + o.duration }]; }).sort((a, b) => a.from - b.from);
-  const bare = spans.filter((s) => ctx.project.media.find((m) => m.id === s.clip.mediaId)?.kind === "audio" && !s.clip.secondary?.mediaId).filter((s) => { let x = s.start; for (const o of full) if (o.from <= x + 0.05) x = Math.max(x, o.to); return x < s.end - 0.05; });
-  if (bare.length) out.push(`Nothing but the background is seen in ${[...new Set(bare.map((s) => group(s.clip.id)))].slice(0, 8).join(", ")}: the sound has no picture. Give the clip second {"media": ...}, or cover it with overlays.`);
+  // A narration without footage of its own shows only the style's background, unless graphics take the place of a picture.
+  const small = new Set((await Promise.all([...new Set(t.overlays.flatMap((o) => (o.type === "scene" ? [o.scene] : [])))].map(async (id) => ((await loadScene(id).catch(() => undefined))?.tags.some((x) => SMALL.has(x)) ? [id] : [])))).flat());
+  const full = t.overlays.flatMap((o) => { const at = (o.type === "media" ? !o.rect : !small.has(o.scene)) ? resolveAnchor(t, o.at, ctx.transcripts) : undefined; return at === undefined ? [] : [{ from: at, to: at + o.duration }]; }).sort((a, b) => a.from - b.from);
+  const beats = Map.groupBy(spans.filter((s) => ctx.project.media.find((m) => m.id === s.clip.mediaId)?.kind === "audio" && !s.clip.secondary?.mediaId), (s) => group(s.clip.id));
+  const bare = [...beats].filter(([, ss]) => {
+    let seen = 0;
+    for (const s of ss) { let x = s.start; for (const o of full) { const from = Math.max(x, o.from), to = Math.min(s.end, o.to); if (to > from) { seen += to - from; x = to; } } }
+    const length = ss.reduce((n, s) => n + s.end - s.start, 0);
+    return seen < 0.6 * length && length - seen > 0.3;
+  }).map(([id, ss]) => { const said = words.filter((w) => ss.some((s) => s.clip.id === w.clipId)); return `${id}${said.length ? ` "${cut(oneLine(said.map((w) => w.text).join(" ")), 60)}"` : ""}`; });
+  if (bare.length) out.push(`${plural(bare.length, "beat")} without a picture, only the background is seen:\n${material("edit", [...bare.slice(0, 12), ...(bare.length > 12 ? [`and ${bare.length - 12} more`] : [])])}\nShow what is said there: give the clip second with a scene or media, or cover it with overlays.`);
   const placed: { id: string; start: number; end: number; layer: number }[] = [];
   for (const o of t.overlays) {
     const at = resolveAnchor(t, o.at, ctx.transcripts);
