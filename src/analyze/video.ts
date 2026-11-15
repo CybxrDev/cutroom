@@ -1,5 +1,5 @@
 import { rename, rm } from "node:fs/promises";
-import { ffmpeg, FFMPEG, FFPROBE, run } from "../core/ffmpeg.ts";
+import { ffmpeg, FFMPEG, FFPROBE, run, SAFE_INPUT } from "../core/ffmpeg.ts";
 import type { Media } from "../core/schema.ts";
 
 type Progress = { signal?: AbortSignal | undefined; onProgress?: (f: number) => void };
@@ -20,7 +20,7 @@ export const toSdr = (hdr: boolean) => hdr ? "zscale=t=linear:npl=203,format=gbr
 const TURN: Record<number, string> = { 90: "cclock", 180: "reversal", 270: "clock" };
 /** turn: degrees the picture must turn, or undefined when it is also mirrored (then ffmpeg's own handling is used). */
 async function pixels(file: string): Promise<{ turn: number | undefined; deep: boolean }> {
-  const out = (await run(FFPROBE, ["-v", "error", "-select_streams", "V:0", "-show_entries", "stream=pix_fmt:stream_side_data=displaymatrix,rotation", "-of", "json", "--", file])).stdout.toString();
+  const out = (await run(FFPROBE, ["-v", "error", ...SAFE_INPUT, "-select_streams", "V:0", "-show_entries", "stream=pix_fmt:stream_side_data=displaymatrix,rotation", "-of", "json", "--", file])).stdout.toString();
   const stream = (JSON.parse(out) as { streams?: { pix_fmt?: string; side_data_list?: { displaymatrix?: string; rotation?: number }[] }[] }).streams?.[0];
   const deep = /10|12|16/.test(stream?.pix_fmt ?? ""), data = stream?.side_data_list?.find((d) => d.displaymatrix);
   if (!data) return { turn: 0, deep };
@@ -45,7 +45,7 @@ export async function makeProxy(media: Media, file: string, o: Progress): Promis
   const mix = heard.length > 1 ? `;${heard.map((t, i) => `[0:a:${t}]${level}[t${i}]`).join(";")};${heard.map((_, i) => `[t${i}]`).join("")}amix=inputs=${heard.length}:normalize=0,alimiter=limit=0.95[a]` : "";
   const sound = [...(mix ? ["-map", "[a]"] : ["-map", `0:a:${heard[0]}`, "-af", level]), "-ac", "2", "-c:a", "aac", "-b:a", "128k"];
   const go = (input: string[], graph: string, encoder: string[]) => ffmpeg([
-    ...input, "-i", media.path, "-filter_complex", graph + mix,
+    ...input, ...SAFE_INPUT, "-i", media.path, "-filter_complex", graph + mix,
     "-map", "[p]", ...(heard.length ? sound : []),
     ...encoder, "-g", String(Math.max(1, Math.round(fps / 2))), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
     "-t", String(media.duration), "-map_metadata", "-1", "-movflags", "+faststart", partial,
@@ -82,5 +82,5 @@ export function readPicture(log: string): Picture {
 
 /** 16kHz mono samples whose first sample is source time 0, even when the sound starts late or has holes. */
 export const extractSound = (media: Media, track: number, file: string, signal?: AbortSignal) =>
-  run(FFMPEG, ["-v", "error", "-nostdin", "-y", "-i", media.path, "-map", `0:a:${track}`, "-af", "aresample=16000:async=1:first_pts=0,highpass=f=80",
+  run(FFMPEG, ["-v", "error", "-nostdin", "-y", ...SAFE_INPUT, "-i", media.path, "-map", `0:a:${track}`, "-af", "aresample=16000:async=1:first_pts=0,highpass=f=80",
     "-ac", "1", "-ar", "16000", "-t", String(media.duration), "-f", "s16le", file], signal ? { signal } : {});

@@ -1,9 +1,11 @@
-import { realpath, stat } from "node:fs/promises";
+import { readdir, realpath, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, resolve } from "node:path";
-import { FFMPEG, FFPROBE, run } from "../core/ffmpeg.ts";
+import { basename, join, resolve } from "node:path";
+import { z } from "zod";
+import { FFMPEG, FFPROBE, run, SAFE_INPUT } from "../core/ffmpeg.ts";
+import { analysisDir } from "../core/paths.ts";
 import { Media } from "../core/schema.ts";
-import { getProject, updateProject } from "../core/store.ts";
+import { getMedia, getProject, readJson, serialize, updateProject, writeJson } from "../core/store.ts";
 
 type Stream = {
   codec_type: string; codec_name?: string; width?: number; height?: number; sample_aspect_ratio?: string;
@@ -20,7 +22,7 @@ const STILL = new Set(["png", "mjpeg", "webp", "bmp", "tiff", "jpegxl", "gif", "
 export async function probe(file: string): Promise<Probed> {
   let p: Probe;
   try {
-    p = JSON.parse((await run(FFPROBE, ["-v", "error", "-show_streams", "-show_format", "-of", "json", "--", file])).stdout.toString()) as Probe;
+    p = JSON.parse((await run(FFPROBE, ["-v", "error", ...SAFE_INPUT, "-show_streams", "-show_format", "-of", "json", "--", file])).stdout.toString()) as Probe;
   } catch (e) {
     if (/is not installed/.test(String(e))) throw e;
     throw new Error(`Cannot read "${file}": it is damaged, still being written, or not a media file. Try playing it, or export it again.`);
@@ -35,7 +37,7 @@ export async function probe(file: string): Promise<Probed> {
   const still = !!video && !hasAudio && (/image2|_pipe$/.test(name)
     || (STILL.has(video.codec_name ?? "") && (Number(p.format?.duration ?? 0) === 0 || frames === 1)));
   try {
-    await run(FFMPEG, ["-v", "error", "-nostdin", "-i", file, "-map", video ? "0:V:0" : "0:a:0", "-frames", "1", "-f", "null", "-"]);
+    await run(FFMPEG, ["-v", "error", "-nostdin", ...SAFE_INPUT, "-i", file, "-map", video ? "0:V:0" : "0:a:0", "-frames", "1", "-f", "null", "-"]);
   } catch {
     throw new Error(`Cannot decode "${file}": the file is damaged or uses a format this ffmpeg does not support. Export it as H.264 MP4 and import that.`);
   }
@@ -61,7 +63,7 @@ export async function probe(file: string): Promise<Probed> {
 async function usableTracks(file: string, tracks: Stream[]): Promise<Media["audioTracks"]> {
   if (tracks.length < 2) return undefined;
   const found = await Promise.all(tracks.map(async (s, index) => {
-    const works = await run(FFMPEG, ["-v", "error", "-nostdin", "-xerror", "-i", file, "-map", `0:a:${index}`, "-frames:a", "1", "-f", "null", "-"]).then(() => true, () => false);
+    const works = await run(FFMPEG, ["-v", "error", "-nostdin", "-xerror", ...SAFE_INPUT, "-i", file, "-map", `0:a:${index}`, "-frames:a", "1", "-f", "null", "-"]).then(() => true, () => false);
     const title = [s.tags?.title, s.tags?.name, s.tags?.handler_name].find((t) => t && !/handler|core media|^sound/i.test(t));
     return works ? [{ index, ...(title && { title: title.slice(0, 80) }) }] : [];
   }));
@@ -69,9 +71,47 @@ async function usableTracks(file: string, tracks: Stream[]): Promise<Media["audi
 }
 
 async function measure(file: string): Promise<number> {
-  const { stderr } = await run(FFMPEG, ["-nostdin", "-i", file, "-map", "0", "-c", "copy", "-f", "null", "-"]);
+  const { stderr } = await run(FFMPEG, ["-nostdin", ...SAFE_INPUT, "-i", file, "-map", "0", "-c", "copy", "-f", "null", "-"]);
   const m = [...stderr.matchAll(/time=(\d+):(\d+):([\d.]+)/g)].at(-1);
   return m ? +m[1]! * 3600 + +m[2]! * 60 + +m[3]! : 0;
+}
+
+/** Raise when results of earlier versions should be redone. */
+const CACHE = 1;
+const Stamp = z.object({ cache: z.number(), size: z.number(), modified: z.number() });
+/** Present while the transcript was made from an earlier state of the file. It is kept until a new one exists, because edits are tied to its words. */
+export const outdatedMark = (projectId: string, mediaId: string) => join(analysisDir(projectId, mediaId), "outdated.json");
+/** What analysis itself writes, apart from the transcript. Nothing else in the folder is ever deleted. */
+const MADE = /^((picture|analysis|voice)\.json|sound(-\d+)?\.json|proxy\.mp4(\.partial\.mp4)?|sound\.s16)$/, INSIDE: Record<string, RegExp> = { sheets: /^[\d.]+-[\d.]+-\d+\.jpg$/, faces: /^\d+\.json$/ };
+async function clear(dir: string) {
+  const files = async (d: string, wanted: RegExp) => Promise.all((await readdir(d, { withFileTypes: true }).catch(() => [])).filter((e) => e.isFile() && wanted.test(e.name)).map((e) => rm(join(d, e.name), { force: true })));
+  await Promise.all([files(dir, MADE), ...Object.entries(INSIDE).map(([sub, wanted]) => files(join(dir, sub), wanted))]);
+}
+/** The media entry as its file is now. When the file changed since it was last looked at, it is read again and old results are dropped. */
+export async function refresh(projectId: string, mediaId: string): Promise<Media> {
+  const media = getMedia(await getProject(projectId), mediaId), dir = analysisDir(projectId, mediaId), file = join(dir, "source.json");
+  const look = async () => {
+    const s = await stat(media.path).catch(() => { throw new Error(`"${media.path}" is missing. Put the file back, or import it from its new place.`); });
+    return { cache: CACHE, size: s.size, modified: s.mtimeMs };
+  };
+  const last = () => readJson(file, Stamp).catch(() => undefined), same = (a: z.infer<typeof Stamp>, b?: z.infer<typeof Stamp>) => !!b && a.cache === b.cache && a.size === b.size && a.modified === b.modified;
+  if (same(await look(), await last())) return media;
+  return serialize(`stamp:${projectId}/${mediaId}`, async () => {
+    const now = await look(), old = await last();
+    if (same(now, old)) return getMedia(await getProject(projectId), mediaId);
+    if (!old) { await writeJson(file, now); return media; }
+    // Read before anything is dropped: a file that is still being written keeps its old results.
+    const { audioTracks, fps, width, height, ...rest } = await probe(media.path);
+    if (await stat(join(dir, "transcript.json")).catch(() => undefined)) await writeJson(outdatedMark(projectId, mediaId), now);
+    await clear(dir);
+    const project = await updateProject(projectId, (p) => {
+      const m = getMedia(p, mediaId);
+      if (JSON.stringify(m.audioTracks) !== JSON.stringify(audioTracks)) delete m.voiceTrack;
+      Object.assign(m, rest, { audioTracks, fps, width, height });
+    });
+    await writeJson(file, now);
+    return getMedia(project, mediaId);
+  });
 }
 
 /** Registers a file, referenced in place. The same path returns the existing entry; a role given then replaces the old one. */
@@ -89,9 +129,9 @@ export async function importMedia(projectId: string, path: string, role?: Media[
   }
   const reuse = async () => {
     const known = (await getProject(projectId)).media.find((m) => m.path === file);
-    if (!known || !role || known.role === role) return known;
-    await updateProject(projectId, (p) => { p.media.find((m) => m.path === file)!.role = role; });
-    return { ...known, role };
+    if (!known) return known;
+    if (role && known.role !== role) await updateProject(projectId, (p) => { p.media.find((m) => m.path === file)!.role = role; });
+    return refresh(projectId, known.id);
   };
   const known = await reuse();
   if (known) return known;
@@ -104,5 +144,5 @@ export async function importMedia(projectId: string, path: string, role?: Media[
     result = Media.parse({ id: `m${n}`, path: file, name: basename(file), ...info, ...(role && { role }) });
     p.media.push(result);
   });
-  return result!;
+  return refresh(projectId, result!.id);
 }

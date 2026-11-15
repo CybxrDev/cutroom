@@ -1,28 +1,26 @@
 import { existsSync } from "node:fs";
-import { mkdir, rm, stat } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { FFMPEG } from "../core/ffmpeg.ts";
 import { analysisDir } from "../core/paths.ts";
 import type { Media } from "../core/schema.ts";
 import { Transcript } from "../core/schema.ts";
-import { getMedia, getProject, getTranscript, readJson, serialize, updateProject, writeJson } from "../core/store.ts";
+import { getMedia, getTranscript, readJson, serialize, updateProject, writeJson } from "../core/store.ts";
 import { follow } from "./faces.ts";
 import { findHighlights } from "./highlights.ts";
 import { makeSheet, sheetTimes } from "./sheet.ts";
+import { outdatedMark, refresh } from "./import.ts";
 import { groupTakes, markFillers, toPhrases } from "./text.ts";
 import type { RawWord } from "./text.ts";
 import { Analysis } from "./types.ts";
 import type { AnalyzeOptions, AnalyzeResult, ContactSheet, FaceTrack } from "./types.ts";
 import { extractSound, makeProxy, scaled, tracksOf } from "./video.ts";
 import { worker } from "./worker.ts";
-export { importMedia, probe } from "./import.ts";
+export { importMedia, probe, refresh } from "./import.ts";
 export { setupWorker } from "./worker.ts";
 export type { Analysis, AnalyzeOptions, AnalyzeResult, ContactSheet, FaceSample, FaceTrack } from "./types.ts";
 
-/** Raise when results of earlier versions should be redone. */
-const CACHE = 1;
-const Stamp = z.object({ cache: z.number(), size: z.number(), modified: z.number() });
 const Pairs = z.array(z.tuple([z.number(), z.number()]));
 const Sound = z.object({ speech: Pairs, silences: Pairs, loudness: z.array(z.number()) });
 const Picture = z.object({ shots: z.array(z.number()), motion: z.array(z.number()) });
@@ -36,19 +34,9 @@ function modelRepo(model: string): string {
   return repo;
 }
 
-/** Finds the media and drops cached results when its file has changed since they were made. */
-async function open(projectId: string, mediaId: string) {
-  const media = getMedia(await getProject(projectId), mediaId), dir = analysisDir(projectId, mediaId);
-  const s = await stat(media.path).catch(() => { throw new Error(`"${media.path}" is missing. Put the file back, or import it from its new place.`); });
-  const now = { cache: CACHE, size: s.size, modified: s.mtimeMs }, file = join(dir, "source.json");
-  await serialize(`stamp:${projectId}/${mediaId}`, async () => {
-    const old = await readJson(file, Stamp).catch(() => undefined);
-    if (old && old.cache === now.cache && old.size === now.size && old.modified === now.modified) return;
-    await rm(dir, { recursive: true, force: true });
-    await writeJson(file, now);
-  });
-  return { media, dir };
-}
+const open = async (projectId: string, mediaId: string) => ({ media: await refresh(projectId, mediaId), dir: analysisDir(projectId, mediaId) });
+/** True while the transcript was made from an earlier state of the file. analyzeMedia replaces it. */
+export const isOutdated = (projectId: string, mediaId: string) => existsSync(outdatedMark(projectId, mediaId));
 /** A cached JSON part, made when missing or unreadable. */
 async function part<S extends z.ZodType>(file: string, schema: S, make: () => Promise<z.infer<S>>): Promise<z.infer<S>> {
   const old = await readJson(file, schema).catch(() => undefined);
@@ -109,17 +97,19 @@ export async function analyzeMedia(projectId: string, mediaId: string, o: Analyz
         // The transcript belongs to one track: another choice makes it, and everything built on it, stale.
         const used = join(dir, "voice.json");
         if ((await readJson(used, z.number()).catch(() => undefined) ?? 0) !== track) {
-          await Promise.all(["transcript.json", "analysis.json"].map((f) => rm(join(dir, f), { force: true })));
+          await writeJson(outdatedMark(projectId, mediaId), { track });
+          await rm(join(dir, "analysis.json"), { force: true });
           await writeJson(used, track);
         }
         const old = await getTranscript(projectId, mediaId).catch(() => undefined);
-        if (old && (!wanted || old.model === wanted)) return old;
+        if (old && !isOutdated(projectId, mediaId) && (!wanted || old.model === wanted)) return old;
         const model = wanted ?? MODELS.turbo!, onProgress = stage(0.3, 0.97, "Transcribing");
         if (from.speech.length) await listen(track);
         const said = from.speech.length ? await worker<{ language: string; words: RawWord[] }>("transcribe", [pcm, soundFile(dir, track), model], { signal, onProgress }) : { language: "und", words: [] };
         const words = markFillers(said.words);
         const made = Transcript.parse({ mediaId, language: said.language, model, words, phrases: groupTakes(toPhrases(words), words) });
         await writeJson(join(dir, "transcript.json"), made);
+        await rm(outdatedMark(projectId, mediaId), { force: true });
         return made;
       };
       const heard = new Map<number, z.infer<typeof Sound>>();

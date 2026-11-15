@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { FFMPEG, run } from "../core/ffmpeg.ts";
+import { FFMPEG, run, SAFE_INPUT } from "../core/ffmpeg.ts";
 import type { Media } from "../core/schema.ts";
 import type { ContactSheet } from "./types.ts";
 import { toSdr } from "./video.ts";
@@ -20,7 +20,7 @@ export async function makeSheet(media: Media, source: string, dir: string, out: 
     const label = `drawtext=${FONT ? `fontfile='${FONT}':` : ""}text='${t.toFixed(1)}s':fontsize=26:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=6:x=8:y=8`;
     // The last frame can sit a little before the stated end.
     for (const back of media.kind === "image" ? [0] : [0, 0.2, 1]) {
-      await run(FFMPEG, ["-v", "error", "-nostdin", "-y", ...(media.kind === "image" ? [] : ["-ss", String(Math.max(0, t - back))]), "-i", source,
+      await run(FFMPEG, ["-v", "error", "-nostdin", "-y", ...(media.kind === "image" ? [] : ["-ss", String(Math.max(0, t - back))]), ...SAFE_INPUT, "-i", source,
         "-map", "0:V:0", "-frames:v", "1", "-vf", `scale=${w}:${h},setsar=1,${toSdr(media.hdr && source === media.path)}format=rgb24,${label}`, file], signal ? { signal } : {});
       if (existsSync(file)) return;
     }
