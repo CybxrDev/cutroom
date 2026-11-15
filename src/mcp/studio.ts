@@ -6,22 +6,16 @@ import type { Job } from "../core/jobs.ts";
 import { outputDir, versionName } from "../core/paths.ts";
 import { getOutput, getProject, getTimeline, updateProject } from "../core/store.ts";
 import { credits } from "../media/credits.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import { shareRender, sharedRender } from "../studio/renders.ts";
+import type { RenderTarget } from "../studio/renders.ts";
 import type { RenderRequest, Studio } from "../studio/server.ts";
-import { heavy, text } from "./work.ts";
+import { ensureStudio } from "../studio/service.ts";
+import { heavy, start, text } from "./work.ts";
 import { material, oneLine, sec } from "./text.ts";
 
-let current: Promise<Studio> | undefined;
-/** The running Studio, started when needed. One found in another process is looked up again each time, because that process may have ended. */
-export async function studio(port?: number): Promise<Studio> {
-  const had = await current?.catch(() => undefined);
-  if (had && !had.reused) return had;
-  const { startStudio } = await import("../studio/server.ts");
-  current = startStudio({ onRender: startRender, ...(port !== undefined && { port }) });
-  return current;
-}
-export const closeStudio = async () => { await (await current?.catch(() => undefined))?.close(); };
 /** A link, or nothing: a problem with Studio must not spoil the edit itself. */
-export const studioLink = (target: Parameters<Studio["link"]>[0]) => studio().then((s) => `Studio: ${s.link(target)}`, (e: Error) => `Studio could not start: ${e.message}`);
+export const studioLink = (target: Parameters<Studio["link"]>[0]) => ensureStudio().then((s) => `Studio: ${s.link(target)}`, (e: Error) => `Studio could not start: ${e.message}`);
 
 const running = new Map<string, string>();
 export async function startRender({ projectId, outputId, version, quality }: RenderRequest): Promise<Job> {
@@ -34,6 +28,8 @@ export async function startRender({ projectId, outputId, version, quality }: Ren
   if (done) throw new Error(`Version ${version} already has a final render: ${done}. Render it as final again if the library changed.`);
   const key = (q: string) => `${projectId}/${outputId}/${version}/${q}`;
   for (const q of quality === "draft" ? ["final", "draft"] : ["final"]) { const id = running.get(key(q)), before = id && getJob(id); if (before && (before.status === "queued" || before.status === "running")) return before; }
+  const target = { projectId, outputId, version }, other = await sharedRender(target);
+  if (other && other.status !== "failed" && other.pid !== process.pid && (other.quality === "final" || quality === "draft")) return follow(target, other.quality);
   const timeline = await getTimeline(projectId, outputId, version);
   const job = heavy("render", `Render of ${outputId} v${version} (${quality})`, async (c) => {
     const final = quality === "draft" && await finished();
@@ -48,7 +44,16 @@ export async function startRender({ projectId, outputId, version, quality }: Ren
       quality === "draft" ? "Give the user the Studio link: they can mark changes there. When they are happy, render quality final." : "Give the user the file path.");
   });
   running.set(key(quality), job.id);
-  const s = await current?.catch(() => undefined);
-  s?.trackRender({ projectId, outputId, version }, job);
+  shareRender(target, quality, job);
   return job;
 }
+/** Waits for a render that another process is doing, such as one the user started in Studio, instead of doing it twice. */
+const follow = (target: RenderTarget, quality: "draft" | "final") => start("render", `Render of ${target.outputId} v${target.version} (${quality})`, async (c) => {
+  for (let s; (s = await sharedRender(target)); await sleep(700, undefined, { signal: c.signal })) {
+    if (s.status === "failed") throw new Error(s.error ?? "it stopped without a reason");
+    c.report(s.progress, s.stage || "In another Cutroom process");
+  }
+  const { projectId, outputId, version } = target, r = getOutput(await getProject(projectId), outputId).versions.find((x) => x.n === version)?.render;
+  if (r?.quality !== quality) throw new Error("the process that was rendering it ended. Call render again.");
+  return text(`Rendered ${outputId} v${version} (${quality}): ${join(outputDir(projectId, outputId), r.file)}`, await studioLink(target));
+});

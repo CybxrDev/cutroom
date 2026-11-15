@@ -100,4 +100,4 @@ Never point a tunnel or proxy at Cutroom without a token. Cutroom refuses reques
 - Run `cutroom doctor`. Each problem comes with its fix.
 - **"Waiting for heavy work"**: one transcription or render runs at a time, across all assistants, to spare memory. It continues by itself.
 - **A file cannot be read**: macOS may be blocking the app that runs your assistant. Allow it in System Settings > Privacy & Security > Files and Folders.
-- **Studio's link does not open**: it runs while an assistant session is open. `cutroom studio` keeps it open.
+- **Studio's link does not open**: Studio runs in the background and ends after 12 hours without a viewer, or when the computer restarts. `cutroom studio` opens it again, usually at the same address. `cutroom studio --stop` ends it, and `cutroom studio --foreground` shows what it says. Its last messages are in `cache/studio.log` in your projects folder.

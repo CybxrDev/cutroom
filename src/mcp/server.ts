@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { z } from "zod";
 import { REPO } from "../core/paths.ts";
 import { INSTRUCTIONS, promptArgs, PROMPTS } from "./prompts.ts";
-import { closeStudio } from "./studio.ts";
 import { cut } from "./text.ts";
 import { TOOLS } from "./tools.ts";
 import type { Tool } from "./tools.ts";
@@ -75,11 +74,10 @@ export function createServer(): Server {
 }
 
 let leaving: Promise<void> | undefined;
-/** Ends child processes before leaving, so a closed client does not leave a render running. */
+/** Ends child processes before leaving, so a closed client does not leave a render running. Studio is a process of its own and stays. */
 export const leave = (code = 0) => leaving ??= (async () => {
   setTimeout(() => process.exit(code), 5000).unref();
   await stopAll().catch(() => {});
-  await closeStudio().catch(() => {});
   process.exit(code);
 })();
 export const leaveOnSignals = () => { for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(s, () => void leave()); };

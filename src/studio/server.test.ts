@@ -12,6 +12,7 @@ import type { Library, NoteView, VersionView } from "./types.ts";
 const dir = await mkdtemp(join(tmpdir(), "cutroom-studio-"));
 process.env.CUTROOM_HOME = join(dir, "home");
 const { startStudio, parseRange } = await import("./server.ts");
+const { shareRender } = await import("./renders.ts");
 const { makeFixture, addDamagedProject } = await import("./fixture.ts");
 const store = await import("../core/store.ts");
 const { outputDir } = await import("../core/paths.ts");
@@ -177,7 +178,7 @@ test("a render's progress and its cache files do not make the app load the versi
   await new Promise((r) => setTimeout(r, 300)); await reader.read();
   let seen = "";
   const reading = (async () => { for (;;) { const { value, done } = await reader.read(); if (done) return; seen += value; } })().catch(() => {});
-  studio.trackRender({ projectId: fx.wide.projectId, outputId: fx.wide.outputId, version: 1 }, track);
+  shareRender({ projectId: fx.wide.projectId, outputId: fx.wide.outputId, version: 1 }, "draft", track);
   await writeFile(join(renderCache, "picture.json"), "{}");
   await waitJob(track.id, 5000); await new Promise((r) => setTimeout(r, 500)); stop.abort(); await reading;
   assert.ok(seen.split("event: progress").length > 3, seen); assert.doesNotMatch(seen, /event: change/);
@@ -207,16 +208,13 @@ test("a render request reaches the callback once and reports progress", async ()
   await waitJob(other.id, 2000);
   assert.equal(await state(), undefined);
 });
-test("a second start reuses a Studio for the same folder and avoids ports held by others", async () => {
-  const again = await startStudio({ port: studio.port, appDir });
-  assert.deepEqual([again.reused, again.url], [true, studio.url]);
-  await again.close();
-  assert.equal((await raw("/api/ping")).status, 200, "closing a reused handle leaves the owner running");
+test("a port held by another program is avoided", async () => {
   const stranger = createServer((_q, s) => s.end("hello"));
   await new Promise<void>((r) => stranger.listen(0, "127.0.0.1", r));
   const taken = (stranger.address() as { port: number }).port;
   const next = await startStudio({ port: taken, appDir });
-  assert.ok(!next.reused && next.port > taken);
+  assert.ok(next.port > taken);
+  assert.equal((await fetch(`${next.url}/api/stop`, { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"token":"","finish":false}' })).status, 404, "only a Studio process of its own can be asked to stop");
   assert.equal(((await (await fetch(`${next.url}/api/library`)).json()) as Library).canRender, false);
   assert.equal((await fetch(`${next.url}/api/${v1}/render`, { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"quality":"draft"}' })).status, 501);
   await next.close(); stranger.close();

@@ -11,7 +11,7 @@ import type { Timeline } from "../core/schema.ts";
 const dir = await mkdtemp(join(tmpdir(), "cutroom-safe-"));
 process.env.CUTROOM_HOME = join(dir, "home");
 const store = await import("../core/store.ts"), { analysisDir, outputDir, home } = await import("../core/paths.ts"), { ffmpeg, FFPROBE } = await import("../core/ffmpeg.ts"), { enqueue } = await import("../core/jobs.ts");
-const { speech } = await import("./fixture.ts"), { callTool } = await import("./server.ts"), { closeStudio } = await import("./studio.ts"), time = await import("../core/time.ts");
+const { speech } = await import("./fixture.ts"), { callTool } = await import("./server.ts"), { stopStudio } = await import("../studio/service.ts"), time = await import("../core/time.ts");
 const { importMedia, isOutdated } = await import("../analyze/index.ts"), { Editor, loadContext } = await import("./build.ts"), { describe, review } = await import("./describe.ts"), { versionView } = await import("../studio/view.ts"), { markFillers, toPhrases } = await import("../analyze/text.ts"), schema = await import("../core/schema.ts");
 
 const at = (n: string) => join(dir, n);
@@ -35,7 +35,7 @@ before(async () => {
   await clip(24, "talk.mp4"); await clip(30, "game.mp4"); await clip(4, "brief.mp4");
   await ffmpeg(["-f", "lavfi", "-i", "sine=f=220:d=24", at("voice.wav")]);
 });
-after(async () => { await closeStudio(); await rm(dir, { recursive: true, force: true }); });
+after(async () => { await stopStudio(); await rm(dir, { recursive: true, force: true }); });
 
 test("revisions made side by side cannot undo each other", async () => {
   const { p } = await project(); await edit(p);

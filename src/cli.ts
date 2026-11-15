@@ -14,6 +14,7 @@ const HELP = `Cutroom: a local video editor for AI assistants.
   cutroom setup     Install what is needed and show how to connect an assistant
   cutroom doctor    Check this computer and say how to fix each problem
   cutroom studio    Open the review app      [--port 4747] [--no-open]
+                    It runs in the background. [--stop] ends it, [--foreground] keeps it in this terminal
   cutroom mcp       Serve one assistant over stdio (assistants start this themselves)
   cutroom http      Serve over HTTP on this computer  [--port 4748] [--allow-host NAME]
 
@@ -38,7 +39,7 @@ Details, ChatGPT included: ${join(REPO, "docs/SETUP.md")}`;
 };
 
 async function main() {
-  const { positionals: [command = "help"], values } = parseArgs({ allowPositionals: true, options: { port: { type: "string" }, "allow-host": { type: "string", multiple: true }, "no-open": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+  const { positionals: [command = "help"], values } = parseArgs({ allowPositionals: true, options: { port: { type: "string" }, "allow-host": { type: "string", multiple: true }, "no-open": { type: "boolean" }, stop: { type: "boolean" }, foreground: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   const port = values.port === undefined ? undefined : Number(values.port);
   if (port !== undefined && !(Number.isInteger(port) && port >= 0 && port < 65536)) throw new Error("--port must be a number from 0 to 65535.");
   if (values.help) return console.log(HELP);
@@ -52,11 +53,15 @@ async function main() {
       return console.log(`Cutroom is at ${s.url}${token ? ", bearer token needed (CUTROOM_TOKEN)" : ", for programs on this computer"}. Press Ctrl+C to stop.`);
     }
     case "studio": {
-      const [{ studio }, { leaveOnSignals }] = await Promise.all([import("./mcp/studio.ts"), import("./mcp/server.ts")]), s = await studio(port);
+      const { ensureStudio, IDLE_HOURS, serveStudio, stopStudio } = await import("./studio/service.ts");
+      if (values.stop) return console.log(await stopStudio() ? "Studio has stopped." : "Studio is not running.");
+      const served = values.foreground && await serveStudio({ ...(port !== undefined && { port }), onRender: (await import("./mcp/studio.ts")).startRender }), s = served || await ensureStudio({ ...(port !== undefined && { port }) });
       if (!values["no-open"]) (await import("node:child_process")).spawn(process.platform === "darwin" ? "open" : "xdg-open", [s.url], { stdio: "ignore" }).on("error", () => {});
-      if (s.reused) return console.log(`Studio is already running at ${s.url}.`);
-      leaveOnSignals();
-      return console.log(`Studio is at ${s.url}. Press Ctrl+C to stop.`);
+      if (!served) return console.log(`Studio is at ${s.url}. It runs in the background and ends by itself after ${IDLE_HOURS} hours without a viewer. To end it now: cutroom studio --stop`);
+      for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(sig, () => void served.stop());
+      console.log(`Studio is at ${s.url}. Press Ctrl+C to stop.`);
+      console.log(`Studio has stopped: ${await served.ended}.`);
+      process.exit(0);
     }
     case "doctor": {
       const checks = await (await import("./mcp/doctor.ts")).doctor(), mark = { ok: "ok      ", problem: "PROBLEM ", optional: "optional" };

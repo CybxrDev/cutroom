@@ -15,6 +15,7 @@ import { renderFile } from "../studio/view.ts";
 import { asSeconds, Editor, findWords, loadContext } from "./build.ts";
 import type { Context } from "./build.ts";
 import { describe, review } from "./describe.ts";
+import { largeFaces } from "./faces.ts";
 import { mediaFiles } from "./files.ts";
 import { CaptionsForm, ClipForm, MusicForm, Operation, OverlayForm, SfxForm, When } from "./forms.ts";
 import { alwaysRules, changeAlways, changeStated, getGuide, guideFor, guides, pickGuide, projectRules } from "./guides.ts";
@@ -22,7 +23,8 @@ import { picture, sheet } from "./images.ts";
 import type { Frame } from "./images.ts";
 import { catalogue, item, save } from "./library.ts";
 import { allNotes, answerNotes, checkAnswers, describeNotes } from "./notes.ts";
-import { startRender, studio, studioLink } from "./studio.ts";
+import { ensureStudio, IDLE_HOURS } from "../studio/service.ts";
+import { startRender, studioLink } from "./studio.ts";
 import { cut, material, oneLine, page, plural, REQUESTS, sec } from "./text.ts";
 import { cancel, heavy, jobs, MAX_WAIT, report, soon, text, wait } from "./work.ts";
 import type { Result } from "./work.ts";
@@ -314,7 +316,8 @@ When the user left review notes, answer each one you dealt with in answers, sayi
           const { renderStill } = await import("../render/index.ts");
           for (const [i, x] of times.entries()) { const s = await renderStill(a.project, t, x, { signal: c.signal, outFile: join(dir, `${o.id}-v${n}-${x.toFixed(2)}.jpg`) }); frames.push({ file: s.file, label: `${sec(x)}s` }); warnings.push(...s.warnings); c.report((i + 1) / times.length, "Drawing frames"); }
         }
-        return { content: [{ type: "text", text: [`${o.id} v${n} at ${times.map(sec).join(", ")}s, left to right, top to bottom.`, ...(warnings.length ? [material("render", [...new Set(warnings)].slice(0, 20).map((w) => oneLine(w, 300)))] : [])].join("\n") }, await sheet(frames, t.format, c.signal)] };
+        const close = await largeFaces(ctx.project, t, times, c.signal);
+        return { content: [{ type: "text", text: [`${o.id} v${n} at ${times.map(sec).join(", ")}s, left to right, top to bottom.`, ...(warnings.length ? [material("render", [...new Set(warnings)].slice(0, 20).map((w) => oneLine(w, 300)))] : []), ...(close ? [close] : [])].join("\n") }, await sheet(frames, t.format, c.signal)] };
       });
     },
   }),
@@ -413,11 +416,11 @@ style or format: data with the same fields as an existing one. guide: markdown t
     description: "Gives the link to Studio, the local browser app where the user watches versions, compares them and marks changes by time and region. Set show: true to open it on the user's screen when they ask to see it.",
     input: z.strictObject({ project: z.string().optional(), output: z.string().optional(), version, show: z.boolean().optional() }),
     run: async (a) => {
-      const s = await studio(), p = a.project ? await getProject(a.project) : undefined, o = p && (a.output ? getOutput(p, a.output) : p.outputs.length === 1 ? p.outputs[0] : undefined);
+      const s = await ensureStudio(), p = a.project ? await getProject(a.project) : undefined, o = p && (a.output ? getOutput(p, a.output) : p.outputs.length === 1 ? p.outputs[0] : undefined);
       if (a.output && !p) throw new Error("Give project together with output.");
       const url = p ? s.link({ projectId: p.id, ...(o && { outputId: o.id, version: pickVersion(o, a.version) }) }) : s.url;
       if (a.show) spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], { stdio: "ignore", detached: true }).on("error", () => {}).unref();
-      return text(`Studio: ${url}`, "It runs while this assistant session, or `cutroom studio`, is running.");
+      return text(`Studio: ${url}`, `The link goes on working after this session. Studio ends by itself after ${IDLE_HOURS} hours without a viewer.`);
     },
   }),
 ];

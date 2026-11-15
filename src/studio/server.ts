@@ -1,24 +1,24 @@
 /** Local review server: JSON API, live updates, rendered video, and the built browser app. */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { z } from "zod";
-import { getJob } from "../core/jobs.ts";
 import type { Job } from "../core/jobs.ts";
 import { home, REPO } from "../core/paths.ts";
 import { Note, Rect } from "../core/schema.ts";
 import { getTimeline, updateNotes } from "../core/store.ts";
 import { outputDuration } from "../core/time.ts";
+import { allRenders, sharedRender, shareRender, shown } from "./renders.ts";
 import { poster, strip } from "./thumbs.ts";
-import type { ChangeEvent, Library, Quality, RenderState } from "./types.ts";
+import type { ChangeEvent, Library, Quality } from "./types.ts";
 import { agentPrompt, findVersion, HttpError, message, outputNotes, projectSummaries, renderFile, versionView, VIDEO_TYPES } from "./view.ts";
 import { watchProjects } from "./watch.ts";
 
 export const DEFAULT_PORT = 4747;
-const APP = "cutroom-studio";
+export const APP = "cutroom-studio";
 const UI = join(REPO, "studio-ui"), DIST = join(UI, "dist");
 
 export type RenderRequest = { projectId: string; outputId: string; version: number; quality: Quality };
@@ -29,15 +29,15 @@ export type StudioOptions = {
   onRender?: (request: RenderRequest) => Job | Promise<Job>;
   /** Folder with the built app. The default is built on first use. */
   appDir?: string;
+  /** Set when Studio runs as its own process: how others recognise it, and may ask it to stop. Without it, it cannot be stopped from outside. */
+  control?: { code: string; token: string; /** finish: let a render that is running end first. */ stop: (finish: boolean) => void };
 };
 export type Studio = {
   url: string; port: number;
-  /** True when another process already serves the same Cutroom folder; close and trackRender then do nothing. */
-  reused: boolean;
   /** Link to one version, optionally at a time in seconds. */
   link: (target: { projectId: string; outputId?: string; version?: number; t?: number }) => string;
-  /** Shows progress for a render started elsewhere in this process, such as by an agent. */
-  trackRender: (request: Omit<RenderRequest, "quality">, job: Job) => void;
+  /** Pages open now, and when the last request came. */
+  viewers: () => number; lastRequest: () => number;
   close: () => Promise<void>;
 };
 
@@ -52,6 +52,8 @@ const text = z.string().trim().min(1).max(4000);
 const NewNote = z.strictObject({ start: time, end: time.nullish(), rect: Rect.nullish(), text });
 const PatchNote = z.strictObject({ start: time, end: time.nullable(), rect: Rect.nullable(), text, status: z.enum(["open", "addressed", "dismissed"]) }).partial();
 const RestoreNote = z.strictObject({ restore: Note });
+const StopBody = z.strictObject({ token: z.string(), finish: z.boolean() });
+const digest = (s: string) => createHash("sha256").update(s).digest();
 const RenderBody = z.strictObject({ quality: z.enum(["draft", "final"]) });
 
 /** Refuses requests that a website in the user's browser could cause: DNS rebinding, cross-site fetches and embeds. */
@@ -144,49 +146,38 @@ const listen = (server: Server, port: number) => new Promise<boolean>((ok, fail)
   const onListening = () => { server.off("error", onError); ok(true); };
   server.once("error", onError).once("listening", onListening).listen(port, "127.0.0.1");
 });
-/** The Cutroom folder served on a port, if a Studio is there. */
-async function studioAt(port: number): Promise<string | undefined> {
-  try {
-    const r = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(1500) });
-    const p = await r.json() as { app?: string; home?: string };
-    return p.app === APP ? p.home : undefined;
-  } catch { return undefined; }
-}
-const linkFrom = (url: string): Studio["link"] => ({ projectId, outputId, version, t }) =>
+export const linkFrom = (url: string): Studio["link"] => ({ projectId, outputId, version, t }) =>
   `${url}/#/${[projectId, outputId, outputId && version].filter((x) => x !== undefined && x !== "").join("/")}${t === undefined ? "" : `?t=${t}`}`;
 
 export async function startStudio(options: StudioOptions = {}): Promise<Studio> {
   const wanted = options.port ?? DEFAULT_PORT;
   const streams = new Set<ServerResponse>();
-  const renders = new Map<string, string>();
-  const key = (p: string, o: string, n: number) => `${p}/${o}/${n}`;
-  let problem: string | undefined;
+  let problem: string | undefined, lastRequest = Date.now();
 
   const send = (event: string, data: unknown) => { for (const s of streams) s.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
   const changed = (projects: string[]) => send("change", { projects } satisfies ChangeEvent);
   /** Only a render's state moved, so the app need not load the version again. */
   const progressed = (projects: string[]) => send("progress", { projects } satisfies ChangeEvent);
-  const rendering = (p: string, o: string, n: number): RenderState | undefined => {
-    const jobId = renders.get(key(p, o, n));
-    if (!jobId) return undefined;
-    const { status, progress, stage, error } = getJob(jobId);
-    return status === "done" || status === "cancelled" ? undefined : { status, progress, stage, error };
+  const rendering = async (p: string, o: string, n: number) => shown(await sharedRender({ projectId: p, outputId: o, version: n }));
+  // Renders may run in any process, so their files are looked at while somebody is watching.
+  let was = new Map<string, string>(), looking = false;
+  const look = async () => {
+    const now = new Map([...(await allRenders()).states].map(([k, r]) => [k, JSON.stringify([r.status, Math.round(r.progress * 100), r.stage])]));
+    const moved = [...new Set([...was.keys(), ...now.keys()])].filter((k) => was.get(k) !== now.get(k));
+    was = now;
+    if (moved.length) progressed([...new Set(moved.map((k) => k.split(".")[0]!))]);
   };
-  let ticker: NodeJS.Timeout | undefined, last = "";
-  const track: Studio["trackRender"] = ({ projectId, outputId, version }, job) => {
-    renders.set(key(projectId, outputId, version), job.id);
-    progressed([projectId]);
-    ticker ??= setInterval(() => {
-      const states = [...renders].map(([k, id]) => { const j = getJob(id); return { k, status: j.status, p: Math.round(j.progress * 100), stage: j.stage }; });
-      const now = JSON.stringify(states);
-      if (now !== last) { last = now; progressed([...new Set(states.map((s) => s.k.split("/")[0]!))]); }
-      if (states.every((s) => s.status !== "queued" && s.status !== "running")) { clearInterval(ticker); ticker = undefined; }
-    }, 400);
-  };
+  const watcher = setInterval(() => { if (!streams.size || looking) return; looking = true; void look().catch(() => {}).finally(() => { looking = false; }); }, 400);
 
   async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
     const { method } = req;
-    if (parts[0] === "ping") return json(res, 200, { app: APP, home: resolve(home()) });
+    if (parts[0] === "ping") return json(res, 200, { app: APP, home: resolve(home()), ...(options.control && { pid: process.pid, code: options.control.code }) });
+    if (parts[0] === "stop" && method === "POST" && options.control) {
+      const { token, finish } = await body(req, StopBody), { control } = options;
+      if (!timingSafeEqual(digest(token), digest(control.token))) throw new HttpError(403, "That is not this Studio's token.");
+      res.on("finish", () => setImmediate(() => control.stop(finish)));
+      return json(res, 202, {});
+    }
     if (parts[0] === "events" && method === "GET") {
       res.writeHead(200, { ...SECURITY, "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
       res.write("retry: 1000\nevent: hello\ndata: {}\n\n");
@@ -194,7 +185,7 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
       return void res.on("close", () => streams.delete(res));
     }
     if (parts[0] === "library" && method === "GET") {
-      return json(res, 200, { home: home(), canRender: !!options.onRender, projects: await projectSummaries(rendering) } satisfies Library);
+      return json(res, 200, { home: home(), canRender: !!options.onRender, projects: await projectSummaries((await allRenders()).lookup) } satisfies Library);
     }
     // projects/:p/outputs/:o/(notes|prompt|versions/:n[/(notes[/:id]|render)])
     const [a, p = "", b, o = "", c, nText = "", d, noteId] = parts;
@@ -208,10 +199,10 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
     if (d === "render" && method === "POST") {
       if (!options.onRender) throw new HttpError(501, "Rendering is not available from this Studio. Ask your agent to render this version.");
       const { quality } = await body(req, RenderBody);
-      const state = rendering(p, o, n);
+      const state = await rendering(p, o, n);
       if (state && state.status !== "failed") throw new HttpError(409, "This version is already being rendered.");
-      track({ projectId: p, outputId: o, version: n }, await options.onRender({ projectId: p, outputId: o, version: n, quality }));
-      return json(res, 202, rendering(p, o, n) ?? {});
+      shareRender({ projectId: p, outputId: o, version: n }, quality, await options.onRender({ projectId: p, outputId: o, version: n, quality }));
+      return json(res, 202, await rendering(p, o, n) ?? {});
     }
     if (d !== "notes") throw new HttpError(404, "Not found.");
     const duration = outputDuration(await getTimeline(p, o, n));
@@ -264,6 +255,7 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
 
   const server = createServer((req, res) => void (async () => {
     guard(req, (server.address() as { port: number }).port);
+    lastRequest = Date.now();
     const url = new URL(req.url ?? "/", "http://studio");
     let parts: string[];
     try { parts = url.pathname.split("/").slice(1).map(decodeURIComponent); } catch { throw new HttpError(400, "Bad address."); }
@@ -280,10 +272,6 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
   for (let i = 0; ; i++) {
     const candidate = wanted === 0 ? 0 : wanted + i;
     if (await listen(server, candidate)) break;
-    if (await studioAt(candidate) === resolve(home())) {
-      const url = `http://127.0.0.1:${candidate}`;
-      return { url, port: candidate, reused: true, link: linkFrom(url), trackRender: () => {}, close: async () => {} };
-    }
     if (i === 19) throw new Error(`Ports ${wanted} to ${candidate} are all in use. Close another program or choose a different port.`);
   }
   const { port } = server.address() as { port: number };
@@ -293,9 +281,9 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
   if (!options.appDir) problem = await ensureBuilt();
 
   return {
-    url, port, reused: false, link: linkFrom(url), trackRender: track,
+    url, port, link: linkFrom(url), viewers: () => streams.size, lastRequest: () => lastRequest,
     close: () => new Promise((done) => {
-      unwatch(); clearInterval(beat); clearInterval(ticker);
+      unwatch(); clearInterval(beat); clearInterval(watcher);
       for (const s of streams) s.end();
       server.close(() => done());
       server.closeAllConnections();

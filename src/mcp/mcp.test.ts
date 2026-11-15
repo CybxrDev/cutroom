@@ -13,7 +13,7 @@ import { REPO } from "../core/paths.ts";
 const dir = await mkdtemp(join(tmpdir(), "cutroom-mcp-"));
 process.env.CUTROOM_HOME = join(dir, "home");
 const store = await import("../core/store.ts"), { analysisDir } = await import("../core/paths.ts"), { ffmpeg } = await import("../core/ffmpeg.ts");
-const { speech, footage } = await import("./fixture.ts"), { serveHttp } = await import("./http.ts"), { getProxy } = await import("../analyze/index.ts");
+const { speech, footage } = await import("./fixture.ts"), { serveHttp } = await import("./http.ts"), { getProxy } = await import("../analyze/index.ts"), { stopStudio } = await import("../studio/service.ts");
 const CLI = join(REPO, "src/cli.ts"), TOKEN = "test-token-0123456789";
 
 type Http = Awaited<ReturnType<typeof serveHttp>>;
@@ -44,12 +44,12 @@ before(async () => {
   web = new Client({ name: "test", version: "1" });
   await Promise.all([stdio.connect(transport), web.connect(new StreamableHTTPClientTransport(new URL(server.url)))]);
 });
-after(async () => { await stdio.close(); await web.close(); await server.close(); await locked.close(); await rm(dir, { recursive: true, force: true }); });
+after(async () => { await stdio.close(); await web.close(); await server.close(); await locked.close(); await stopStudio(); await rm(dir, { recursive: true, force: true }); });
 
 test("the caller can learn the tools: few, described, small, with short instructions", async () => {
   for (const c of [stdio, web]) {
     const { tools } = await c.listTools(), size = JSON.stringify(tools).length;
-    assert.ok(tools.length <= 20); assert.ok(size < 28_000, `tool list is ${size} characters`);
+    assert.ok(tools.length <= 20); assert.ok(size < 29_300, `tool list is ${size} characters`);
     for (const t of tools) { assert.ok(t.description!.length > 60 && t.description!.length < 4096, t.name); assert.equal(t.inputSchema.type, "object"); assert.doesNotMatch(JSON.stringify(t.inputSchema), /\$ref|\$schema/); }
     const guide = c.getInstructions()!;
     assert.ok(guide.split(/\s+/).length < 400 && guide.length < 4096); assert.match(guide.slice(0, 512), /open_project.*render/s);
