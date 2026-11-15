@@ -56,6 +56,10 @@ def tensors(path):
     root = listing[:-len("data.pkl")]
 
     def rebuild(storage, offset, size, stride, *_):
+        # The sizes come from the file, and as_strided does not check them.
+        last = offset + sum((n - 1) * s for n, s in zip(size, stride))
+        if len(size) != len(stride) or min((offset, *size, *stride)) < 0 or last >= len(storage):
+            raise pickle.UnpicklingError("an array reaches outside its data")
         return np.lib.stride_tricks.as_strided(storage[offset:], size, [s * storage.itemsize for s in stride]).copy()
 
     class Reader(pickle.Unpickler):

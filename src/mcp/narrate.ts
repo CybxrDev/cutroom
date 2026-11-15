@@ -13,7 +13,7 @@ import type { Result } from "./work.ts";
 export type NarrateForm = { project: string; script?: string | string[] | undefined; narration?: string | undefined; lines?: Record<string, string> | undefined; recordings?: string[] | undefined; voice?: string | undefined; speed?: number | undefined; say?: Record<string, string> | undefined };
 
 const group = (id: string) => id.replace(/_\d+$/, "");
-const LABEL = "Tell the user once: when they post, YouTube, TikTok and Instagram ask them to say so if a realistic voice or picture was made with AI.";
+const LABEL = "Tell the user once: the voice is generated. TikTok asks for its AI label on realistic AI sound or pictures; YouTube asks when something realistic could be taken for real, and does not name plain narration. Rules change, so check when posting.";
 const BEATS = 'Each line is one beat. In create_edit give one clip per line with second as its picture, showing exactly what is said: {"from": "p0", "second": {"scene": "...", "props": {...}}} or {"media": "m5"}.';
 
 /** Operations that put the new sound of a line where the old one plays. */

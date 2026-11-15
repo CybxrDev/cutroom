@@ -106,7 +106,7 @@ Give your assistant a script and ask for a video, or read the script yourself an
 - **Generated voices** come from Kokoro-82M (Apache-2.0), in English only, and you may publish them. Good ones to start with: `af_heart`, `af_bella`, `am_michael`, `am_puck`, `am_fenrir`, `bf_emma`, `bm_george`. Say how a name is pronounced and it is remembered for that narration.
 - **Voices of your Mac** (`say:Samantha`, `say:Thomas`) also work, in other languages too, but Apple's licence allows them for personal, non-commercial use only. Use them for drafts. Cutroom warns about them.
 - **Your own voice**: only as your recording. Cutroom does not copy anyone's voice.
-- YouTube, TikTok and Instagram ask you to say so when a realistic voice or picture was made with AI. There is a switch for it when you post.
+- AI labels when you post: TikTok asks for one on realistic AI sound or pictures. [YouTube](https://support.google.com/youtube/answer/14328491) asks when AI content seems realistic, not for clearly animated content; its page does not mention plain narration voices. For other platforms, look up their own rules.
 
 The parts used: `kokoro-mlx` (MIT), `misaki` (Apache-2.0) and spaCy (MIT) for pronunciation, `num2words` (LGPL, installed from its own page and not changed), and a small network from `g2p_en` (Apache-2.0) for unknown words. The usual espeak-ng (GPL-3) is left out on purpose.
 
