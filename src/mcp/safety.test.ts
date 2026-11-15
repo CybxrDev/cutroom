@@ -175,7 +175,7 @@ test("a link in the library cannot show or change another file", async () => {
 });
 test("only real media is read, whatever a file is called", async () => {
   const p = (await store.createProject("Inputs")).id, name = (n: string) => at(n);
-  await writeFile(name("list.mp4"), `ffconcat version 1.0\nfile ${at("brief.mp4")}\n`); await writeFile(name("hls.mp4"), `#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n${at("brief.mp4")}\n#EXT-X-ENDLIST\n`); await writeFile(name("art.mp4"), "\x1b[31msecret line\n".repeat(400));
+  await writeFile(name("list.mp4"), `ffconcat version 1.0\nfile brief.mp4\n`); await writeFile(name("hls.mp4"), `#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n${at("brief.mp4")}\n#EXT-X-ENDLIST\n`); await writeFile(name("art.mp4"), "\x1b[31msecret line\n".repeat(400));
   for (const f of ["list.mp4", "hls.mp4", "art.mp4"]) await assert.rejects(importMedia(p, name(f)), /Cannot read|damaged/, f);
   // The same through a project that names such a file itself, with a picture asked for.
   await store.updateProject(p, (x) => { x.media.push(schema.Media.parse({ id: "m1", path: name("list.mp4"), name: "x", kind: "video", duration: 4, width: 320, height: 180, hasAudio: false })); });
