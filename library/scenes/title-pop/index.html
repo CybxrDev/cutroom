@@ -4,7 +4,8 @@
   .top { top: var(--safe-top); } .middle { top: 50%; translate: 0 -50%; } .bottom { bottom: var(--safe-bottom); }
   .kicker { padding: calc(12 * var(--u)) calc(26 * var(--u)); margin-bottom: calc(22 * var(--u)); border-radius: var(--radius); background: var(--color-accent); color: var(--color-onAccent);
     font-size: calc(34 * var(--u)); font-weight: 700; animation: pop calc(.4s * var(--pace)) var(--pop) both; }
-  .title { width: 100%; margin: 0; font: var(--weight-heading) calc(112 * var(--u))/1.04 var(--font-heading); letter-spacing: -.03em; text-wrap: balance; text-shadow: 0 calc(6 * var(--u)) calc(28 * var(--u)) #000a; }
+  .title { width: 100%; margin: 0; font: var(--weight-heading) calc(112 * var(--u))/1.04 var(--font-heading); letter-spacing: -.03em; text-wrap: balance;
+    -webkit-text-stroke: calc(10 * var(--u)) #111; paint-order: stroke fill; text-shadow: 0 calc(6 * var(--u)) calc(28 * var(--u)) #000a; }
   .title span { display: inline-block; animation: rise calc(.5s * var(--pace)) calc((.08s + var(--i) * .07s) * var(--pace)) var(--pop) both; }
   .bar { width: calc(220 * var(--u)); height: calc(12 * var(--u)); margin-top: calc(28 * var(--u)); border-radius: 99px; background: var(--color-accent); animation: draw calc(.45s * var(--pace)) calc(.35s * var(--pace)) var(--ease) both; }
   @keyframes rise { from { opacity: 0; transform: translateY(60%) rotate(4deg); } }

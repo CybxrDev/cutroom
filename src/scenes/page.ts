@@ -21,9 +21,9 @@ export const sceneInput = (style: Style, format: SceneFormat, props: Record<stri
   return { props, style: plain, format, duration, ...around };
 };
 
-/** The area two lines of captions take. An estimate: presets differ. */
+/** The area captions take: two lines, or one in wide frames. An estimate: presets differ. */
 export function captionBand(style: Style, f: SceneFormat, position: Timeline["captions"]["position"]): Rect {
-  const h = style.caption.size * 2.5 * Math.min(f.width, f.height) / 1080, side = Math.max(f.safe.left, f.safe.right);
+  const h = style.caption.size * (f.width > f.height ? 1.4 : 2.5) * Math.min(f.width, f.height) / 1080, side = Math.max(f.safe.left, f.safe.right);
   const y = position === "top" ? f.safe.top : position === "middle" ? (f.height - h) / 2 : f.height - f.safe.bottom - h - 40 * Math.min(f.width, f.height) / 1080;
   return { x: side / f.width, y: y / f.height, w: 1 - 2 * side / f.width, h: h / f.height };
 }
