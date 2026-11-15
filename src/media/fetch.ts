@@ -9,7 +9,7 @@ import type { Media } from "../core/schema.ts";
 import { getProject, readJson, updateProject, writeJson } from "../core/store.ts";
 import { HttpError, download, guardedProxy, parseUrl, publicAddress } from "./net.ts";
 import { hash } from "./preview.ts";
-import { enlargement, findItem, refOf, shape } from "./search.ts";
+import { enlargement, findItem, isSound, refOf, shape } from "./search.ts";
 import { clean, decodeEntities } from "./text.ts";
 import type { StockResult, Variant } from "./types.ts";
 import { verifyMedia } from "./verify.ts";
@@ -53,21 +53,22 @@ async function adopt(projectId: string, key: string, role: Media["role"], work: 
   } finally { await rm(tmp, { recursive: true, force: true }); }
 }
 
-/** Hosts briefly answer 429 after a burst of previews. Waits as asked, or 5 then 15 seconds, before giving up. */
+const refusedForNow = (e: unknown): e is HttpError => e instanceof HttpError && (e.status === 429 || e.status === 503);
+/** Hosts briefly answer 429 after a burst of previews. Waits as long as the host asks, or 5 seconds, and tries once more. */
 async function patient(url: string, file: string, signal?: AbortSignal) {
-  for (const pause of [5, 15, 0]) {
-    try { return await download(url, file, { maxBytes: MAX_BYTES, signal }); } catch (e) {
-      const secs = e instanceof HttpError && (e.status === 429 || e.status === 503) && pause ? Math.max(pause, e.retryAfter ?? 0) : 0;
-      if (!secs || secs > 30) throw e;
-      await sleep(secs * 1000, undefined, { signal });
-    }
+  try { return await download(url, file, { maxBytes: MAX_BYTES, signal }); } catch (e) {
+    const secs = refusedForNow(e) ? e.retryAfter ?? 5 : Infinity;
+    if (secs > 30) throw e;
+    await sleep(secs * 1000, undefined, { signal });
+    return download(url, file, { maxBytes: MAX_BYTES, signal });
   }
-  throw new Error("unreachable");
 }
+/** Wikimedia keeps pictures ready in a few sizes. Its full-size files are refused far more readily. */
+const readyMade = (v: Variant) => /\/thumb\//.test(v.url);
 
 /** The smallest version that fills the target without enlarging, then the larger and the next best as fallbacks. */
 export function chooseVariants(all: Variant[], target: { width: number; height: number }): Variant[] {
-  const usable = all.filter((v) => (v.bytes ?? 0) <= MAX_BYTES), area = (v: Variant) => v.width * v.height, covers = (v: Variant) => enlargement(v, target) <= 1.01;
+  const usable = all.filter((v) => (v.bytes ?? 0) <= MAX_BYTES), area = (v: Variant) => v.width * v.height, covers = (v: Variant) => enlargement(v, target) <= (readyMade(v) ? 1.1 : 1.01);
   return [...usable.filter(covers).sort((a, b) => area(a) - area(b)), ...usable.filter((v) => !covers(v)).sort((a, b) => area(b) - area(a))];
 }
 
@@ -78,27 +79,29 @@ export async function fetchStock(projectId: string, result: string | Pick<StockR
     throw new Error("GIPHY's API rules do not allow keeping copies of its GIFs, so Cutroom only shows them. Choose another source, or, if you have GIPHY's permission, set CUTROOM_GIPHY_DOWNLOADS=1.");
   }
   const target = o.target ?? (shape(item.width, item.height) === "portrait" ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 });
-  return adopt(projectId, `${refOf(item)} ${target.width}x${target.height}`, o.role ?? "broll", async (dir) => {
-    const file = join(dir, "file"), choices = chooseVariants(item.variants, target).slice(0, 3);
-    if (!choices.length) throw new Error(`Every version of "${item.title}" is larger than ${MAX_BYTES / 1e6} MB. Choose another result.`);
+  const heard = isSound(item.kind);
+  return adopt(projectId, heard ? refOf(item) : `${refOf(item)} ${target.width}x${target.height}`, o.role ?? (item.kind === "music" ? "music" : item.kind === "sound" ? "sfx" : "broll"), async (dir) => {
+    const file = join(dir, "file"), all = heard ? item.variants : chooseVariants(item.variants, target), queue = all.slice(0, 3);
+    if (!queue.length) throw new Error(`Every version of "${item.title}" is larger than ${MAX_BYTES / 1e6} MB. Choose another result.`);
     let used: Variant | undefined, failure: unknown;
-    for (const v of choices) {
+    for (let v; !used && (v = queue.shift());) {
       try {
         const got = await patient(v.url, file, o.signal);
         if (got.html !== undefined) throw new Error("The source gave a web page instead of the file.");
         await verifyMedia(file, o.signal);
         used = v;
-        break;
       } catch (e) {
         failure ??= e;
         await rm(file, { force: true });
-        if (o.signal?.aborted || (e instanceof HttpError && e.status === 429)) break;
+        if (o.signal?.aborted) break;
+        // A host that wants fewer requests gets one more, and only for a size it keeps ready.
+        if (e instanceof HttpError && e.status === 429) { const ready = readyMade(v) ? undefined : all.find(readyMade); queue.splice(0, queue.length, ...(ready ? [ready] : [])); }
       }
     }
     if (!used) throw new Error(`Could not download "${item.title}" from ${item.source}: ${failure instanceof Error ? failure.message : String(failure)} Choose another result, or try again later.`);
     const large = enlargement(used, target);
     return {
-      file, warnings: large > 1.5 && item.kind !== "meme" && item.kind !== "gif" ? [`Only ${used.width}x${used.height}: it is enlarged ${large.toFixed(1)}x when it fills ${target.width}x${target.height}, and will look soft. Use it smaller, or choose another.`] : [],
+      file, warnings: !heard && large > 1.5 && item.kind !== "meme" && item.kind !== "gif" ? [`Only ${used.width}x${used.height}: it is enlarged ${large.toFixed(1)}x when it fills ${target.width}x${target.height}, and will look soft. Use it smaller, or choose another.`] : [],
       sidecar: { source: item.source, title: item.title, ...(item.author && { author: item.author }), license: item.license, ...(item.licenseUrl && { licenseUrl: item.licenseUrl }), creditRequired: item.creditRequired, pageUrl: item.pageUrl, ...(item.notes && { notes: item.notes }) },
     };
   });

@@ -3,7 +3,7 @@ import { FFPROBE, run } from "../core/ffmpeg.ts";
 
 /** Container by content -> file extension and the only ffmpeg demuxers allowed to read it. */
 const FORMATS = {
-  mp4: "mov", mkv: "matroska", ogv: "ogg", avi: "avi", gif: "gif", jpg: "jpeg_pipe,image2,mjpeg", png: "png_pipe,apng", webp: "webp_pipe,webp,webp_anim", avif: "mov", heic: "mov",
+  mp4: "mov", mkv: "matroska", ogv: "ogg", ogg: "ogg", avi: "avi", gif: "gif", jpg: "jpeg_pipe,image2,mjpeg", png: "png_pipe,apng", webp: "webp_pipe,webp,webp_anim", avif: "mov", heic: "mov",
   bmp: "bmp_pipe", tiff: "tiff_pipe", mp3: "mp3", wav: "wav", flac: "flac", aac: "aac",
 } as const;
 export type Extension = keyof typeof FORMATS;
@@ -43,7 +43,7 @@ export async function verifyMedia(file: string, signal?: AbortSignal): Promise<E
     if (/<svg|<!DOCTYPE svg/i.test(text)) throw new Error("SVG files are not accepted because they can hold scripts and links. Use a PNG version of the picture.");
     throw new Error(/^\s*</.test(text) ? "The link gave a web page or text, not a media file." : "The link did not give a picture, video or sound file that Cutroom accepts.");
   }
-  type Probe = { streams?: { codec_type?: string; width?: number; height?: number }[] };
+  type Probe = { streams?: { codec_type?: string; width?: number; height?: number; disposition?: { attached_pic?: number } }[] };
   let probe: Probe;
   try {
     probe = JSON.parse((await run(FFPROBE, ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", FORMATS[ext], "-show_streams", "-of", "json", "-i", file], signal ? { signal } : {})).stdout.toString()) as Probe;
@@ -51,5 +51,6 @@ export async function verifyMedia(file: string, signal?: AbortSignal): Promise<E
   const streams = (probe.streams ?? []).filter((s) => s.codec_type === "audio" || (s.codec_type === "video" && s.width && s.height));
   if (!streams.length) throw new Error("The downloaded file has no picture or sound.");
   if (streams.some((s) => (s.width ?? 0) * (s.height ?? 0) > MAX_PIXELS)) throw new Error("The picture is too large to open safely (over 120 megapixels). Use a smaller version.");
-  return ext;
+  // Ogg holds both. A cover picture does not make it a video.
+  return ext === "ogv" && !streams.some((s) => s.codec_type === "video" && !s.disposition?.attached_pic) ? "ogg" : ext;
 }

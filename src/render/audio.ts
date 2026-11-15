@@ -16,9 +16,11 @@ const RAW = ["-f", "f32le", "-ar", String(RATE), "-ac", "2"];
 /** Clicks at cuts are avoided outside the clip: it is heard at full level from its first sample to its last, while a little
  * of the source before and after it fades under its neighbours. The longer tail also saves word ends that were marked early. */
 const LEAD = 0.012, TAIL = 0.03, EDGE = 0.004;
-const FADE = 0.008, DUCK = 0.32;
+const FADE = 0.008;
+/** What ducked music is multiplied by under speech. */
+export const DUCK = 0.32;
 /** Music levels are set against speech at this loudness. */
-const VOICE_LUFS = -16;
+export const VOICE_LUFS = -16;
 /** Leaves room for the overshoot AAC adds, so the finished file stays under -1 dBTP. */
 const CEILING_DB = -1.8;
 const n6 = (v: number) => String(+num(v).toFixed(6));

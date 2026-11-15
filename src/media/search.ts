@@ -32,6 +32,7 @@ export async function findItem(ref: string): Promise<Item> {
   return item;
 }
 
+export const isSound = (k: StockKind) => k === "music" || k === "sound";
 export const shape = (w: number, h: number): Orientation => (w / h > 1.1 ? "landscape" : w / h < 0.9 ? "portrait" : "square");
 const TARGETS = { portrait: { width: 1080, height: 1920 }, landscape: { width: 1920, height: 1080 }, square: { width: 1080, height: 1080 } };
 /** How much a picture must be enlarged to fill the target. */
@@ -39,6 +40,8 @@ export const enlargement = (i: { width: number; height: number }, t: { width: nu
 
 function score(i: Item, index: number, wanted: string[], orientation?: Orientation) {
   const title = coverage(wanted, i.title), all = coverage(wanted, `${i.title} ${i.tags}`);
+  // Nobody sees it, and moods are often named only in text the source keeps to itself, so its own order counts most.
+  if (isSound(i.kind)) return 0.5 / (1 + index / 10) + 0.2 * all + 0.1 * title - (i.creditRequired ? 0.05 : 0) - (/\bSA\b/.test(i.license) ? 0.1 : 0);
   // These two match any mention anywhere in a file's page, so unrelated results are common.
   if ((i.source === "wikimedia" || i.source === "openverse") && all < 1 && (title === 0 || all < 0.5)) return undefined;
   const target = TARGETS[orientation ?? shape(i.width, i.height)], ratio = i.width / i.height;
@@ -53,7 +56,7 @@ const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}]+/gu, " ").trim();
 export function rank(lists: Item[][], query: string, o: Pick<SearchOptions, "orientation" | "minDuration"> & { limit: number }): StockResult[] {
   const wanted = terms(query);
   const scored = lists.flatMap((list) => list.map((item, i) => ({ item, s: score(item, i, wanted, o.orientation) })))
-    .filter((x): x is { item: Item; s: number } => x.s !== undefined && (x.item.kind !== "video" || (x.item.duration ?? 0) >= (o.minDuration ?? 0)))
+    .filter((x): x is { item: Item; s: number } => x.s !== undefined && (!["video", "music"].includes(x.item.kind) || (x.item.duration ?? 0) >= (o.minDuration ?? 0)))
     .sort((a, b) => b.s - a.s);
   const seen = new Set<string>(), authors = new Map<string, number>(), byKind = new Map<StockKind, Item[]>();
   for (const { item } of scored) {
@@ -66,6 +69,7 @@ export function rank(lists: Item[][], query: string, o: Pick<SearchOptions, "ori
   const queues = [...byKind.values()], out: Item[] = [];
   while (out.length < o.limit && queues.some((q) => q.length)) for (const q of queues) { const next = q.shift(); if (next && out.length < o.limit) out.push(next); }
   return out.map(({ variants: _v, tags: _t, quality: _q, ...item }) => {
+    if (isSound(item.kind)) return { ref: refOf(item), ...item, fits: true };
     const large = Math.max(1, enlargement(item, TARGETS[o.orientation ?? shape(item.width, item.height)]));
     const notes = [...(item.notes ?? []), ...((item.kind === "image" || item.kind === "video") && large > 1.5 ? [`Low resolution: enlarged ${large.toFixed(1)}x to fill a 1080p frame.`] : [])];
     return { ref: refOf(item), ...item, fits: !o.orientation || shape(item.width, item.height) === o.orientation, ...(notes.length && { notes }) };
@@ -126,15 +130,15 @@ export async function searchStock(o: SearchOptions): Promise<SearchResponse> {
   await Promise.all(results.map((r) => { const item = items.get(r.ref)!; return SOURCES[r.source].cache ? keep(`item-${hash(r.ref)}`, [item]) : void inMemory.set(r.ref, { at: Date.now(), item }); }));
   // Loaded now, not by the sheet, so that a result nobody can look at is ranked last.
   const blind = new Set<string>(), limitAll = AbortSignal.any([AbortSignal.timeout(30_000), ...(o.signal ? [o.signal] : [])]);
-  await inPairs(results.filter((r) => SOURCES[r.source].cache), async (r) => { if (!(await loadPreview(r, items.get(r.ref), limitAll))) blind.add(r.ref); });
+  await inPairs(results.filter((r) => SOURCES[r.source].cache && !isSound(r.kind)), async (r) => { if (!(await loadPreview(r, items.get(r.ref), limitAll))) blind.add(r.ref); });
   o.signal?.throwIfAborted();
   if (blind.size) {
     results = [...results.filter((r) => !blind.has(r.ref)), ...results.filter((r) => blind.has(r.ref))];
     warnings.push(`${blind.size} of ${results.length} results have no preview that could be loaded, so they are listed last. Prefer one you can see.`);
   }
   const missing = kinds.filter((k) => !results.some((r) => r.kind === k));
-  if (missing.length) warnings.push(`Nothing suitable for ${missing.join(", ")}. Use fewer or more common words that name what is visible${off.length ? `, or add a key for ${off.map((x) => x.source).join(", ")}` : ""}.`);
-  else if (results.length < 3 && terms(query).length > 2) warnings.push("Few results. These sources need every word to match: try one or two words that name what is visible.");
+  if (missing.length) warnings.push(`Nothing suitable for ${missing.join(", ")}. Use fewer or more common words that name ${missing.every(isSound) ? "its mood, style or source" : "what is visible"}${off.length ? `, or add a key for ${off.map((x) => x.source).join(", ")}` : ""}.`);
+  else if (results.length < 3 && terms(query).length > 2 && !kinds.every(isSound)) warnings.push("Few results. These sources need every word to match: try one or two words that name what is visible.");
   const cropped = results.filter((r) => !r.fits).length;
   if (o.orientation && cropped) warnings.push(`${cropped} of ${results.length} results are not ${o.orientation} and would be cropped (fits: false).`);
   return { results, warnings, off };

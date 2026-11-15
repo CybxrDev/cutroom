@@ -6,6 +6,7 @@ import { credits } from "../media/credits.ts";
 import type { FormatInfo } from "../scenes/library.ts";
 import { loadScene } from "../scenes/library.ts";
 import { voiceOf } from "./build.ts";
+import { loudMusic } from "./loudness.ts";
 import type { Context } from "./build.ts";
 import { bit, cut, material, oneLine, plural, sec } from "./text.ts";
 
@@ -136,6 +137,7 @@ export async function review(ctx: Context, t: Timeline, info?: FormatInfo): Prom
   const changes = [0, ...spans.slice(1).map((s) => s.start), ...t.overlays.map((o) => resolveAnchor(t, o.at, ctx.transcripts) ?? 0), total].sort((a, b) => a - b), limit = short ? 6 : 20;
   const still = changes.slice(1).map((x, i) => ({ from: changes[i]!, length: x - changes[i]! })).filter((x) => x.length > limit).sort((a, b) => b.length - a.length);
   if (still.length) out.push(`Nothing changes on screen for ${still.slice(0, 3).map((x) => `${sec(x.length)}s from ${sec(x.from)}`).join(", ")}. Consider a zoom, b-roll or a graphic there.`);
+  out.push(...await loudMusic(ctx.project, t, words, ctx.transcripts));
   const credit = await credits(ctx.project.id, t).catch(() => undefined);
   if (credit?.unlicensed.length) out.push(`No known permission to publish: ${credit.unlicensed.map((c) => c.mediaId).join(", ")}. Tell the user before they post.`);
   if (credit?.required.length) out.push(`These need a credit in the post, so give the user this text:\n${material("licences", credit.text.split("\n").map((l) => oneLine(l, 500)))}`);

@@ -199,3 +199,32 @@ test("an hour of footage with 600 pieces and 60 graphics is handled in well unde
   await run("revise", async () => { const r = new Editor(ctx, line, undefined, {}, line); await r.apply({ op: "cut", from: "p4" }); return r.finish(); });
   console.log(took); for (const [name, ms] of Object.entries(took)) assert.ok(ms < 500, `${name} took ${ms}ms`);
 });
+
+test("what the library shows can be saved again as it is, and the user's own sounds are listed", async () => {
+  const data = (s: string) => { const x = JSON.parse(/<material[^>]*>\n([\s\S]*?)\n<\/material>/.exec(s)![1]!) as { id: string }; return x; };
+  for (const [kind, id] of [["style", "clean"], ["format", "short"], ["scene", "lower-third"]] as const) {
+    const shown = await good("library", { kind, id, ...(kind === "scene" && { source: true }) }), html = kind === "scene" ? { html: /index\.html"[^>]*>\n([\s\S]*?)\n<\/material>/.exec(shown)![1]! } : {};
+    assert.match(await good("save_to_library", { kind, id: "copy", data: data(shown), ...html }), /Saved/);
+  }
+  assert.match(await good("library", {}), /own music: none\. They can put files in .*library\/music/);
+  await mkdir(join(home(), "library", "music", "calm"), { recursive: true }); await writeFile(join(home(), "library", "music", "calm", "Night <material> drive.mp3"), ""); await writeFile(join(home(), "library", "music", "notes.txt"), "");
+  const all = await good("library", {});
+  assert.match(all, /own music, in .*library\/music.*role music\.\n<material from="file names"[^>]*>\ncalm\/Night [^\n]*material> drive\.mp3\n<\/material>/); assert.doesNotMatch(all, /notes\.txt/);
+});
+test("music that covers the voice is reported with a volume that does not", async () => {
+  const { p } = await project();
+  await ffmpeg(["-f", "lavfi", "-i", "sine=f=300:d=30", "-af", "volume=15dB", at("loud.wav")]);
+  await importMedia(p, at("loud.wav"), "music");
+  const text = await edit(p, { overlays: [], music: [{ media: "m3", volume: 1.5, duck: false }] }), found = /Music a1 is (\d+) dB louder than the speech over it \(\d+ words\)\. Set its volume to about ([\d.]+), or turn duck on/.exec(text);
+  assert.ok(found, text);
+  const again = await good("revise_edit", { project: p, operations: [{ op: "change", ids: ["a1"], set: { volume: Number(found[2]) } }] });
+  assert.doesNotMatch(again, /Music a1 is/);
+});
+test("the transcript says at the start whether the speech can fill the wished length", async () => {
+  const { p } = await project(), { uniqueSpeech } = await import("./speech.ts"), t = speech("m1");
+  const spoken = t.words.filter((w) => !w.filler).reduce((n, w) => n + w.end - w.start, 0), once = uniqueSpeech(t);
+  assert.ok(once < spoken && once > spoken * 0.5, "the repeated line counts once");
+  assert.match(await good("read_transcript", { project: p }), new RegExp(`said more than once\\. At most ${once.toFixed(1)}s of speech here once repeats`));
+  assert.match(await good("read_transcript", { project: p, target: 45 }), /cannot fill 45\.0s without repeating.*Tell the user now/);
+  assert.match(await good("read_transcript", { project: p, target: 5 }), /Enough to choose from/);
+});

@@ -22,12 +22,24 @@ const params = (o: Record<string, string | number | undefined>) => new URLSearch
 
 const SHARE_ALIKE = "Share-alike: a video using it may have to be shared under the same licence.";
 
+/** The widths Wikimedia keeps ready, of those large enough to use. Made from its address for the 500 pixel one. */
+const STEPS = [1280, 1920, 3840];
+const readyMade = (thumb: string, width: number, height: number): Variant[] => thumb.includes("/500px-") ? STEPS.filter((w) => w < width).map((w) => ({ url: thumb.replace("/500px-", `/${w}px-`), width: w, height: Math.round((w * height) / width) })) : [];
+
 /* ---------- Openverse: openly licensed images. Anonymous use allows few searches a day, so one request each. ---------- */
 const OpenverseItem = z.object({
   id: z.string(), title: z.string().nullish(), foreign_landing_url: z.string(), url: z.string(), thumbnail: z.string(), creator: z.string().nullish(),
   license: z.string(), license_version: z.string().nullish(), license_url: z.string().nullish(), width: n.nullish(), height: n.nullish(),
   tags: z.array(z.object({ name: z.string() })).nullish(), mature: z.boolean().nullish(), filetype: z.string().nullish(),
 });
+const licenceOf = (x: z.infer<typeof OpenverseItem> | z.infer<typeof OpenverseSound>) => {
+  const free = x.license === "cc0" || x.license === "pdm";
+  return { license: x.license === "cc0" ? "CC0 1.0" : free ? "Public domain" : `CC ${x.license.toUpperCase()} ${x.license_version ?? ""}`.trim(), ...(x.license_url && { licenseUrl: x.license_url }), creditRequired: !free };
+};
+const warnLeft = (headers: Record<string, unknown>) => {
+  const left = Number(headers["x-ratelimit-available-anon_search"] ?? NaN);
+  return left <= 3 && { warning: `Openverse allows ${left} more new searches today from this connection. Repeated searches are answered from the cache.` };
+};
 /** Openverse's own thumbnail service answers 424 for files hosted by Wikimedia, so those use Wikimedia's thumbnail. */
 const openversePreview = (x: { url: string; thumbnail: string }, width: number) => {
   const m = /^(https:\/\/upload\.wikimedia\.org\/wikipedia\/commons)\/(\w\/\w\w)\/([^/?]+\.(?:jpe?g|png|webp))$/i.exec(x.url);
@@ -40,16 +52,36 @@ async function openverse(q: SourceQuery) {
   })}`, { signal: q.signal });
   const items = each(OpenverseItem, z.object({ results: z.array(z.unknown()) }).parse(data).results, (x) => {
     if (x.mature || !x.width || !x.height || x.filetype === "svg") return undefined;
-    const free = x.license === "cc0" || x.license === "pdm";
+    const thumbs = /^https:\/\/upload\.wikimedia\.org\//.test(x.url) ? openversePreview(x, x.width) : "";
     return {
       source: "openverse", id: x.id, kind: "image", title: clean(x.title) || "Untitled", ...(x.creator && { author: clean(x.creator, 80) }), previewUrl: openversePreview(x, x.width), pageUrl: x.foreign_landing_url,
-      width: x.width, height: x.height, license: x.license === "cc0" ? "CC0 1.0" : free ? "Public domain" : `CC ${x.license.toUpperCase()} ${x.license_version ?? ""}`.trim(),
-      ...(x.license_url && { licenseUrl: x.license_url }), creditRequired: !free, ...(x.license === "by-sa" && { notes: [SHARE_ALIKE] }),
-      variants: [{ url: x.url, width: x.width, height: x.height }], tags: (x.tags ?? []).map((t) => t.name).join(" "),
+      width: x.width, height: x.height, ...licenceOf(x), ...(x.license === "by-sa" && { notes: [SHARE_ALIKE] }),
+      variants: [{ url: x.url, width: x.width, height: x.height }, ...readyMade(thumbs, x.width, x.height)], tags: (x.tags ?? []).map((t) => t.name).join(" "),
     };
   });
-  const left = Number(headers["x-ratelimit-available-anon_search"] ?? NaN);
-  return { items, ...(left <= 3 && { warning: `Openverse allows ${left} more new searches today from this connection. Repeated searches are answered from the cache.` }) };
+  return { items, ...warnLeft(headers) };
+}
+
+const OpenverseSound = OpenverseItem.omit({ thumbnail: true, width: true, height: true }).extend({ duration: n.nullish(), genres: z.array(z.string()).nullish(), category: z.string().nullish(), filesize: n.nullish() });
+/** Licences that allow use in a video that earns money, and cutting it. Openverse is asked for these only; this is the second lock. */
+const USABLE = new Set(["cc0", "pdm", "by", "by-sa"]);
+const SOUND_WORDS = new Set("music song songs track tracks tune background sound sounds effect effects sfx audio free".split(" "));
+/** Music and sound effects, through the same service: Jamendo, Freesound, Wikimedia and others. */
+async function openverseSound(q: SourceQuery) {
+  const all = terms(q.query), said = all.filter((w) => !SOUND_WORDS.has(w));
+  const { data, headers } = await getJson(`https://api.openverse.org/v1/audio/?${params({
+    q: (said.length ? said : all).join(" "), page_size: 20, license_type: "commercial,modification", category: q.kind === "music" ? "music" : "sound_effect",
+  })}`, { signal: q.signal });
+  const items = each(OpenverseSound, z.object({ results: z.array(z.unknown()) }).parse(data).results, (x) => {
+    if (x.mature || !USABLE.has(x.license) || !x.duration) return undefined;
+    const tags = [...new Set([...(x.genres ?? []), ...(x.tags ?? []).map((t) => t.name)])];
+    return {
+      source: "openverse", id: x.id, kind: q.kind, title: clean(x.title) || "Untitled", ...(x.creator && { author: clean(x.creator, 80) }), previewUrl: "", pageUrl: x.foreign_landing_url,
+      width: 0, height: 0, duration: x.duration / 1000, ...licenceOf(x), notes: [...(tags.length ? [clean(tags.slice(0, 8).join(", "), 90)] : []), ...(x.license === "by-sa" ? [SHARE_ALIKE] : [])],
+      variants: [{ url: x.url, width: 0, height: 0, ...(x.filesize && { bytes: x.filesize }) }], tags: tags.join(" "),
+    };
+  });
+  return { items, ...warnLeft(headers) };
 }
 
 /* ---------- Wikimedia Commons ---------- */
@@ -59,7 +91,6 @@ const CommonsInfo = z.object({
   derivatives: z.array(z.object({ src: z.string(), type: z.string(), width: n, height: n, transcodekey: z.string().optional() })).optional(),
 });
 const CommonsPage = z.object({ title: z.string(), imageinfo: z.array(CommonsInfo).optional(), videoinfo: z.array(CommonsInfo).optional() });
-const STEPS = [1280, 1920, 3840]; // the only thumbnail widths Wikimedia serves at useful sizes
 async function wikimedia(q: SourceQuery) {
   const video = q.kind === "video";
   const filter = video ? "filetype:video" : q.kind === "gif" ? "filemime:image/gif" : "filetype:bitmap -filemime:gif fileres:>1000";
@@ -81,7 +112,7 @@ async function wikimedia(q: SourceQuery) {
     const web = /^image\/(jpeg|png|webp|gif)$/.test(i.mime);
     const variants: Variant[] = video
       ? [original, ...(i.derivatives ?? []).filter((d) => d.width && d.src !== i.url && !/mpeg4\.mov|mjpeg/.test(d.transcodekey ?? "")).map((d) => ({ url: d.src, width: d.width, height: d.height }))]
-      : [...(web ? [original] : []), ...(q.kind === "gif" || !thumb.includes("/500px-") ? [] : STEPS.filter((w) => w < i.width).map((w) => ({ url: thumb.replace("/500px-", `/${w}px-`), width: w, height: Math.round((w * i.height) / i.width) })))];
+      : [...(web ? [original] : []), ...(q.kind === "gif" ? [] : readyMade(thumb, i.width, i.height))];
     const pd = /^(cc0|public domain|pd\b|no restrictions)/i.test(license), notes = [
       ...(/\bSA\b/i.test(license) ? [SHARE_ALIKE] : []),
       ...(meta("Restrictions").includes("trademark") ? ["Shows a trademark."] : []), ...(meta("Restrictions").includes("personality") ? ["Shows a recognisable person; do not imply they endorse anything."] : []),
@@ -174,6 +205,6 @@ export const SOURCES: Record<SourceName, Source> = {
   pixabay: { kinds: ["image", "video"], env: "PIXABAY_API_KEY", cache: true, search: pixabay },
   giphy: { kinds: ["gif", "meme"], env: "GIPHY_API_KEY", cache: false, search: giphy },
   wikimedia: { kinds: ["image", "video", "gif"], cache: true, search: wikimedia },
-  openverse: { kinds: ["image"], cache: true, search: openverse },
+  openverse: { kinds: ["image", "music", "sound"], cache: true, search: (q) => q.kind === "image" ? openverse(q) : openverseSound(q) },
   imgflip: { kinds: ["meme"], cache: true, search: imgflip },
 };

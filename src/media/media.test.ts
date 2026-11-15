@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -27,6 +27,7 @@ const server = http.createServer((req, res) => {
     "/image-page": `<meta content='/tall.jpg' property='og:image'><title>Only a picture</title>`, "/player": "<html>player</html>", "/nothing": "<html></html>", "/evil-page": `<meta property="og:image" content="http://169.254.169.254/x.png"><meta property="og:video" content="file:///etc/passwd">`,
   };
   if (pages[path] !== undefined) return res.writeHead(200, { "content-type": "text/html" }).end(pages[path]);
+  if (path === "/full.jpg") return res.writeHead(429, { "retry-after": "0" }).end();
   if (path === "/tall.jpg" && busy-- > 0) return res.writeHead(429, { "retry-after": "0" }).end();
   const f = join(dir, basename(path));
   if (existsSync(f)) return res.writeHead(200, { "content-type": "application/octet-stream" }).end(readFileSync(f));
@@ -36,6 +37,9 @@ before(async () => {
   await ffmpeg(["-f", "lavfi", "-i", "testsrc=s=640x360:d=3:r=10", "-f", "lavfi", "-i", "sine=d=3", "-shortest", "-pix_fmt", "yuv420p", join(dir, "clip.mp4")]);
   await ffmpeg(["-f", "lavfi", "-i", "testsrc=s=1920x1080", "-frames:v", "1", join(dir, "wide.jpg")]);
   await ffmpeg(["-f", "lavfi", "-i", "testsrc=s=1080x1920", "-frames:v", "1", join(dir, "tall.jpg")]);
+  copyFileSync(join(dir, "wide.jpg"), join(dir, "1280px-wide.jpg"));
+  await ffmpeg(["-f", "lavfi", "-i", "sine=d=4", join(dir, "song.mp3")]);
+  await ffmpeg(["-f", "lavfi", "-i", "sine=d=1", "-c:a", "libvorbis", "-ac", "2", join(dir, "slam.oga")]);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   port = (server.address() as AddressInfo).port; base = `http://127.0.0.1:${port}`;
 });
@@ -50,6 +54,10 @@ const openverse = (id: string, title: string, w: number, h: number, license = "b
 const api = (url: URL): unknown => {
   switch (url.hostname + url.pathname) {
     case "api.openverse.org/v1/images/": return { results: [openverse("o1", "City at night", 1080, 1920), openverse("o2", "Sleeping cat", 1080, 1920), openverse("o3", "City night small", 300, 500), { broken: true }] };
+    case "api.openverse.org/v1/audio/": {
+      const sound = (id: string, title: string, license: string, file: string, ms: number, more = {}) => ({ id, title, foreign_landing_url: `https://sound.test/${id}`, url: `${base}/${file}`, thumbnail: null, creator: `maker ${id}`, license, license_version: "4.0", license_url: `https://creativecommons.org/licenses/${license}/4.0/`, duration: ms, genres: ["ambient"], tags: [{ name: "calm" }, { name: "piano" }], category: url.searchParams.get("category"), mature: false, ...more });
+      return { results: url.searchParams.get("category") === "music" ? [sound("s0", "Calm piano nights", "by-nc", "song.mp3", 90_000), sound("s1", "Calm piano nights", "by", "song.mp3", 90_000), sound("s2", "Quiet keys", "cc0", "song.mp3", 20_000), sound("s3", "Calm", "by-nd", "song.mp3", 90_000), { broken: true }] : [sound("d1", "Door slam", "cc0", "slam.oga", 1000)] };
+    }
     case "commons.wikimedia.org/w/rest.php/v1/search/page": return { pages: [{ title: "File:City night wide.jpg" }, { title: "File:Cell biology.jpg" }, { title: "File:City night tall.jpg" }] };
     case "commons.wikimedia.org/w/api.php": return { query: { pages: [commons("City night tall.jpg", 2000, 3000, {}, { Assessments: "featured" }), commons("Cell biology.jpg", 2000, 3000), commons("City night wide.jpg", 4000, 2500, {}, { LicenseShortName: "CC0", AttributionRequired: "false" })] } };
     case "api.imgflip.com/get_memes": return { success: true, data: { memes: [{ id: "1", name: "Is This A Pigeon", url: `${base}/wide.jpg`, width: 1920, height: 1080, box_count: 3 }, { id: "2", name: "Epic Handshake", url: `${base}/wide.jpg`, width: 900, height: 645, box_count: 3 }] } };
@@ -98,6 +106,17 @@ test("a dead preview falls back to the source picture; with neither, the result 
   assert.match(r.warnings.join(), /2 of 3 results have no preview/);
   served = [];
   assert.deepEqual([(await previewSheet(r.results)).missing, served], [[2, 3], []]); // nothing is tried twice
+});
+test("music and sounds: only licences for videos that earn money, heard not seen, credited in the edit", async () => {
+  const r = await searchStock({ query: "calm piano background music", kinds: ["music", "sound"], orientation: "portrait" });
+  assert.deepEqual(r.results.map((x) => [x.ref, x.kind, x.duration, x.license, x.creditRequired]), [["openverse:s1", "music", 90, "CC BY 4.0", true], ["openverse:d1", "sound", 1, "CC0 1.0", false], ["openverse:s2", "music", 20, "CC0 1.0", false]]);
+  assert.deepEqual(calls.map((c) => [c.url.searchParams.get("category"), c.url.searchParams.get("q"), c.url.searchParams.get("license_type")]), [["music", "calm piano", "commercial,modification"], ["sound_effect", "calm piano", "commercial,modification"]]);
+  assert.deepEqual([served, r.off, r.results[0]!.fits, r.results[0]!.notes], [[], [], true, ["ambient, calm, piano"]]);
+  assert.deepEqual((await searchStock({ query: "calm piano", kinds: ["music"], minDuration: 30 })).results.map((x) => x.id), ["s1"]);
+  const p = await store.createProject("songs"), song = await fetchStock(p.id, "openverse:s1", { target: { width: 1080, height: 1920 } }), slam = await fetchStock(p.id, "openverse:d1");
+  assert.deepEqual([song.media.role, song.media.kind, song.media.hasAudio, song.warnings, slam.media.role, slam.media.path.slice(-4)], ["music", "audio", true, [], "sfx", ".ogg"]);
+  const c = await credits(p.id, Timeline.parse({ schema: 1, format: { width: 1080, height: 1920, fps: 30 }, main: [{ id: "a", mediaId: "x", in: 0, out: 2 }], audio: { music: [{ id: "a1", mediaId: song.media.id, at: { t: 0 } }], sfx: [{ id: "s1", sound: slam.media.id, at: { t: 0 } }] } }));
+  assert.match(c.text, /^"Calm piano nights" by maker s1, openverse \(https:\/\/sound.test\/s1\), CC BY 4\.0/); assert.equal(c.optional.length, 1);
 });
 test("one failing source is a warning, and its pause is respected", async () => {
   hooks.json = (url) => { calls.push({ url, headers: {} }); if (url.hostname.includes("openverse")) throw new HttpError("api.openverse.org", 429, 600); return api(url); };
@@ -202,4 +221,14 @@ test("credits cover only media in the edit, split by what each needs", async () 
   const c = await credits(p.id, t);
   assert.equal(c.text, `"City at night" by maker o1, openverse (https://flickr.test/o1), CC BY 2.0 (https://creativecommons.org/licenses/by/2.0/), edited`);
   assert.deepEqual([c.unlicensed.map((x) => x.mediaId), c.required.length, c.text.includes(unused.media.id)], [[link.media.id], 1, false]);
+});
+test("a full-size file that Wikimedia refuses is tried twice, then its ready-made size is used", async () => {
+  hooks.json = (url) => url.pathname.endsWith("page") ? { pages: [{ title: "File:Old barn.jpg" }] } : { query: { pages: [commons("Old barn.jpg", 1800, 1012, { url: `${base}/full.jpg` })] } };
+  const p = await store.createProject("barn"), { results } = await searchStock({ query: "old barn", kinds: ["image"], sources: ["wikimedia"] });
+  served = [];
+  const got = await fetchStock(p.id, results[0]!.ref, { target: { width: 1920, height: 1080 } });
+  assert.deepEqual(served, ["/full.jpg", "/full.jpg", "/thumb/1280px-wide.jpg"]); assert.match(got.warnings.join(), /^$|Only 1280/);
+  // A ready-made size that nearly fills the frame is preferred to the full file.
+  const v = (width: number, url: string) => ({ url, width, height: Math.round(width * 0.55) });
+  assert.deepEqual(chooseVariants([v(2000, "https://u.test/a.jpg"), v(1920, "https://u.test/thumb/1920px-a.jpg")], { width: 1920, height: 1080 }).map((x) => x.width), [1920, 2000]);
 });

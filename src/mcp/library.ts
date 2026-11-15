@@ -1,9 +1,9 @@
 /** Reading and saving reusable items. */
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, extname, join, relative } from "node:path";
 import { z } from "zod";
-import { userLibrary } from "../core/paths.ts";
+import { home, userLibrary } from "../core/paths.ts";
 import { SFX } from "../render/sfx.ts";
 import { FormatInfo, inside, listLibrary, loadFormat, loadScene, loadStyle, SceneInfo, StyleInfo } from "../scenes/library.ts";
 import { getGuide, guides } from "./guides.ts";
@@ -25,6 +25,13 @@ function block(kind: "formats" | "styles" | "scenes", lines: string[]): string {
   const flat = lines.map((l) => oneLine(l, 900)), theirs = flat.filter((l) => { const id = l.split(":")[0]!; return existsSync(join(userLibrary(kind), kind === "scenes" ? id : `${id}.json`)); });
   return [...flat.filter((l) => !theirs.includes(l)), ...(theirs.length ? [material("the user's library", theirs)] : [])].join("\n");
 }
+const SOUND = new Set("mp3 wav m4a aac flac ogg opus aif aiff".split(" ").map((e) => `.${e}`)), MOST = 60;
+/** Files the user keeps for use in any project. */
+async function ownSound(folder: "music" | "sounds", role: "music" | "sfx"): Promise<string> {
+  const dir = join(home(), "library", folder), found = (await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => [])).filter((e) => e.isFile() && !e.name.startsWith(".") && SOUND.has(extname(e.name).toLowerCase())).map((e) => relative(dir, join(e.parentPath, e.name))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (!found.length) return `The user's own ${folder}: none. They can put files in ${dir}.`;
+  return `The user's own ${folder}, in ${dir}. Prefer these. To use one: import_media with its path and role ${role}.\n${material("file names", [...found.slice(0, MOST).map((f) => oneLine(f, 160)), ...(found.length > MOST ? [`and ${found.length - MOST} more`] : [])])}`;
+}
 export async function catalogue(only?: Kind): Promise<string> {
   const out: string[] = [], want = (k: Kind) => !only || only === k;
   if (want("format")) out.push(`Formats:\n${block("formats", await each(await listLibrary("formats"), loadFormat, (f) => `${f.id}: ${f.width}x${f.height}, ${f.duration.min}-${f.duration.max}s. ${brief(f.description)}${f.pacing.length ? ` ${f.pacing.join(" ")}` : ""}`))}`);
@@ -36,7 +43,7 @@ export async function catalogue(only?: Kind): Promise<string> {
     out.push(`Scenes, for overlays:\n${block("scenes", loaded.filter((x) => !captions.includes(x)).map(line))}`, `Caption presets, for captions.preset:\n${block("scenes", captions.map(line))}`);
   }
   if (want("guide")) out.push(`Editing guides:\n${(await guides()).map((g) => `${g.id}: ${g.about}`).join("\n") || "none"}`);
-  if (!only) out.push(`Sounds, for sfx: ${SFX.join(", ")}`);
+  if (!only) out.push(`Sounds, for sfx: ${SFX.join(", ")}`, await ownSound("music", "music"), await ownSound("sounds", "sfx"));
   return out.join("\n\n");
 }
 
@@ -44,7 +51,7 @@ export async function item(kind: Kind, id: string, o: { style?: string | undefin
   if (kind === "guide") return text((await getGuide(id)).text);
   if (kind === "format") return text(material(`format ${id}`, [JSON.stringify(await loadFormat(id), null, 1)]));
   if (kind === "style") { const { fontFiles: _, hash: __, ...s } = await loadStyle(id); return text(material(`style ${id}`, [JSON.stringify(s, null, 1)])); }
-  const s = await loadScene(id), { dir, hash: _, ...info } = s;
+  const s = await loadScene(id), { dir, hash: _, usesFace: __, ...info } = s;
   const about = [material(`scene ${id}`, [JSON.stringify(info, null, 1)]), o.source && material(`${id}/index.html`, [(await readFile(await inside(dir, "index.html") ?? "", "utf8")).slice(0, 30_000)])].filter(Boolean).join("\n");
   const formats = await listLibrary("formats"), styles = await listLibrary("styles");
   const shown = await scenePreview(id, { style: o.style ?? (styles.includes("clean") ? "clean" : styles[0]!), format: o.format ?? (formats.includes("short") ? "short" : formats[0]!), ...(o.props && { props: o.props }) }, signal).catch((e: Error) => { signal?.throwIfAborted(); return e; });

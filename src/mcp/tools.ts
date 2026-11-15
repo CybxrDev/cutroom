@@ -10,7 +10,9 @@ import { addVersion, createOutput, createProject, getMedia, getOutput, getProjec
 import { clipSpans, outputDuration, resolveAnchor } from "../core/time.ts";
 import { fetchStock, fetchUrl, previewSheet, searchStock } from "../media/index.ts";
 import type { Fetched } from "../media/index.ts";
+import { isSound } from "../media/search.ts";
 import { loadFormat, loadStyle } from "../scenes/library.ts";
+import { ensureStudio, IDLE_HOURS } from "../studio/service.ts";
 import { renderFile } from "../studio/view.ts";
 import { asSeconds, Editor, findWords, loadContext } from "./build.ts";
 import type { Context } from "./build.ts";
@@ -23,7 +25,7 @@ import { picture, sheet } from "./images.ts";
 import type { Frame } from "./images.ts";
 import { catalogue, item, save } from "./library.ts";
 import { allNotes, answerNotes, checkAnswers, describeNotes } from "./notes.ts";
-import { ensureStudio, IDLE_HOURS } from "../studio/service.ts";
+import { enough, uniqueSpeech } from "./speech.ts";
 import { startRender, studioLink } from "./studio.ts";
 import { cut, material, oneLine, page, plural, REQUESTS, sec } from "./text.ts";
 import { cancel, heavy, jobs, MAX_WAIT, report, soon, text, wait } from "./work.ts";
@@ -152,7 +154,7 @@ export const TOOLS: Tool[] = [
           try {
             const r = await analyzeMedia(p.id, m.id, { ...(a.model && { model: a.model }), signal: c.signal, report: (f, s) => c.report(done + f * share, `${m.id} ${s ?? ""}`) });
             const ph = r.transcript?.phrases ?? [], groups = new Set(ph.map((x) => x.takeGroup).filter(Boolean)).size;
-            lines.push(`${m.id} ${sec(r.media.duration)}s: ${r.transcript?.words.length ? `${plural(r.transcript.words.length, "word")} in ${plural(ph.length, "phrase")}, ${plural(groups, "line")} said more than once, language ${r.transcript.language}` : "no speech"}, ${plural(r.analysis.shots.length + 1, "shot")}, ${plural(r.analysis.highlights.length, "lively moment")}`, ...r.analysis.warnings.map((w) => `  ${w}`));
+            lines.push(`${m.id} ${sec(r.media.duration)}s: ${r.transcript?.words.length ? `${plural(r.transcript.words.length, "word")} in ${plural(ph.length, "phrase")}, ${plural(groups, "line")} said more than once, at most ${sec(uniqueSpeech(r.transcript))}s of speech without repeats, language ${r.transcript.language}` : "no speech"}, ${plural(r.analysis.shots.length + 1, "shot")}, ${plural(r.analysis.highlights.length, "lively moment")}`, ...r.analysis.warnings.map((w) => `  ${w}`));
           } catch (e) {
             // One bad file must not cost the user the others.
             c.signal.throwIfAborted();
@@ -171,7 +173,7 @@ export const TOOLS: Tool[] = [
   tool({
     name: "read_transcript", title: "Read what is said", readOnly: true,
     description: "Everything said in a recording, one phrase per line: id, source seconds, text. [um] marks fillers. \"t3 2/4\" marks the second of four takes of the same line: use only one, chosen with compare_takes. Not every retake is marked: a line reworded or split over two phrases is not, so also watch for the same idea said again, and for restart cues such as \"let's go again\" or \"I forgot\". Long transcripts come in pages. Read all of it before choosing moments. Set words: true on a short range to get word ids for exact cuts.",
-    input: z.strictObject({ project, media, from: When.optional().describe("Phrase id or source seconds to start at"), to: When.optional(), search: z.string().optional().describe("Only phrases containing all these words"), words: z.boolean().optional().describe("Show an id for every word") }),
+    input: z.strictObject({ project, media, from: When.optional().describe("Phrase id or source seconds to start at"), to: When.optional(), search: z.string().optional().describe("Only phrases containing all these words"), words: z.boolean().optional().describe("Show an id for every word"), target: z.number().positive().optional().describe("Seconds the user asked for: tells whether the speech can fill them") }),
     run: async (a) => {
       const ctx = await loadContext(a.project), t = pickTranscript(ctx, a.media), byId = new Map(t.words.map((w) => [w.id, w]));
       const at = (v: number | string, end: boolean) => { const s = asSeconds(v); if (s !== undefined) return s; const w = findWords(ctx, String(v), t.mediaId); return end ? w.words[w.last]!.end : w.words[w.first]!.start; };
@@ -187,7 +189,7 @@ export const TOOLS: Tool[] = [
         return `${gap >= 1.5 ? `(${sec(gap)}s pause)\n` : ""}${p.id} ${sec(p.start)}-${sec(p.end)}${g ? ` ${p.takeGroup} ${g.indexOf(p.id) + 1}/${g.length}` : ""} ${p.wordIds.map((id) => { const w = byId.get(id)!, said = oneLine(w.text, 60), s = w.filler ? `[${said}]` : said; return a.words ? `${id}:${s}` : s; }).join(" ")}`;
       });
       const part = page(lines, 0), next = part.next === undefined ? undefined : shown[part.next];
-      return text(ctx.outdated?.includes(t.mediaId) && `The file of ${t.mediaId} changed after this transcript was made, so it is out of date. Use import_media on the file to make a new one.`, `${t.mediaId}, ${shown.length} of ${plural(t.phrases.length, "phrase")}, ${plural(takes.size, "line")} said more than once`, material("transcript", part.lines), next && `More follows: call again with from "${oneLine(next.id, 20)}".`);
+      return text(ctx.outdated?.includes(t.mediaId) && `The file of ${t.mediaId} changed after this transcript was made, so it is out of date. Use import_media on the file to make a new one.`, `${t.mediaId}, ${shown.length} of ${plural(t.phrases.length, "phrase")}, ${plural(takes.size, "line")} said more than once. ${enough(t, ctx.transcripts.values(), a.target)}`, material("transcript", part.lines), next && `More follows: call again with from "${oneLine(next.id, 20)}".`);
     },
   }),
   tool({
@@ -358,24 +360,25 @@ style or format: data with the same fields as an existing one. guide: markdown t
     run: async (a) => { const saved = await save(a); return soon("library", `Preview of ${a.id}`, async (c) => { const shown = a.kind === "scene" ? await item("scene", a.id, {}, c.signal) : undefined; return { content: [{ type: "text", text: saved }, ...(shown?.content ?? [])] }; }); },
   }),
   tool({
-    name: "search_stock", title: "Search stock media and memes", openWorld: true, readOnly: true,
-    description: "Finds free images, videos, GIFs and meme templates to use as b-roll, with a numbered picture of the results. Search for what should be visible, in one or two plain words (\"server room\", not \"scalable infrastructure\"). Look at the picture before choosing, then pass refs to fetch_media.",
-    input: z.strictObject({ project, query: z.string(), kinds: z.array(z.enum(["image", "video", "gif", "meme"])).optional().describe("Default image and video"), orientation: z.enum(["portrait", "landscape", "square"]).optional().describe("Default: that of the latest edit"), min_seconds: z.number().positive().optional(), limit: z.number().int().min(1).max(20).optional().describe("Default 8") }),
+    name: "search_stock", title: "Search stock media, memes, music and sounds", openWorld: true, readOnly: true,
+    description: "Finds free images, videos, GIFs and meme templates to use as b-roll, with a numbered picture of the results. Search for what should be visible, in one or two plain words (\"server room\", not \"scalable infrastructure\"). Look at the picture before choosing, then pass refs to fetch_media. music and sound are listed without a picture: search a mood or style (\"calm piano\"), or what is heard (\"door slam\").",
+    input: z.strictObject({ project, query: z.string(), kinds: z.array(z.enum(["image", "video", "gif", "meme", "music", "sound"])).optional().describe("Default image and video"), orientation: z.enum(["portrait", "landscape", "square"]).optional().describe("Default: that of the latest edit"), min_seconds: z.number().positive().optional(), limit: z.number().int().min(1).max(20).optional().describe("Default 8") }),
     run: async (a) => {
       const size = await targetSize(await getProject(a.project)), orientation = a.orientation ?? (size && (size.height > size.width ? "portrait" : size.width > size.height ? "landscape" : "square"));
       return soon("search", `Search for "${oneLine(a.query, 60)}"`, async (c) => {
         const r = await searchStock({ query: a.query, limit: a.limit ?? 8, signal: c.signal, ...(a.kinds && { kinds: a.kinds }), ...(orientation && { orientation }), ...(a.min_seconds && { minDuration: a.min_seconds }) });
         const tail = [...r.warnings, ...(r.off.length ? [`Off without an API key: ${r.off.map((x) => x.source).join(", ")}.`] : [])].map((w) => oneLine(w, 400));
         if (!r.results.length) return text("No results.", tail.length > 0 && material("stock sites", tail));
-        const s = await previewSheet(r.results, { signal: c.signal });
-        return { content: [{ type: "text", text: [material("stock sites", r.results.map((x, i) => `${i + 1}. ${x.ref} ${x.kind}${x.duration ? ` ${Math.round(x.duration)}s` : ""} ${x.width}x${x.height}${x.fits ? "" : " will be cropped"}, ${oneLine(x.license, 40)}${x.creditRequired ? ", credit needed" : ""}: ${oneLine(x.title, 80)}${x.notes?.length ? ` (${oneLine(x.notes.join("; "), 160)})` : ""}`).concat(tail))].join("\n") }, await picture(s.file)] };
+        // Pictures come first, so that their numbers match the sheet.
+        const seen = r.results.filter((x) => !isSound(x.kind)), list = [...seen, ...r.results.filter((x) => isSound(x.kind))], s = seen.length > 0 && await previewSheet(seen, { signal: c.signal });
+        return { content: [{ type: "text", text: [material("stock sites", list.map((x, i) => `${i + 1}. ${x.ref} ${x.kind}${x.duration ? ` ${Math.round(x.duration)}s` : ""}${isSound(x.kind) ? "" : ` ${x.width}x${x.height}${x.fits ? "" : " will be cropped"}`}, ${oneLine(x.license, 40)}${x.creditRequired ? ", credit needed" : ""}: ${oneLine(x.title, 80)}${x.notes?.length ? ` (${oneLine(x.notes.join("; "), 160)})` : ""}`).concat(tail))].join("\n") }, ...(s ? [await picture(s.file)] : [])] };
       });
     },
   }),
   tool({
     name: "fetch_media", title: "Download media into the project", openWorld: true,
     description: "Downloads chosen search_stock results (refs), or a link the user gave (url: a direct file, a page, or a video site such as YouTube, optionally only start to end). Returns media ids to use in overlays, clips or music, with the licence. Media from a link has no known licence: tell the user.",
-    input: z.strictObject({ project, refs: z.array(z.string()).max(10).optional(), url: z.string().optional(), start: z.number().min(0).optional().describe("Seconds, for url"), end: z.number().positive().optional(), role: z.enum(["broll", "music", "sfx", "talking", "gameplay", "screen", "other"]).optional().describe("Default broll") }),
+    input: z.strictObject({ project, refs: z.array(z.string()).max(10).optional(), url: z.string().optional(), start: z.number().min(0).optional().describe("Seconds, for url"), end: z.number().positive().optional(), role: z.enum(["broll", "music", "sfx", "talking", "gameplay", "screen", "other"]).optional().describe("Default: by kind, broll for pictures") }),
     run: async (a) => {
       const p = await getProject(a.project), refs = a.refs ?? [];
       if (!!refs.length === !!a.url) throw new Error("Give refs from search_stock, or a url, not both.");

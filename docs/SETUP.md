@@ -95,6 +95,10 @@ Never point a tunnel or proxy at Cutroom without a token. Cutroom refuses reques
 | `CUTROOM_TOKEN` | Bearer token for `cutroom http`, at least 16 characters |
 | `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `GIPHY_API_KEY` | Optional stock sources, in `.env` |
 
+## Your own music and sounds
+
+Put files in `library/music` and `library/sounds` in your projects folder. Every project can use them, and the assistant is told to prefer them. It can also search Openverse for free music and sounds; only licences that allow use in videos that earn money are offered, and the credit line comes with the video. Openverse allows few searches a day without an account.
+
 ## When something is wrong
 
 - Run `cutroom doctor`. Each problem comes with its fix.
