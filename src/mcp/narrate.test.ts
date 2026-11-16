@@ -9,7 +9,7 @@ import type { ClipForm, Operation } from "./forms.ts";
 const dir = mkdtempSync(join(tmpdir(), "cutroom-narrate-"));
 process.env.CUTROOM_HOME = join(dir, "home");
 const { Media, Project, Timeline } = await import("../core/schema.ts"), store = await import("../core/store.ts"), time = await import("../core/time.ts");
-const { isOutdated, worker, writeSpoken } = await import("../analyze/index.ts"), { Editor } = await import("./build.ts"), { review } = await import("./describe.ts"), { behind, swaps } = await import("./narrate.ts"), { callTool } = await import("./server.ts"), { narrate } = await import("../voice/index.ts");
+const { analyzeMedia, isOutdated, worker, writeSpoken } = await import("../analyze/index.ts"), { Editor } = await import("./build.ts"), { review } = await import("./describe.ts"), { behind, swaps } = await import("./narrate.ts"), { callTool } = await import("./server.ts"), { narrate } = await import("../voice/index.ts");
 
 /** Three lines and a second voicing of the middle one. */
 const LINES = ["Nobody played it.", "It gave everyone coins.", "Never fix it.", "It gave everyone gems."];
@@ -72,6 +72,7 @@ test("rewording one line voices only that line, and everything made before stays
   assert.ok(now.subarray(44, sound.length).equals(sound.subarray(44)), "old sound stays in place"); assert.deepEqual(after.words.slice(0, before.words.length), before.words);
   assert.equal(after.phrases[1]!.takeGroup, after.phrases[3]!.takeGroup); assert.equal(isOutdated(p, "m1"), false);
   assert.ok(Math.abs(b.media.duration - (now.length - 44) / 48000) < 0.02); assert.ok(after.words.at(-1)!.end < b.media.duration);
+  await analyzeMedia(p, "m1", { model: "small" }); assert.deepEqual(await store.getTranscript(p, "m1"), after, "listening again keeps the words of the script");
   const c = await narrate(p, { narration: "m1", script }); // the first wording again: its sound is still there
   assert.ok(c.lines.every((l) => !l.fresh)); assert.deepEqual(c.lines.map((l) => l.phrase), ["p0", "p1", "p2"]);
   await assert.rejects(narrate(p, { narration: "m1", lines: { 9: "x" } }), /lines 1 to 3/); await assert.rejects(narrate(p, { script, voice: "bob" }), /af_heart/); await assert.rejects(narrate(p, { script: ["Привет, как дела у вас сегодня"] }), /English only/);

@@ -102,7 +102,8 @@ export async function analyzeMedia(projectId: string, mediaId: string, o: Analyz
           await writeJson(used, track);
         }
         const old = await getTranscript(projectId, mediaId).catch(() => undefined);
-        if (old && !isOutdated(projectId, mediaId) && (!wanted || old.model === wanted)) return old;
+        // A narration's words come from its script and are exact, so listening to it again can only make them worse.
+        if (old && !isOutdated(projectId, mediaId) && (!wanted || old.model === wanted || existsSync(join(dir, "narration.json")))) return old;
         const model = wanted ?? MODELS.turbo!, onProgress = stage(0.3, 0.97, "Transcribing");
         if (from.speech.length) await listen(track);
         const said = from.speech.length ? await worker<{ language: string; words: RawWord[] }>("transcribe", [pcm, soundFile(dir, track), model], { signal, onProgress }) : { language: "und", words: [] };
