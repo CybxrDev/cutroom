@@ -15,3 +15,5 @@ export function readScript(script: string | string[]): Script {
   const given = Array.isArray(script) ? script.flatMap((s) => s.split(/[\r\n]+/)) : script.split(/[\r\n]+/), lines = given.map(clean).filter((s) => /[\p{L}\p{N}]/u.test(s));
   return { lines: lines.length === 1 && !Array.isArray(script) ? sentences(lines[0]!) : lines, directions };
 }
+/** One line given by itself, cleaned like a script. An empty text comes back when nothing in it can be said. */
+export const readLine = (line: string): string => readScript([line.replace(/\s+/g, " ")]).lines.join(" ");

@@ -17,7 +17,7 @@ import { Analysis } from "./types.ts";
 import type { AnalyzeOptions, AnalyzeResult, ContactSheet, FaceTrack } from "./types.ts";
 import { extractSound, makeProxy, scaled, tracksOf } from "./video.ts";
 import { worker } from "./worker.ts";
-export { importMedia, probe, refresh } from "./import.ts";
+export { importMedia, ownNarration, probe, refresh } from "./import.ts";
 export { setupWorker, worker } from "./worker.ts";
 export type { Analysis, AnalyzeOptions, AnalyzeResult, ContactSheet, FaceSample, FaceTrack } from "./types.ts";
 
@@ -167,7 +167,7 @@ export async function analyzeMedia(projectId: string, mediaId: string, o: Analyz
  * For sound Cutroom made itself, whose words are known. `write` puts the new file in place; what was in it before must stay where it was, so that
  * word ids and earlier edits keep their meaning. Then the transcript given here is the file's transcript, and nothing is left to analyze.
  */
-export async function writeSpoken(projectId: string, mediaId: string, write: () => Promise<void>, transcript: Transcript): Promise<Media> {
+export async function writeSpoken(projectId: string, mediaId: string, write: (file: string) => Promise<void>, transcript: Transcript): Promise<Media> {
   const dir = analysisDir(projectId, mediaId), speech = transcript.phrases.map((p): [number, number] => [p.start, p.end]).sort((a, b) => a[0] - b[0]);
   return serialize(`analyze:${projectId}/${mediaId}`, () => extended(projectId, mediaId, write, async (media) => {
     const silences = [0, ...speech.map(([, end]) => end)].map((end, i): [number, number] => [end, speech[i]?.[0] ?? media.duration]).filter(([a, b]) => b - a >= 0.3);

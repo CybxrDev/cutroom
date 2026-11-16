@@ -1,9 +1,9 @@
-import { readdir, realpath, rm, stat } from "node:fs/promises";
+import { lstat, readdir, realpath, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { FFMPEG, FFPROBE, run, SAFE_INPUT } from "../core/ffmpeg.ts";
-import { analysisDir } from "../core/paths.ts";
+import { analysisDir, assetsDir, projectDir } from "../core/paths.ts";
 import { Media } from "../core/schema.ts";
 import { getMedia, getProject, readJson, serialize, updateProject, writeJson } from "../core/store.ts";
 
@@ -114,12 +114,24 @@ export async function refresh(projectId: string, mediaId: string): Promise<Media
   });
 }
 
-/** Changes a file that belongs to Cutroom, and its results with it, so that no other process takes the change for an outside one. */
-export async function extended(projectId: string, mediaId: string, write: () => Promise<void>, results: (media: Media) => Promise<void>): Promise<Media> {
+/**
+ * Where a sound file made here is. The path in project.json is not proof of that: the project may come from someone else, or be a copy whose paths
+ * lead to the original. Only an ordinary narration file directly in this project's own assets folder may be changed.
+ */
+export async function ownNarration(projectId: string, mediaId: string): Promise<string> {
+  const { path } = getMedia(await getProject(projectId), mediaId), refuse = (why: string): never => { throw new Error(`The sound of ${mediaId} cannot be changed: ${why} Nothing was written. Make a new narration: call narrate with the whole script, without narration.`); };
+  const real = await realpath(path).catch(() => refuse(`"${path}" is missing.`)), assets = await realpath(assetsDir(projectId)).catch(() => undefined);
+  if (!assets || dirname(assets) !== await realpath(projectDir(projectId)) || dirname(real) !== assets) refuse(`"${path}" is not in the assets folder of this project. That happens when a project was copied or comes from someone else.`);
+  if (!/^narration-\d+\.wav$/.test(basename(real)) || !(await lstat(real)).isFile()) refuse(`"${path}" is not a narration made by Cutroom.`);
+  return real;
+}
+/** Changes a narration, and its results with it, so that no other process takes the change for an outside one. `write` gets the checked path. */
+export async function extended(projectId: string, mediaId: string, write: (file: string) => Promise<void>, results: (media: Media) => Promise<void>): Promise<Media> {
   const dir = analysisDir(projectId, mediaId);
   return serialize(`stamp:${projectId}/${mediaId}`, async () => {
-    await write();
-    const { path } = getMedia(await getProject(projectId), mediaId), [{ duration }, s] = await Promise.all([probe(path), stat(path)]);
+    const path = await ownNarration(projectId, mediaId);
+    await write(path);
+    const [{ duration }, s] = await Promise.all([probe(path), stat(path)]);
     const media = getMedia(await updateProject(projectId, (p) => { getMedia(p, mediaId).duration = duration; }), mediaId);
     await clear(dir);
     await results(media);

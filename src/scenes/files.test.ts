@@ -21,6 +21,12 @@ test("models that reach outside, never end or are too large are refused with adv
   bad((j) => { j.images = [{ uri: "texture.png" }]; }, /points to other files/);
   bad((j) => { j.extensions = { KHR_hidden: { deep: [{ uri: "http://example.com/x" }] } }; }, /points to other files/);
   bad((j) => { j.extensionsRequired = ["KHR_draco_mesh_compression"]; }, /without compression/);
+  // The loader follows these without their being required, or even listed.
+  const instanced = (j: any) => { j.accessors.push({ componentType: 5126, count: 400_000, type: "VEC3" }); const n = j.nodes.at(-1); delete n.skin; n.extensions = { EXT_mesh_gpu_instancing: { attributes: { TRANSLATION: j.accessors.length - 1 } } }; };
+  bad(instanced, /without instancing/); bad((j) => { instanced(j); j.extensionsUsed = ["EXT_mesh_gpu_instancing"]; }, /without instancing/); bad((j) => { j.extensionsUsed = ["EXT_mesh_gpu_instancing"]; }, /without instancing/);
+  bad((j) => { j.meshes[0].primitives[0].extensions = { KHR_draco_mesh_compression: { bufferView: 0, attributes: {} } }; }, /without compression/);
+  bad((j) => { j.textures = [{ extensions: { EXT_texture_avif: { source: 0 } } }]; }, /PNG, JPEG or WebP/);
+  assert.ok(checkModel(characterGlb({ change: (j: any) => { j.extensionsUsed = ["KHR_materials_unlit", "EXT_meshopt_compression", "VENDOR_note"]; } }), "x.glb").triangles); // passed over by the loader
   bad((j) => { j.nodes[10].children = [0]; }, /circle/);
   bad((j) => { j.nodes[10].children = [10]; }, /circle/);
   bad((j) => { j.accessors[0].count = 1e9; }, /cut short/);
@@ -58,4 +64,12 @@ test("three.js is served to 3D scenes only, and nothing beside it", async () => 
   const style = await loadStyle("clean"), three = await loadScene("title-3d"), flat = await loadScene("title-pop");
   for (const path of ["/three/stage.js", "/three/vendor/three.module.js", "/three/vendor/loaders/GLTFLoader.js"]) { assert.equal((await sceneAsset(path, three, style, {}))?.type, "text/javascript"); assert.equal(await sceneAsset(path, flat, style, {}), undefined); }
   for (const path of ["/three/../page.ts", "/three/..%2flibrary.ts", "/three/vendor/LICENSE", "/three/../../../package.json"]) assert.equal(await sceneAsset(path, three, style, {}), undefined);
+});
+
+test("models whose names differ only in signs keep their own addresses", async () => {
+  const models = join(dir, "library", "models"), scene = await loadScene("dialogue-3d"), names = ["a b.glb", "a_b.glb", "a(b.glb"], seen = new Set<string>();
+  await mkdir(models, { recursive: true });
+  for (const n of names) await writeFile(join(models, n), characterGlb());
+  for (const n of names) { const { images } = await sceneFiles(scene, resolveProps(scene, { leftModel: n }), () => { throw new Error("no media"); }); assert.deepEqual(Object.values(images), [join(models, n)]); seen.add(Object.keys(images)[0]!); }
+  assert.equal(seen.size, 3);
 });

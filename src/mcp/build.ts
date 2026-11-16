@@ -809,8 +809,9 @@ export class Editor {
     }
     const clash = (clips: Clip[]) => { const seen = new Set<string>(), all = new Set(clips.map((c) => c.id)); return clips.find((c) => (c.id !== group(c.id) && all.has(group(c.id))) || seen.size === seen.add(c.id).size)?.id; }, twice = clash(t.main);
     if (twice && !(this.base && clash(this.base.t.main))) fail(`Two clips would share the name ${group(twice)}. This is a fault in Cutroom: tell the user, and try the change in another way.`);
-    // The script's own spelling, unless someone chose another for this edit.
-    for (const w of words) { const key = `${w.mediaId}:${w.id}`, s = ctx.spelling?.get(key); if (s !== undefined) t.captions.corrections[key] ??= s; }
+    // The script's own spelling, unless someone chose another for this edit. A revision leaves words alone that the edit had already.
+    const had = new Set(this.base?.words.map((w) => `${w.mediaId}:${w.id}`));
+    for (const w of words) { const key = `${w.mediaId}:${w.id}`, s = ctx.spelling?.get(key); if (s !== undefined && !had.has(key)) t.captions.corrections[key] ??= s; }
     const made = parse(Timeline, t, "edit") as Timeline;
     if (this.base && JSON.stringify(made) === JSON.stringify(parse(Timeline, this.base.t, "edit"))) fail("Together the operations leave the edit exactly as it was.");
     return made;

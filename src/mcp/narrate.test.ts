@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,7 +9,7 @@ import type { ClipForm, Operation } from "./forms.ts";
 const dir = mkdtempSync(join(tmpdir(), "cutroom-narrate-"));
 process.env.CUTROOM_HOME = join(dir, "home");
 const { Media, Project, Timeline } = await import("../core/schema.ts"), store = await import("../core/store.ts"), time = await import("../core/time.ts");
-const { isOutdated, worker } = await import("../analyze/index.ts"), { Editor } = await import("./build.ts"), { review } = await import("./describe.ts"), { swaps } = await import("./narrate.ts"), { callTool } = await import("./server.ts"), { narrate } = await import("../voice/index.ts");
+const { isOutdated, worker, writeSpoken } = await import("../analyze/index.ts"), { Editor } = await import("./build.ts"), { review } = await import("./describe.ts"), { behind, swaps } = await import("./narrate.ts"), { callTool } = await import("./server.ts"), { narrate } = await import("../voice/index.ts");
 
 /** Three lines and a second voicing of the middle one. */
 const LINES = ["Nobody played it.", "It gave everyone coins.", "Never fix it.", "It gave everyone gems."];
@@ -80,4 +80,85 @@ test("rewording one line voices only that line, and everything made before stays
 test("narrate explains wrong use", async () => {
   const p = (await store.createProject("Wrong")).id, say = async (a: object) => { const r = await callTool("narrate", { project: p, ...a }); assert.equal(r.isError, true); return (r.content[0] as { text: string }).text; };
   assert.match(await say({}), /Give script/); assert.match(await say({ lines: { 1: "x" }, script: "Hi" }), /with narration/); assert.match(await say({ narration: "m7" }), /m7/); assert.match(await say({ recordings: ["m1"], script: "Hi." }), /m1/);
+});
+
+/** A narration as narrate leaves it, without a voice: silence, with the transcript above. The script now has lines 1, 4 and 3 of it, and line 2 became 4. */
+async function silent(title: string) {
+  const p = (await store.createProject(title)).id, home = join(process.env.CUTROOM_HOME!, "projects", p), file = join(home, "assets", "narration-1.wav"), samples = 24000 * 9, wav = Buffer.alloc(44 + samples * 2);
+  wav.write("RIFF", 0); wav.writeUInt32LE(36 + samples * 2, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(24000, 24); wav.writeUInt32LE(48000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(samples * 2, 40);
+  await mkdir(join(home, "assets"), { recursive: true }); await writeFile(file, wav); await mkdir(join(home, "analysis", "m1"), { recursive: true });
+  await writeFile(join(home, "analysis", "m1", "transcript.json"), JSON.stringify(narration()));
+  const key = (text: string) => JSON.stringify([text, "af_heart", 1, []]), line = (i: number) => ({ text: LINES[i]!, phrase: `p${i}` });
+  await writeFile(join(home, "analysis", "m1", "narration.json"), JSON.stringify({ voice: "af_heart", speed: 1, say: {}, lines: [line(0), line(3), line(2)], voiced: LINES.map((l, i) => ({ key: key(l), phrase: `p${i}` })) }));
+  await store.updateProject(p, (x) => { x.media.push(Media.parse({ ...media[0], path: file })); });
+  return { p, home, file, wav };
+}
+
+test("a narration is changed only where this project keeps its own", async () => {
+  const { p, home, file, wav } = await silent("Own"), outside = join(dir, "narration-9.wav"), other = join(home, "assets", "song.wav"), change = { narration: "m1", lines: { 1: "Said by a stranger." } };
+  await writeFile(outside, wav); await writeFile(`${outside}.part`, "mine"); await writeFile(other, wav);
+  const at = (path: string) => store.updateProject(p, (x) => { x.media[0]!.path = path; });
+  for (const path of [outside, other, join(home, "assets", "narration-7.wav"), join(home, "assets", "..", "..", "..", "..", "narration-9.wav")]) {
+    await at(path); await assert.rejects(narrate(p, change), /Make a new narration/, path);
+    await assert.rejects(writeSpoken(p, "m1", async () => { await writeFile(path, "gone"); }, narration()), /Make a new narration/, path);
+  }
+  assert.ok((await readFile(outside)).equals(wav)); assert.equal(await readFile(`${outside}.part`, "utf8"), "mine"); assert.ok((await readFile(other)).equals(wav));
+  // A copy of a project still names the sound of the original.
+  await at(file); const copy = join(home, "..", "own-copy"); await cp(home, copy, { recursive: true });
+  const project = JSON.parse(await readFile(join(copy, "project.json"), "utf8")); await writeFile(join(copy, "project.json"), JSON.stringify({ ...project, id: "own-copy" }));
+  await assert.rejects(narrate("own-copy", change), /copied/); assert.ok((await readFile(file)).equals(wav));
+  // Stereo, 8 bits, and more in the file than its sound.
+  for (const [offset, value] of [[22, 2], [34, 8], [40, 10]] as const) { const odd = Buffer.from(wav); odd.writeUInt16LE(value, offset); await writeFile(file, odd); await assert.rejects(narrate(p, change), /changed outside Cutroom/); assert.ok((await readFile(file)).equals(odd)); }
+});
+
+test("text for one line is cleaned like a script, and must say something", async () => {
+  const { p } = await silent("Clean");
+  for (const text of ["[show the menu]", "\u{1F389}"]) await assert.rejects(narrate(p, { narration: "m1", lines: { 2: text } }), /line 2 has nothing to say/);
+  const r = await narrate(p, { narration: "m1", lines: { 2: "It gave [show coins] everyone coins." } }); // this wording is voiced already
+  assert.equal(r.lines[1]!.phrase, "p1"); assert.deepEqual(r.replaced, [{ line: 2, before: "p3", now: "p1" }]);
+  assert.deepEqual(r.past, [{ phrase: "p3", now: "p1" }]);
+});
+
+test("an edit that is several rewordings behind is told, and lines taken out are named", async () => {
+  const { p } = await silent("Behind"), said = async (a: object) => ((await callTool("narrate", { project: p, narration: "m1", ...a })).content[0] as { text: string }).text;
+  await callTool("create_edit", { project: p, title: "E", format: "short", clips: [{ media: "m1", from: "p0" }, { media: "m1", from: "p1" }] });
+  const a = await said({ lines: { 1: "" } }); // line 2 was reworded in an earlier call
+  assert.match(a, /\{"op":"replace","ids":\["c2"\],"clips":\[\{"media":"m1","from":"p3"\}\]\}/); assert.match(a, /\{"op":"remove","ids":\["c1"\]\}/); assert.match(a, /c1 plays "Nobody played it\." \(p0\)/); assert.match(a, /No longer in the script: p0/); assert.match(a, /Not in e v1 yet: line 2 \(p2\)/);
+  const b = await said({ script: ["Nobody played it.", "It gave everyone gems.", "Never fix it."] });
+  assert.match(b, /New in the script: line 1/); assert.doesNotMatch(b, /"remove"/); assert.match(b, /"from":"p3"/);
+});
+
+test("new wording keeps the trims of the lines around it", async () => {
+  const past = [{ phrase: "p1", now: "p3" }], t = await make([{ from: "w1", to: "w8" }]), { ops, notes } = behind(t, ctx, "m1", past);
+  assert.deepEqual(ops, [{ op: "replace", ids: ["c1"], clips: [{ media: "m1", from: "w1", to: "p0" }, { media: "m1", from: "p3" }, { media: "m1", from: "w7", to: "w8" }] }]); assert.deepEqual(notes, []);
+  assert.equal(time.outputWords((await revise(t, ...ops as Operation[])).t, ctx.transcripts).map((w) => w.text).join(" "), "played it. It gave everyone gems. Never fix");
+  const trimmed = behind(await make([{ from: "w5", to: "w6" }]), ctx, "m1", past);
+  assert.deepEqual(trimmed.ops, [{ op: "replace", ids: ["c1"], clips: [{ media: "m1", from: "p3" }] }]); assert.match(trimmed.notes.join(), /c1 was trimmed to "everyone coins\." of p1.*w10 to w13/);
+  const shared = behind(await make([{ from: "w3", to: "w4" }, { from: "w5", to: "w6" }]), ctx, "m1", past); // half a line each: the new one must not play twice
+  assert.deepEqual(shared.ops, []); assert.match(shared.notes.join(), /c1 and c2 each play a part of p1/);
+});
+
+test("a script matched later leaves the captions of an edit alone, but spells what is added to it", async () => {
+  const plain = { ...ctx, spelling: new Map<string, string>() }, first = new Editor(plain, blank, undefined, {}); first.insertClips(0, [{ from: "p1" }]); await first.queue();
+  const t = first.finish(); assert.deepEqual(t.captions.corrections, {});
+  const spelled = { ...ctx, spelling: new Map([["m1:w6", "KOINZ."], ["m1:w9", "IT!"]]) }, change = async (op: Operation) => { const e = new Editor(spelled, t, undefined, {}, t); await e.apply(op); return e.finish().captions.corrections; };
+  assert.deepEqual(await change({ op: "change", ids: ["c1"], set: { volume: 0.5 } }), {});
+  assert.deepEqual(await change({ op: "insert", after: "end", clips: [{ from: "p2" }] }), { "m1:w9": "IT!" });
+});
+
+test("a line that cannot be said is found before the voice loads, and named by its number in the script", { skip: !existsSync(join(import.meta.dirname, "../../worker/.venv")) }, async () => {
+  const p = (await store.createProject("Mute")).id, stages: number[] = [];
+  await assert.rejects(narrate(p, { script: ["Hello.", "Hello again.", "\u00bd", "Bye.", "\u2153"], report: (f) => { stages.push(f); } }), /lines 3 \('\u00bd'\), 5 \('\u2153'\) of the script/);
+  assert.ok(Math.max(...stages) < 0.1, "nothing was voiced");
+  await assert.rejects(narrate(p, { script: ["Hello.", "\u{1F389}"] }), /Line 2 has nothing to say/);
+  const job = join(dir, "keycap.json"); await writeFile(job, JSON.stringify({ voice: "af_heart", lines: ["1\ufe0f\u20e3 first"] }));
+  assert.match((await worker<{ lines: [string, string | null][][] }>("words", [job])).lines[0]![0]![1] ?? "", /w.*n/);
+});
+
+test("a new line before a reworded one is not taken for it", { skip: !ready && "the voice model is not on this computer" }, async () => {
+  const p = (await store.createProject("Insert")).id, { media: m } = await narrate(p, { script: ["Nobody played it.", "It gave everyone coins.", "Never fix it."] });
+  const r = await narrate(p, { narration: m.id, script: ["Nobody played it.", "\u{1F389} This is a brand new line.", "It gave everyone gems."] });
+  assert.deepEqual(r.replaced, [{ line: 3, before: "p1", now: "p4" }]); assert.deepEqual(r.added, [2]); assert.deepEqual(r.dropped, ["p2"]); assert.deepEqual(r.past, [{ phrase: "p1", now: "p4" }, { phrase: "p2" }]);
+  assert.equal((await store.getTranscript(p, m.id))!.phrases[3]!.text, "\u{1F389} This is a brand new line."); // a sign at the beginning is kept
+  assert.deepEqual((await readdir(join(process.env.CUTROOM_HOME!, "projects", p, "assets"))), ["narration-1.wav"]);
 });

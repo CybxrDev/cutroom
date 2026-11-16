@@ -1,4 +1,5 @@
 /** Matches the user's own recordings to a script: every attempt at each line, the best one, and lines nobody said. */
+import { setImmediate } from "node:timers/promises";
 import type { Transcript } from "../core/schema.ts";
 import type { Token } from "./words.ts";
 import { find, pairUp, tokens, WALL } from "./words.ts";
@@ -17,6 +18,19 @@ export type Matched = { lines: LineTakes[]; /** For each recording, how the scri
 const ATTEMPT = 0.55, WHOLE = 0.85;
 
 export function matchTakes(script: string[], recordings: Transcript[]): Matched {
+  const work = matching(script, recordings);
+  for (;;) { const r = work.next(); if (r.done) return r.value; }
+}
+/** The same, with pauses in which the server answers other calls. An hour of speech takes seconds. */
+export async function matchTakesAside(script: string[], recordings: Transcript[]): Promise<Matched> {
+  const work = matching(script, recordings);
+  for (let from = performance.now(); ;) {
+    const r = work.next();
+    if (r.done) return r.value;
+    if (performance.now() - from > 20) { await setImmediate(); from = performance.now(); }
+  }
+}
+function* matching(script: string[], recordings: Transcript[]): Generator<void, Matched> {
   const lines = script.map((text) => { const words = text.split(" "); return { words, tokens: tokens(words) }; });
   const found: Take[][] = lines.map(() => []), spelling = new Map<string, Record<string, string>>();
   for (const [order, t] of recordings.entries()) {
@@ -26,11 +40,17 @@ export function matchTakes(script: string[], recordings: Transcript[]): Matched 
     const spelled: Record<string, string> = {};
     spelling.set(t.mediaId, spelled);
     const look = (i: number) => find(lines[i]!.tokens, said, price, taken);
-    const best = lines.map((_, i) => look(i));
+    const best: ReturnType<typeof look>[] = [], stale = new Set<number>();
+    for (const i of lines.keys()) { best.push(look(i)); yield; }
     for (;;) {
+      yield;
       // The clearest match first, so a short line does not claim part of a longer one that begins alike.
       let i = -1;
-      best.forEach((m, k) => { if (m && m.coverage >= ATTEMPT && (i < 0 || m.score - 1e-6 > best[i]!.score || Math.abs(m.score - best[i]!.score) < 1e-6 && m.coverage > best[i]!.coverage)) i = k; });
+      best.forEach((m, k) => { if (m && !stale.has(k) && m.coverage >= ATTEMPT && (i < 0 || m.score - 1e-6 > best[i]!.score || Math.abs(m.score - best[i]!.score) < 1e-6 && m.coverage > best[i]!.coverage)) i = k; });
+      // Words taken by other lines can only lower a score, so a line is looked for again only when its old score would still win.
+      let again = -1;
+      for (const k of stale) if ((i < 0 || best[k]!.score > best[i]!.score - 1e-5) && (again < 0 || best[k]!.score > best[again]!.score)) again = k;
+      if (again >= 0) { best[again] = look(again); stale.delete(again); continue; }
       if (i < 0) break;
       const { pairs, coverage } = best[i]!, line = lines[i]!, hit = new Set(pairs.map(([a]) => a)), groups = pairUp(line.words, line.tokens, heard, said, pairs, (j) => !taken[j] && price[j] === 0);
       const paired = new Set(groups.flatMap((g) => g.said)), a = Math.min(...paired), b = Math.max(...paired);
@@ -47,7 +67,7 @@ export function matchTakes(script: string[], recordings: Transcript[]): Matched 
         score: 1 - 1.2 * (1 - whole) - 0.5 * extra / line.words.length - 0.05 * fillers - (pause > 0.7 ? 0.08 : 0) - (runsOn ? 0.1 : 0) - 0.2 * unclear / line.words.length + 0.04 * (order + from.start / (words.at(-1)!.end + 1)),
       });
       for (let j = first; j <= last; j++) taken[j] = 1;
-      best.forEach((m, k) => { if (k === i || m && m.pairs[0]![1] <= last && m.pairs.at(-1)![1] >= first) best[k] = look(k); });
+      best.forEach((m, k) => { if (m && (k === i || m.pairs[0]![1] <= last && m.pairs.at(-1)![1] >= first)) stale.add(k); });
     }
   }
   return {

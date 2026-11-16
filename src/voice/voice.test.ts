@@ -6,8 +6,9 @@ import { test } from "node:test";
 import { groupTakes, markFillers, toPhrases } from "../analyze/text.ts";
 import type { Transcript } from "../core/schema.ts";
 import { laid } from "./narrate.ts";
-import { readScript } from "./script.ts";
-import { matchTakes } from "./takes.ts";
+import { pairLines } from "./lines.ts";
+import { readLine, readScript } from "./script.ts";
+import { matchTakes, matchTakesAside } from "./takes.ts";
 import { tokens } from "./words.ts";
 process.env.CUTROOM_HOME = mkdtempSync(join(tmpdir(), "cutroom-voice-test-"));
 
@@ -72,4 +73,36 @@ test("times from a recognizer are laid on written words, and gaps are shared out
   const times = laid(["We", "hit", "10k", "NPCs", "today."], [w("We", 0.1, 0.3), w("hit", 0.3, 0.6), w("10", 0.6, 0.8), w(",000", 0.8, 1.2), w("today.", 1.8, 2.2)], 0, 2.3);
   assert.deepEqual(times[2], [0.6, 1.2]); assert.deepEqual(times[4], [1.8, 2.2]);
   assert.ok(times[3]![0] >= 1.2 - 1e-9 && times[3]![1] <= 1.8 + 1e-9);
+});
+
+test("one line is cleaned like a script", () => {
+  assert.equal(readLine("Hello [show the\n menu]  friend."), "Hello friend."); assert.equal(readLine("- Next"), "Next");
+  for (const s of ["", "[pause]", "\u{1F389}", "..."]) assert.equal(readLine(s), "");
+});
+
+test("a reworded line is found by its words, not by its place", () => {
+  const script = (...lines: string[]) => lines.map((l) => { const [phrase, text] = l.split("|"); return { phrase: phrase!, text: text! }; }), old = script("a|Nobody played it.", "b|It gave everyone coins.", "c|Never fix it.");
+  const pairs = (...now: string[]) => pairLines(old, script(...now)).map(([i, j]) => `${i}${j}`).join(" ");
+  assert.equal(pairs("a|Nobody played it.", "x|This is a brand new line.", "y|It gave everyone gems.", "c|Never fix it."), "00 12 23");
+  assert.equal(pairs("a|Nobody played it.", "y|It gave everyone gems.", "x|This is a brand new line.", "c|Never fix it."), "00 11 23");
+  assert.equal(pairs("a|Nobody played it.", "y|Players got rich overnight.", "c|Never fix it."), "00 11 22"); // one for one in the same place
+  assert.equal(pairs("a|Nobody played it.", "x|This is new.", "y|Another idea entirely.", "c|Never fix it."), "00 23");
+  assert.equal(pairs("a|Nobody played it.", "c|Never fix it.", "x|And that was that."), "00 21");
+  assert.equal(pairs("y|Nobody ever played it.", "z|It gave everybody coins.", "w|Never, ever fix it."), "00 11 22");
+  assert.equal(pairs("c|Never fix it.", "a|Nobody played it.", "b|It gave everyone coins."), "01 12"); // moved, not reworded
+});
+
+test("an hour of speech and a long script take a moment, and other calls get their turn", async () => {
+  const vocabulary = Array.from({ length: 3000 }, (_, i) => `w${(i * 7919).toString(36).replace(/\d/g, "x")}`), common = "the a and it was then we made of to in on with that is camera player server sword".split(" ");
+  let seed = 1, turns = 0;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647, word = () => { const from = random() < 0.6 ? common : vocabulary; return from[Math.floor(random() * from.length)]!; };
+  const spoken = Array.from({ length: 450 }, () => Array.from({ length: 20 }, word)), t: Transcript = { mediaId: "m1", language: "en", model: "test", phrases: [], words: spoken.flatMap((l, i) => l.map((text, k) => ({ id: `w${i * 20 + k}`, text, start: i * 9 + k * 0.35, end: i * 9 + k * 0.35 + 0.3 }))) }, script = spoken.slice(0, 400).map((l) => l.slice(0, 14).join(" "));
+  const timer = setInterval(() => turns++, 5), started = performance.now(), m = await matchTakesAside(script, [t]), took = performance.now() - started;
+  clearInterval(timer);
+  assert.ok(m.lines.filter((l) => l.state === "good").length > 390); assert.ok(took < 5000, `${Math.round(took)}ms`); assert.ok(turns > 5, `${turns} turns`);
+});
+
+test("words that every object has are words", () => {
+  const m = matchTakes(["Call the constructor of 2 constructor objects."], [recording(["Call the constructor of 2 constructor objects."])]);
+  assert.equal(m.lines[0]!.state, "good"); assert.ok(tokens(["2", "constructor"]).every((t) => typeof t.key === "string"));
 });

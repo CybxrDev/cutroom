@@ -4,7 +4,8 @@
   download                       only fetches the model, with the voices listed in COMMON
   words <job.json>               only how each word would be said, for checking pronunciation
 
-job: {"voice": "af_heart", "speed": 1, "say": {"word": "respelling" or "/phonemes/"}, "lines": ["...", ...]}
+job: {"voice": "af_heart", "speed": 1, "say": {"word": "respelling" or "/phonemes/"}, "lines": ["...", ...], "numbers": [1, ...]}
+numbers: what to call each line in messages, when the job holds only some lines of a script.
 out: the lines one after another, 24kHz mono signed 16-bit. The result tells where each one starts.
 
 The process ends after one job, so the model does not stay in memory. Weights come from the authors' own
@@ -249,7 +250,7 @@ class Reader:
         """[(phonemes, index of the written word, or None between words)] for a line of written words."""
         text, owner = "", []
         for i, word in enumerate(line.split()):
-            word = word.replace("[", "").replace("]", "")
+            word = re.sub("[\\[\\]\\u200d\\u20e3\\ufe00-\\ufe0f]", "", word)  # the last ones only change how a sign looks: "1" in a keycap is 1
             lead, core, tail = re.fullmatch(r"([^\w$€£#+]*)(.*?)([^\w+#%/]*)", word, re.S).groups()
             if (word.lower().replace("’", "'")) in ("w/", "w/o", "c++", "c#"):
                 lead, core, tail = "", word, ""
@@ -343,20 +344,22 @@ def settle(audio, words):
 
 
 def speak(job_file, out_file):
-    import mlx.core as mx
     job = json.loads(Path(job_file).read_text())
-    config, weights, voice = fetch(["config.json", "kokoro-v1_0.pth", f"voices/{job['voice']}.pt"])
     read = Reader(job["voice"][0] == "b", job.get("say", {}))
     parts = [read(line) for line in job["lines"]]
+    # Before anything heavy: one line that cannot be said would waste the work on all others.
+    mute = [f"{n} ({line[:40]!r})" for n, line, ps in zip(job.get("numbers") or range(1, len(parts) + 1), job["lines"], parts) if not any(w is not None for _, w in ps)]
+    if mute:
+        sys.exit(f"{'line' if len(mute) == 1 else 'lines'} {', '.join(mute)} of the script {'has' if len(mute) == 1 else 'have'} nothing that can be said in English. Write it in words, such as \"one half\" for \"½\".")
     del read  # the dictionaries are not needed any more
+    config, weights, voice = fetch(["config.json", "kokoro-v1_0.pth", f"voices/{job['voice']}.pt"])
+    import mlx.core as mx
     # Freed memory goes back to the system: on a small Mac, what MLX would keep for later is needed elsewhere.
     mx.set_cache_limit(64 << 20)
     model, style = load_model(config, weights), mx.array(tensors(voice))
     result, at = [], 0
     with open(out_file, "wb") as f:
         for i, (line, ps) in enumerate(zip(job["lines"], parts)):
-            if not any(w is not None for _, w in ps):
-                sys.exit(f"line {i + 1} has nothing to say.")
             audio, words = settle(*say_line(model, ps, style, job.get("speed", 1)))
             f.write((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
             result.append({"start": at / SR, "end": (at + len(audio)) / SR, "words": [

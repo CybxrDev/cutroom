@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -17,6 +18,10 @@ export async function listModels(): Promise<string[]> {
 export const LIMITS = { bytes: 60e6, json: 12e6, triangles: 400_000, meshes: 1500, nodes: 4000, depth: 120, textures: 32, side: 4096, texturePixels: 70e6, animations: 200, channels: 20_000, skinBytes: 2e6, skinSide: 1024 };
 /** Extensions the page can draw without fetching a decoder. */
 const EXTENSIONS = /^(KHR_materials_\w+|KHR_texture_transform|KHR_mesh_quantization|EXT_texture_webp|KHR_lights_punctual|EXT_materials_bump)$/;
+
+/** Extensions that GLTFLoader follows wherever it finds them, required or not, and that are not checked here. Instancing draws one mesh any number of times, so a small file
+ * can hold millions of triangles; Draco data stands for geometry that nothing here has counted; AVIF names another picture. It passes over all others it cannot read. */
+const ACTIVE: Record<string, string> = { EXT_mesh_gpu_instancing: "without instancing, as ordinary objects", KHR_draco_mesh_compression: "without compression", EXT_texture_avif: "with PNG, JPEG or WebP textures" };
 
 /** Width and height of a PNG, JPEG or WebP from its first bytes, without decoding it. */
 export function pictureSize(b: Buffer): { type: "png" | "jpeg" | "webp"; width: number; height: number } | undefined {
@@ -64,10 +69,12 @@ export function checkModel(file: Buffer, name: string): { triangles: number; ani
   const parsed = Gltf.safeParse(raw); if (!parsed.success) no("it does not follow the glTF 2.0 format. Export it again as glTF Binary (.glb).");
   const g = parsed.data!, outside = "it points to other files. Export it as one file: glTF Binary (.glb), for example from Blender.";
   if (!g.asset.version.startsWith("2.")) no("only glTF 2.0 works.");
+  const active = (x: string) => { const instead = ACTIVE[x]; if (instead && Object.hasOwn(ACTIVE, x)) no(`it uses the extension ${x}. Export it ${instead}.`); };
+  [...g.extensionsRequired, ...g.extensionsUsed].forEach(active);
   for (const x of g.extensionsRequired) if (!EXTENSIONS.test(x)) no(`it needs the extension ${JSON.stringify(x.slice(0, 40))}. Export it without compression.`);
-  // Everything in the file that is called uri, wherever an extension may have put it.
+  // Everything in the file that is called uri or extensions, wherever an extension may have put it.
   let seen = 0;
-  const search = (v: unknown, deep = 0) => { if (deep > 60 || ++seen > 3e6) no("its description is too deep."); if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) { if (/uri$/i.test(k) && !(typeof x === "string" && /^data:(application\/(octet-stream|gltf-buffer)|image\/(png|jpeg|webp));base64,/.test(x))) no(outside); if (typeof x === "object") search(x, deep + 1); } };
+  const search = (v: unknown, deep = 0) => { if (deep > 60 || ++seen > 3e6) no("its description is too deep."); if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) { if (/uri$/i.test(k) && !(typeof x === "string" && /^data:(application\/(octet-stream|gltf-buffer)|image\/(png|jpeg|webp));base64,/.test(x))) no(outside); if (k === "extensions" && x && typeof x === "object") Object.keys(x).forEach(active); if (typeof x === "object") search(x, deep + 1); } };
   search(raw);
   const embedded = (uri: string) => Buffer.from(uri.slice(uri.indexOf(",") + 1), "base64");
   const buffers = g.buffers.map((b, i) => { const own = b.uri ? embedded(b.uri) : i === 0 ? bin : undefined; if (!own || own.length < b.byteLength) no(b.uri || i === 0 && binary ? "its data is cut short. Export it again." : outside); return own!; });
@@ -127,7 +134,9 @@ export async function sceneFiles(scene: SceneInfo, props: Record<string, unknown
       const name = /^[\w][\w .()-]{0,120}\.(glb|gltf)$/i.test(value) ? value : undefined, dir = name && modelDirs().find((d) => existsSync(join(d, name))), path = dir && await inside(dir, name!);
       if (!path) throw new Error(`Prop "${key}" of scene "${scene.id}" needs the name of a .glb file in ${modelDirs()[0]}. ${(await listModels()).length ? `There are: ${(await listModels()).slice(0, 20).join(", ")}.` : "That folder has none yet."}`);
       checkModel(await read(path, LIMITS.bytes, name!), name!);
-      props[key] = await add(`model-${name!.replace(/[^\w.-]/g, "_")}`, path);
+      // Names that differ only in replaced characters must not share an address.
+      const plain = name!.replace(/[^\w.-]/g, "_");
+      props[key] = await add(`model-${plain === name ? "" : `${createHash("sha256").update(name!).digest("hex").slice(0, 16)}-`}${plain}`, path);
     }
   }
   return { images, key: keys.join("|") };

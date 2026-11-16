@@ -2,11 +2,13 @@
 import { same, weight } from "../analyze/text.ts";
 
 export type Token = { key: string; /** Indexes of the words it comes from. */ words: number[] };
+/** Without what every object has, such as "constructor", which people do say. */
+const table = <T>(entries: Record<string, T>): Record<string, T> => Object.assign(Object.create(null), entries);
 const SMALL = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
 const TENS = ["", "", ..."twenty thirty forty fifty sixty seventy eighty ninety".split(" ")];
-const SCALE: Record<string, number> = { hundred: 100, k: 1e3, thousand: 1e3, m: 1e6, million: 1e6, b: 1e9, billion: 1e9 };
+const SCALE = table({ hundred: 100, k: 1e3, thousand: 1e3, m: 1e6, million: 1e6, b: 1e9, billion: 1e9 });
 /** Usual mishearings of words that scripts about games are full of. */
-const SOUNDS_LIKE: Record<string, string> = { gooey: "gui", gooeys: "guis", versus: "vs", okay: "ok", doctor: "dr", mister: "mr", etcetera: "etc" };
+const SOUNDS_LIKE = table({ gooey: "gui", gooeys: "guis", versus: "vs", okay: "ok", doctor: "dr", mister: "mr", etcetera: "etc" });
 const UNIT = new Set("dollar dollars euro euros pound pounds percent".split(" "));
 const number = (s: string) => /^\d[\d,]*(\.\d*)?$|^\.\d+$/.test(s) ? String(Number(s.replace(/,/g, ""))) : s;
 const isNumber = (s?: string) => s !== undefined && /^\d+(\.\d+)?$/.test(s);
@@ -45,38 +47,63 @@ export function tokens(words: string[]): Token[] {
   return out.map(({ key, words: ws }) => ({ key, words: ws }));
 }
 
-const alike = (a: string, b: string) => a === b || !/\d/.test(a + b) && same(a, b);
-const worth = (key: string) => /\d/.test(key) ? 1 : Math.max(0.4, weight(key));
+export const alike = (a: string, b: string) => a === b || !/\d/.test(a + b) && same(a, b);
+export const worth = (key: string) => /\d/.test(key) ? 1 : Math.max(0.4, weight(key));
 export const total = (line: Token[]) => line.reduce((n, t) => n + worth(t.key), 0);
 
-type Vocabulary = { ids: Int32Array; keys: string[]; hits: Map<string, Uint8Array> };
+type Vocabulary = { ids: Int32Array; keys: string[]; letters: Int32Array; /** For each script word, where in the recording it is said. */ places: Map<string, Int32Array> };
 const vocabularies = new WeakMap<Token[], Vocabulary>();
+/** One bit for each letter that occurs. */
+const lettersOf = (s: string) => { let bits = 0; for (let i = 0; i < s.length; i++) bits |= 1 << (s.charCodeAt(i) & 31); return bits; };
+const ones = (n: number) => { let c = 0; for (; n; n &= n - 1) c++; return c; };
 /** Comparing spellings is slow, so each script word is compared once with each different word of the recording. */
 function vocabulary(said: Token[]): Vocabulary {
   let v = vocabularies.get(said);
-  if (!v) { const at = new Map<string, number>(); v = { ids: Int32Array.from(said, (t) => { let i = at.get(t.key); if (i === undefined) at.set(t.key, i = at.size); return i; }), keys: [...at.keys()], hits: new Map() }; vocabularies.set(said, v); }
+  if (!v) { const at = new Map<string, number>(), ids = Int32Array.from(said, (t) => { let i = at.get(t.key); if (i === undefined) at.set(t.key, i = at.size); return i; }), keys = [...at.keys()]; v = { ids, keys, letters: Int32Array.from(keys, lettersOf), places: new Map() }; vocabularies.set(said, v); }
   return v;
+}
+function placesOf(key: string, v: Vocabulary): Int32Array {
+  let found = v.places.get(key);
+  if (!found) {
+    // What `same` allows, settled for nearly every pair without comparing letter by letter: two letters may differ, in short words one, and each changes two bits at most.
+    const mine = lettersOf(key), n = key.length, hit = new Uint8Array(v.keys.length), out: number[] = [];
+    v.keys.forEach((k, i) => {
+      const long = Math.max(n, k.length), short = Math.min(n, k.length);
+      if (long - short > 2 || short < 6 && k !== key && !k.startsWith(key) && !key.startsWith(k) || ones(mine ^ v.letters[i]!) > (long >= 9 ? 4 : 2)) return;
+      hit[i] = Number(alike(key, k));
+    });
+    v.ids.forEach((id, j) => { if (hit[id]) out.push(j); });
+    v.places.set(key, found = Int32Array.from(out));
+  }
+  return found;
 }
 
 export type Match = { /** Pairs of token indexes: script, said. */ pairs: [number, number][]; score: number; coverage: number };
 /** The stretch of speech that says this line best. `price[j]` is what it costs to go on from said token j-1 to j: a long pause, or a barrier. `taken` marks said tokens that belong to another line already. */
 export function find(line: Token[], said: Token[], price: ArrayLike<number>, taken?: Uint8Array): Match | undefined {
-  const n = line.length, m = said.length, w = line.map((t) => worth(t.key)), { ids, keys, hits } = vocabulary(said);
-  let above = new Float64Array(m + 1), bestI = 0, bestJ = 0, best = 0;
+  const n = line.length, m = said.length, w = line.map((t) => worth(t.key)), v = vocabulary(said), end = m + 1;
+  let above = new Float64Array(m + 1), row = new Float64Array(m + 1), bestI = 0, bestJ = 0, best = 0;
+  // Nearly all cells are 0. `live` lists the others of the row above, in order; only they and the places where the word is said can lead to more.
+  let live = new Int32Array(m + 1), next = new Int32Array(m + 1), lives = 0;
   // 0 start, 1 match, 2 script word left out, 3 extra word said, 4 match that starts afresh
   const from = new Uint8Array((n + 1) * (m + 1));
   for (let i = 1; i <= n; i++) {
-    const row = new Float64Array(m + 1), skip = 0.6 * w[i - 1]!, { key } = line[i - 1]!;
-    let same = hits.get(key);
-    if (!same) hits.set(key, same = Uint8Array.from(keys, (k) => Number(alike(key, k))));
-    for (let j = 1; j <= m; j++) {
-      const cost = price[j - 1]!, before = above[j - 1]! - cost, hit = same[ids[j - 1]!] && !taken?.[j - 1] ? Math.max(0, before) + w[i - 1]! : 0, out = above[j]! - skip, extra = row[j - 1]! - 0.3 - cost;
+    const skip = 0.6 * w[i - 1]!, places = placesOf(line[i - 1]!.key, v);
+    let count = 0, a = 0, b = 0;
+    for (let j = 0; ;) {
+      while (a < lives && live[a]! <= j) a++;
+      while (b < places.length && places[b]! < j) b++;
+      j = j && row[j]! > 0 && j < m ? j + 1 : Math.min(a < lives ? live[a]! : end, b < places.length ? places[b]! + 1 : end);
+      if (j === end) break;
+      const cost = price[j - 1]!, before = above[j - 1]! - cost, hit = places[b] === j - 1 && !taken?.[j - 1] ? Math.max(0, before) + w[i - 1]! : 0, out = above[j]! - skip, extra = row[j - 1]! - 0.3 - cost;
       const top = Math.max(0, hit, out, extra);
-      row[j] = top;
-      from[i * (m + 1) + j] = top <= 0 ? 0 : top === hit ? before > 0 ? 1 : 4 : top === out ? 2 : 3;
+      if (top <= 0) continue;
+      row[j] = top; next[count++] = j;
+      from[i * (m + 1) + j] = top === hit ? before > 0 ? 1 : 4 : top === out ? 2 : 3;
       if (top > best + 1e-9) { best = top; bestI = i; bestJ = j; }
     }
-    above = row;
+    for (let k = 0; k < lives; k++) above[live[k]!] = 0;
+    [above, row, live, next, lives] = [row, above, next, live, count];
   }
   if (!best) return undefined;
   const pairs: [number, number][] = [];
