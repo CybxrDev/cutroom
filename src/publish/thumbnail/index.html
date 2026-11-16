@@ -1,0 +1,119 @@
+<style>
+  body { background: #000; }
+  .photo { position: absolute; overflow: hidden; }
+  .photo img { position: absolute; max-width: none; filter: contrast(1.06) saturate(1.14); }
+  .shade, .field { position: absolute; inset: 0; }
+  .text { position: absolute; margin: 0; font-family: var(--font-heading); font-weight: var(--weight-heading); line-height: 1; letter-spacing: -.012em; white-space: nowrap; }
+  .line { display: block; width: max-content; position: relative; }
+  .hot { position: relative; }
+  .panel .photo { box-shadow: 0 calc(14 * var(--u)) calc(50 * var(--u)) #0007; }
+</style>
+<div class="field"></div><div class="photo"><img alt=""></div><div class="shade"></div><div class="text"></div>
+<script>
+  window.scene = {
+    async mount({ props, format, style }) {
+      const { width: W, height: H } = format, U = Math.min(W, H) / 1080, tall = H > W, $ = (s) => document.querySelector(s), photo = $(".photo"), img = $("img"), text = $(".text"), shade = $(".shade"), field = $(".field");
+      const c = style.colors, design = props.design, [iw, ih] = props.size, face = props.subject;
+      document.body.className = design;
+      img.src = props.image; await img.decode();
+      const light = (hex) => { const [r, g, b] = [1, 3, 5].map((i) => { const v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= .04 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+      const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
+
+      /* The frame in a box, with the face at a chosen place and at least a chosen height, never showing past the edge of the picture. */
+      const frame = (box, aim, faceHeight, most = 1.9, reach = false) => {
+        Object.assign(photo.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
+        const least = Math.max(box.w / iw, box.h / ih), fx = face ? (face.x + face.w / 2) * iw : iw / 2,
+          // Moving the face aside needs a picture wider than the frame, so it may be enlarged a little for that.
+          aside = reach && face ? Math.min(least * 1.4, Math.max(box.w * aim[0] / Math.max(1, fx), box.w * (1 - aim[0]) / Math.max(1, iw - fx))) : least,
+          k = face ? Math.min(least * most, Math.max(least, aside, faceHeight * box.h / (face.h * ih))) : least;
+        const cx = face ? (face.x + face.w / 2) * iw * k : iw * k / 2, cy = face ? (face.y + face.h / 2) * ih * k : ih * k / 2;
+        const l = Math.min(0, Math.max(box.w - iw * k, box.w * aim[0] - cx)), t = Math.min(0, Math.max(box.h - ih * k, box.h * aim[1] - cy));
+        Object.assign(img.style, { width: `${iw * k}px`, height: `${ih * k}px`, left: `${l}px`, top: `${t}px` });
+        return face ? { l: box.x + l + face.x * iw * k, r: box.x + l + (face.x + face.w) * iw * k, t: box.y + t + face.y * ih * k, b: box.y + t + (face.y + face.h) * ih * k } : { l: W * .55, r: W * .55, t: H / 2, b: H / 2 };
+      };
+
+      const upper = style.caption.case === "upper" || design === "giant", words = String(props.text).trim().split(/\s+/).slice(0, 12);
+      const plain = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ""), marked = new Set(String(props.accent).split(/\s+/).map(plain).filter(Boolean));
+      const shown = words.map((w) => ({ text: upper ? w.toUpperCase() : w, hot: marked.has(plain(w)) }));
+      const cs = getComputedStyle(text), pen = document.createElement("canvas").getContext("2d");
+      pen.font = `${cs.fontWeight} 100px ${cs.fontFamily}`;
+      const wide = (s) => pen.measureText(s).width / 100;
+      /* Every way to break a few words into lines, and the one that allows the largest letters in the space. */
+      const setText = ({ w, h, x, y, align = "left", anchor = "middle", gap = 1.02, pad = 0, most = 330 }) => {
+        let best = { size: 0 };
+        for (let m = 0; m < 1 << Math.min(11, shown.length - 1); m++) {
+          const lines = [[]];
+          shown.forEach((s, i) => { lines.at(-1).push(s); if (m >> i & 1 && i < shown.length - 1) lines.push([]); });
+          if (lines.length > (tall ? 5 : 4)) continue;
+          const widths = lines.map((l) => wide(l.map((s) => s.text).join(" ")) + pad * 2), size = Math.min(w / Math.max(...widths), h / (lines.length * gap + pad * .5), most * U);
+          const score = size * (1 + .12 * Math.min(...widths) / Math.max(...widths));
+          if (score > (best.score ?? 0)) best = { size, lines, score };
+        }
+        text.style.fontSize = `${best.size}px`; text.style.textAlign = align;
+        text.replaceChildren(...best.lines.map((l) => {
+          const line = document.createElement("span"); line.className = "line"; line.style.height = `${gap}em`; line.style.lineHeight = `${gap}em`;
+          if (align === "center") line.style.margin = "0 auto";
+          l.forEach((s, i) => {
+            const last = line.lastElementChild;
+            if (i && s.hot && l[i - 1].hot) { last.textContent += ` ${s.text}`; return; }
+            const e = document.createElement("span"); e.textContent = s.text; if (s.hot) e.className = "hot"; line.append(...(i ? [" "] : []), e);
+          });
+          return line;
+        }));
+        const bw = text.offsetWidth, bh = text.offsetHeight;
+        text.style.left = `${align === "center" ? x + (w - bw) / 2 : align === "right" ? x + w - bw : x}px`;
+        text.style.top = `${anchor === "top" ? y : anchor === "bottom" ? y + h - bh : y + (h - bh) / 2}px`;
+        return best.size;
+      };
+      const box = (bg, fg) => { for (const e of text.querySelectorAll(".hot")) Object.assign(e.style, { background: bg, color: fg, padding: "0 .13em", margin: "0 -.03em", display: "inline-block", lineHeight: "1em", boxShadow: `0 0 0 .02em ${bg}` }); };
+      const m = 56 * U, ink = contrast(c.accent, "#0b0b0b") >= 5.5;
+      // Wide designs keep the time stamp of the player, bottom right, free of words. Tall ones keep to the middle, which profile grids show.
+      const right = !face || face.x + face.w / 2 >= .42;
+
+      if (design === "side") {
+        if (tall) {
+          const f = frame({ x: 0, y: 0, w: W, h: H }, [.5, .62], .24, 1.5), above = !face || f.t > H * .36;
+          shade.style.background = `linear-gradient(${above ? 180 : 0}deg, #000d 0%, #000b 30%, #0003 44%, #0000 52%)`;
+          const y = above ? H * .13 : Math.max(H * .5, Math.min(H * .6, f.b + 20 * U));
+          setText({ x: m, y, w: W - 2 * m, h: above ? Math.min(H * .3, f.t - y) : H * .8 - y, gap: 1.06, anchor: above ? "middle" : "top" });
+        } else {
+          const f = frame({ x: 0, y: 0, w: W, h: H }, [right ? .74 : .26, .47], .46, 1.9, true), room = right ? f.l - m : W - f.r - m;
+          const w = Math.min(W * .56, Math.max(W * .4, room - 30 * U)), dark = Math.min(66, Math.max(48, (right ? f.l : W - f.r) / W * 100 + 4));
+          shade.style.background = `linear-gradient(${right ? 90 : 270}deg, #000e 0%, #000b ${dark * .55}%, #0004 ${dark * .85}%, #0000 ${dark}%)`;
+          setText({ x: right ? m : W - m - w, y: m, w, h: H - 2 * m - (right ? 0 : 70 * U), gap: 1.08 });
+        }
+        text.style.color = "#fff"; text.style.textShadow = "0 .03em .12em #000a";
+        if (ink) for (const e of text.querySelectorAll(".hot")) e.style.color = c.accent; else box(c.accent, c.onAccent);
+      }
+      if (design === "blocks") {
+        const f = frame({ x: 0, y: 0, w: W, h: H }, tall ? [.5, .42] : [right ? .73 : .27, .42], tall ? .3 : .5, 2, true);
+        shade.style.background = "linear-gradient(0deg, #0009, #0000 45%)";
+        const plate = c.plate ?? c.surface, on = c.onPlate ?? c.text, beside = Math.max(W * .4, (right ? f.l : W - f.r) - m), w = tall ? W - 2 * m : beside;
+        const size = setText({ x: tall || right ? m : W - m - w, y: tall ? Math.max(H * .52, Math.min(H * .6, f.b + 20 * U)) : m, w, h: tall ? H * .25 : H - 2 * m - (right ? 0 : 70 * U), anchor: tall ? "top" : "middle", gap: 1.18, pad: .2, most: 250, align: "left" });
+        text.style.rotate = "-2.5deg";
+        [...text.children].forEach((l, i) => { const hot = l.querySelector(".hot") || marked.size === 0 && text.children.length > 1 && i === text.children.length - 1; Object.assign(l.style, { background: hot ? c.accent : plate, color: hot ? c.onAccent : on, padding: "0 .2em", height: "1.12em", lineHeight: "1.12em", marginBottom: ".06em", marginLeft: `${i % 2 * .16}em`, boxShadow: "0 .06em .2em #0008" }); });
+        // Offsets make the block a little wider than measured.
+        const over = tall ? text.offsetLeft + text.offsetWidth - (W - m) : 0; if (over > 0) text.style.fontSize = `${size * (1 - over / text.offsetWidth) * .98}px`;
+      }
+      if (design === "panel") {
+        const bg = c.field ?? c.bg, on = c.onField ?? c.text;
+        field.style.background = bg;
+        if (tall) { frame({ x: 0, y: H * .42, w: W, h: H * .58 }, [.5, .4], .36); photo.style.clipPath = "polygon(0 7%, 100% 0, 100% 100%, 0 100%)"; setText({ x: m, y: H * .13, w: W - 2 * m, h: H * .29, gap: 1.06 }); }
+        else {
+          const w = W * .56; frame({ x: right ? W - w : 0, y: 0, w, h: H }, [right ? .55 : .45, .46], .5, 2);
+          photo.style.clipPath = right ? "polygon(14% 0, 100% 0, 100% 100%, 0 100%)" : "polygon(0 0, 100% 0, 86% 100%, 0 100%)";
+          setText({ x: right ? m : W * .54, y: m, w: W * .42, h: H - 2 * m - (right ? 0 : 70 * U), gap: 1.08 });
+        }
+        text.style.color = on;
+        if (contrast(c.accent, bg) >= 3.2) for (const e of text.querySelectorAll(".hot")) e.style.color = c.accent; else if (contrast(on, bg) > 3) box(on, bg);
+      }
+      if (design === "giant") {
+        const f = frame({ x: 0, y: 0, w: W, h: H }, [.5, tall ? .4 : .3], tall ? .28 : .5, 1.7), top = tall ? Math.max(H * .52, Math.min(H * .6, f.b + 10 * U)) : Math.max(H * .52, Math.min(H * .64, f.b - 70 * U));
+        shade.style.background = "linear-gradient(0deg, #000d 0%, #0008 26%, #0000 48%), radial-gradient(circle at 50% 40%, #0000 60%, #0005)";
+        const size = setText({ x: m * .8, y: top, w: W - 1.6 * m, h: tall ? H * .26 : H - top - 34 * U, align: "center", anchor: tall ? "middle" : "bottom", gap: 1.04, most: 420 });
+        Object.assign(text.style, { color: "#fff", webkitTextStroke: `${size * .085}px #000`, paintOrder: "stroke fill", textShadow: "0 .05em .1em #000" });
+        if (ink) for (const e of text.querySelectorAll(".hot")) e.style.color = c.accent; else for (const e of text.querySelectorAll(".hot")) Object.assign(e.style, { background: c.accent, color: c.onAccent, padding: "0 .1em", webkitTextStroke: "0" });
+      }
+    },
+  };
+</script>

@@ -1,0 +1,14 @@
+{
+  "id": "thumbnail",
+  "description": "A thumbnail: one frame of the footage with a few very large words. Not for use inside a video.",
+  "tags": ["thumbnail"],
+  "duration": 1,
+  "props": {
+    "image": { "type": "any", "default": "" },
+    "size": { "type": "any", "default": [16, 9], "description": "Pixels of the picture" },
+    "subject": { "type": "any", "default": null, "description": "Face in the picture, 0..1" },
+    "text": { "type": "text", "default": "Six words at most" },
+    "accent": { "type": "text", "default": "", "description": "Words of the text to set off" },
+    "design": { "type": "choice", "options": ["side", "blocks", "panel", "giant"], "default": "side" }
+  }
+}
