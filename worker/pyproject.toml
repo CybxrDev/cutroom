@@ -8,6 +8,8 @@ dependencies = [
   "numpy",
   "onnxruntime>=1.20",
   "opencv-python-headless>=4.10,<5",
+  # Apple's Vision framework, already on the Mac, reached from Python: cuts people out without a model of our own or Xcode.
+  "pyobjc-framework-vision>=11; sys_platform == 'darwin'",
   # Voice: the Kokoro network in MLX, and misaki for English pronunciation.
   "kokoro-mlx==0.1.4",
   "misaki==0.9.4",

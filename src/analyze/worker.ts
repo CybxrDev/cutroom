@@ -10,8 +10,11 @@ const PYTHON = join(DIR, ".venv/bin/python");
 const UV = ["/opt/homebrew/bin/uv", "/usr/local/bin/uv", join(homedir(), ".local/bin/uv"), join(homedir(), ".cargo/bin/uv")].find((f) => existsSync(f)) ?? "uv";
 
 let ready: Promise<void> | undefined;
-/** Voice work has a program of its own; speech recognition and faces share the other. */
-const PROGRAM: Record<string, string> = { speak: "cutroom_voice.py", words: "cutroom_voice.py" };
+/** Voice work and repairs have programs of their own; speech recognition and faces share the third. */
+const PROGRAM: Record<string, string> = {
+  speak: "cutroom_voice.py", words: "cutroom_voice.py",
+  ...Object.fromEntries(["colours", "motion", "warp", "people", "key", "beats"].map((c) => [c, "cutroom_repair.py"])),
+};
 /** Creates or updates the locked Python environment. The first run downloads about 350MB. */
 export function setupWorker(): Promise<void> {
   ready ??= run(UV, ["sync", "--frozen", "--quiet", "--project", DIR]).then(() => {}, (e: unknown) => {
