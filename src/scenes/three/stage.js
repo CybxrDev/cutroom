@@ -79,6 +79,8 @@ const LOOKS = {
 };
 
 /** Sizes of shot: which part of a person fills the picture, as heights from the floor, and how much air is left around it. */
+/** Height of the chin, as a share of the whole body. */
+const CHIN = .56;
 const SIZES = { close: { from: .53, to: 1.08, air: 1.16, side: .21 }, medium: { from: .36, to: 1.08, air: 1.1, side: .27 }, full: { from: -.02, to: 1.08, air: 1.08, side: .33 }, wide: { from: -.05, to: 1.1, air: 1.75, side: .4 } };
 
 export async function stage(input, o = {}) {
@@ -231,8 +233,11 @@ export async function stage(input, o = {}) {
     const across = Math.abs(point.x * Math.cos(c.yaw)) + Math.abs(point.z * Math.sin(c.yaw)), high = point.y, k = 2 * Math.tan(c.fov * Math.PI / 360), a = W / H;
     if (x.size === "fill") { c.dist = Math.min(high / k, across / (k * a)) * (x.zoom ?? .985); c.shift = [0, 0]; }
     else {
-      const r = x.size === "wide" ? { l: .04, r: .96, t: Math.min(region.t, .1), b: Math.max(region.b, .8) } : { ...region, b: x.size === "full" ? Math.max(region.b, .77) : region.b }, air = x.air ?? size.air;
+      const r = x.size === "wide" ? { l: .04, r: .96, t: Math.min(region.t, .1), b: Math.max(region.b, .8) } : { ...region, b: x.size === "full" ? Math.max(region.b, tall ? .86 : .77) : region.b }, air = x.air ?? size.air;
       c.dist = Math.max(high * air / (k * (r.b - r.t)), across * air / (k * a * (r.r - r.l))) + Math.abs(point.z) * .5;
+      // In a tall picture only the face has to stay clear of buttons and captions. Shoulders may run to the edges and the body out of
+      // the bottom, or everybody would be small.
+      if (tall && x.size !== "wide" && on.every((it) => it instanceof Person)) { r.l = .03; r.r = .97; if (x.size !== "full") { r.b = Math.max(r.b, x.size === "close" ? .8 : .94); if (cap && cap.y > .5) r.b = Math.min(r.b, r.t + (cap.y - .015 - r.t) * (size.to - size.from) / (size.to - CHIN)); } c.dist = Math.max(high * air / (k * (r.b - r.t)), across * (on.length > 1 ? .94 : .8) / (k * a * (r.r - r.l))) + Math.abs(point.z) * .5; }
       const p = x.place ?? [(r.l + r.r) / 2, (r.t + r.b) / 2];
       c.shift = [(p[0] - .5) * 2, (.5 - p[1]) * 2];
       c.dist *= x.zoom ?? 1;
@@ -247,12 +252,25 @@ export async function stage(input, o = {}) {
     c.fov = mix(a.fov, b.fov, k); c.roll = mix(a.roll, b.roll, k); c.shift = [mix(a.shift[0], b.shift[0], k), mix(a.shift[1], b.shift[1], k)];
     return c;
   };
+  /** Seconds after which a picture that has not changed gets another view by itself. A shot with `steady: true` is left alone. */
+  const LONGEST = 1.9;
   let shots = [{ at: 0 }];
+  /** The shot that is on at time t. */
+  world.shotAt = (t) => shots.findLast((x) => x.at <= t) ?? shots[0];
   /**
    * The camera script. Each shot: { at, on, size: close|medium|full|wide|fill, yaw, pitch, move: cut|ease|whip|pull, for, drift: push|pull|orbit|none, place: [x, y] }.
    * `on` is a person, card, object or a list of them. "fill" makes a card fill the whole picture, to start inside it.
    */
-  world.shots = (list) => { shots = list.map((x) => ({ move: "cut", ...x })).sort((a, b) => a.at - b.at); };
+  world.shots = (list) => {
+    const given = list.map((x) => ({ move: "cut", ...x })).sort((a, b) => a.at - b.at);
+    shots = given.flatMap((x, i) => {
+      const from = Math.max(0, x.at) + (x.move === "pull" ? x.for ?? LENGTH.pull : 0), end = Math.min(duration, given[i + 1]?.at ?? duration), n = Math.ceil((end - from) / LONGEST - .15), step = (end - from) / n;
+      if (n < 2 || x.steady || x.size === "fill") return [x];
+      // The same moment from another side: closer on the one who matters, then back.
+      const all = [x.on ?? people[0]].flat(), who = all[0] instanceof Person ? all[0] : undefined, near = { ...x, on: who ?? x.on, size: x.seated ? "medium" : { wide: "full", full: "medium", medium: "close", close: "medium" }[x.size ?? "medium"], ...(!x.seated && !tall && (x.size ?? "medium") === "medium" && { zoom: 1.28 }), ...(x.seated && { zoom: x.size === "medium" ? (tall ? 1 : .8) : 1.1 }), yaw: (x.yaw ?? 0) * -.55 + ((x.yaw ?? 0) ? 0 : 14), ...(x.place && { place: [1 - x.place[0], x.place[1]] }), ...(who ? who !== x.on && { radius: undefined, air: undefined } : { zoom: (x.zoom ?? 1) * .74, yaw: -(x.yaw ?? 0) - 22, pitch: (x.pitch ?? 6) + 9 }) };
+      return Array.from({ length: n }, (_, k) => k ? { ...(k % 2 ? near : { ...x, yaw: (x.yaw ?? 0) * .7 }), at: from + k * step, move: "cut", for: undefined } : x);
+    });
+  };
   /** A shot for somebody who has fallen on their back at time `at`: the camera rises and looks down at the face. */
   world.over = (who, at, more = {}) => {
     const p = who.placeAt(at, V()), a = who.face + (who.place?.face ?? 0), h = who.height, back = h * .62;

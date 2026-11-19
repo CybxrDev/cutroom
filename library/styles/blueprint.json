@@ -1,0 +1,51 @@
+{
+  "id": "blueprint",
+  "description": "The clean presenter look: deep blue with soft moving light and a faint grid, white grotesk type, one light-blue pill on the number or word that matters. For tutorials, business and tech with a person and a screen recording; fitted footage sits on the blue. Follow the guide clean-presenter.",
+  "colors": {
+    "bg": "#0a2596",
+    "surface": "#1c43bd",
+    "text": "#ffffff",
+    "muted": "#b9cdfb",
+    "accent": "#7db8ff",
+    "onAccent": "#041a6b",
+    "plate": "#f5f9ff",
+    "onPlate": "#0f3bc4"
+  },
+  "fonts": {
+    "heading": {
+      "family": "Inter",
+      "file": "Inter.ttf",
+      "weight": 650
+    },
+    "body": {
+      "family": "Inter",
+      "file": "Inter.ttf",
+      "weight": 500
+    },
+    "caption": {
+      "family": "Inter",
+      "file": "Inter.ttf",
+      "weight": 650
+    }
+  },
+  "radius": 26,
+  "motion": {
+    "ease": "cubic-bezier(.16,.84,.24,1)",
+    "pop": "cubic-bezier(.2,1.12,.4,1)",
+    "pace": 1.1
+  },
+  "caption": {
+    "size": 66,
+    "case": "none",
+    "color": "#ffffff",
+    "active": "#a9d0ff",
+    "stroke": "#06124a",
+    "strokeWidth": 10
+  },
+  "backdrop": {
+    "props": {
+      "look": "blueprint"
+    },
+    "everywhere": true
+  }
+}

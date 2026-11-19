@@ -1,0 +1,53 @@
+{
+  "id": "block-world",
+  "description": "For explainers told inside one 3D world: near-black surroundings, warm wood and grass, white and yellow heavy type, quiet captions, or none. Use it with world-tour and the other 3D scenes. Follow the guide 3d-explainer.",
+  "colors": {
+    "bg": "#0b0d12",
+    "surface": "#1a1e27",
+    "text": "#f7f5ee",
+    "muted": "#a5abb8",
+    "accent": "#ffd21f",
+    "onAccent": "#15120a",
+    "plate": "#f7f5ee",
+    "onPlate": "#0b0d12"
+  },
+  "fonts": {
+    "heading": {
+      "family": "Montserrat",
+      "file": "Montserrat.ttf",
+      "weight": 800
+    },
+    "body": {
+      "family": "Inter",
+      "file": "Inter.ttf",
+      "weight": 500
+    },
+    "caption": {
+      "family": "Inter",
+      "file": "Inter.ttf",
+      "weight": 700
+    }
+  },
+  "radius": 14,
+  "motion": {
+    "ease": "cubic-bezier(.2,.8,.2,1)",
+    "pop": "cubic-bezier(.34,1.5,.64,1)",
+    "pace": 1
+  },
+  "caption": {
+    "size": 76,
+    "case": "none",
+    "color": "#ffffff",
+    "active": "#ffd21f",
+    "stroke": "#000000",
+    "strokeWidth": 12
+  },
+  "captions": {
+    "position": "upper"
+  },
+  "backdrop": {
+    "props": {
+      "look": "night"
+    }
+  }
+}

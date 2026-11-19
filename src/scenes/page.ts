@@ -9,7 +9,7 @@ export const RUNTIME_SOURCE = await readFile(join(import.meta.dirname, "runtime.
 export type SceneFormat = { width: number; height: number; fps: number; safe: { top: number; right: number; bottom: number; left: number } };
 export type SceneInput = { props: Record<string, unknown>; style: Omit<Style, "fontFiles" | "hash">; format: SceneFormat; duration: number } & Surroundings;
 /** What else is on screen while the scene is up, as Rects of the frame (0..1). */
-export type Surroundings = { face: Rect | null; captions: Rect | null; speech?: SpokenWord[] };
+export type Surroundings = { face: Rect | null; captions: Rect | null; speech?: SpokenWord[]; /** Nothing lies under the scene but the backdrop, so it should fill the frame. */ whole?: boolean };
 /** A word heard while the scene is up, in seconds from the start of the scene. */
 export type SpokenWord = { text: string; start: number; end: number };
 
@@ -23,10 +23,12 @@ export const sceneInput = (style: Style, format: SceneFormat, props: Record<stri
   return { props, style: plain, format, duration, ...around };
 };
 
+/** The middle of captions in the upper position, from the top. The presets use --upper, which is the same line. */
+const UPPER = { tall: .27, wide: .17 };
 /** The area captions take: two lines, or one in wide frames. An estimate: presets differ. */
 export function captionBand(style: Style, f: SceneFormat, position: Timeline["captions"]["position"]): Rect {
-  const h = style.caption.size * (f.width > f.height ? 1.4 : 2.5) * Math.min(f.width, f.height) / 1080, side = Math.max(f.safe.left, f.safe.right);
-  const y = position === "top" ? f.safe.top : position === "middle" ? (f.height - h) / 2 : f.height - f.safe.bottom - h - 40 * Math.min(f.width, f.height) / 1080;
+  const tall = f.height > f.width, h = style.caption.size * (tall ? 2.5 : 1.4) * Math.min(f.width, f.height) / 1080, side = Math.max(f.safe.left, f.safe.right);
+  const y = position === "top" ? f.safe.top : position === "upper" ? f.height * UPPER[tall ? "tall" : "wide"] - h / 2 : position === "middle" ? (f.height - h) / 2 : f.height - f.safe.bottom - h - 40 * Math.min(f.width, f.height) / 1080;
   return { x: side / f.width, y: y / f.height, w: 1 - 2 * side / f.width, h: h / f.height };
 }
 
@@ -36,7 +38,7 @@ export async function scenePage(scene: Scene, input: SceneInput): Promise<string
   const { style, format, duration } = input;
   const unit = Math.min(format.width, format.height) / 1080;
   const vars: Record<string, string> = {
-    u: `${unit}px`, w: `${format.width}px`, h: `${format.height}px`, duration: `${duration}s`, pace: String(style.motion.pace),
+    u: `${unit}px`, w: `${format.width}px`, h: `${format.height}px`, upper: `${format.height * UPPER[format.height > format.width ? "tall" : "wide"]}px`, duration: `${duration}s`, pace: String(style.motion.pace),
     ease: style.motion.ease, pop: style.motion.pop, radius: `${style.radius * unit}px`,
     ...Object.fromEntries(Object.entries(format.safe).map(([k, v]) => [`safe-${k}`, `${v}px`])),
     ...Object.fromEntries(Object.entries(style.colors).map(([k, v]) => [`color-${k}`, v])),
@@ -47,7 +49,7 @@ export async function scenePage(scene: Scene, input: SceneInput): Promise<string
   const head = `<!doctype html><meta charset="utf-8"><style>${faces}
 :root{${Object.entries(vars).map(([k, v]) => `--${css(k)}:${css(v)}`).join(";")}}
 html,body{margin:0;width:var(--w);height:var(--h);overflow:hidden;background:transparent;color:var(--color-text);font-family:var(--font-body);font-weight:var(--weight-body)}
-*,*::before,*::after{box-sizing:border-box;transition:none!important}</style><script>${RUNTIME_SOURCE}</script>`;
+*,*::before,*::after{box-sizing:border-box;transition:none!important}.measured,.measured *{animation:none!important}</style><script>${RUNTIME_SOURCE}</script>`;
   const page = await inside(scene.dir, "index.html");
   if (!page) throw new Error(`Scene "${scene.id}" has no index.html of its own.`);
   // Inside the page the 3D files have names of their own; the browser finds them here, not on the network.

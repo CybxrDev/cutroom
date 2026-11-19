@@ -1,0 +1,61 @@
+{
+  "id": "story-short",
+  "description": "For narrated story shorts that hold attention: big rounded capitals in the upper middle, coloured by meaning (money green, danger red, names blue) without being asked, hard pops and flashes. Made to go over 3D scenes and busy pictures. Follow the guide story-short.",
+  "colors": {
+    "bg": "#12141f",
+    "surface": "#22263a",
+    "text": "#ffffff",
+    "muted": "#aab0c8",
+    "accent": "#ffd12e",
+    "onAccent": "#17130a",
+    "plate": "#ffffff",
+    "onPlate": "#12141f"
+  },
+  "fonts": {
+    "heading": {
+      "family": "Montserrat",
+      "file": "Montserrat.ttf",
+      "weight": 900
+    },
+    "body": {
+      "family": "Inter",
+      "file": "Inter.ttf",
+      "weight": 600
+    },
+    "caption": {
+      "family": "Montserrat",
+      "file": "Montserrat.ttf",
+      "weight": 900
+    }
+  },
+  "radius": 30,
+  "motion": {
+    "ease": "cubic-bezier(.2,.8,.2,1)",
+    "pop": "cubic-bezier(.3,1.7,.5,1)",
+    "pace": 0.8
+  },
+  "caption": {
+    "size": 92,
+    "case": "upper",
+    "color": "#ffffff",
+    "active": "#ffffff",
+    "stroke": "#000000",
+    "strokeWidth": 20,
+    "meaning": true,
+    "tones": {
+      "good": "#35e04f",
+      "bad": "#ff3b3b",
+      "name": "#35a7ff"
+    }
+  },
+  "captions": {
+    "preset": "meaning-pop",
+    "position": "upper",
+    "maxWords": 3
+  },
+  "backdrop": {
+    "props": {
+      "look": "glow"
+    }
+  }
+}

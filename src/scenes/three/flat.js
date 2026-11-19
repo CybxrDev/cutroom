@@ -28,7 +28,8 @@ const LOOK = {
  * what: { title, text, author, image, kind: paper|comment|screen|accent|wood, width, ratio (width / height), frame }.
  * highlight(phrase, { at, for }) sweeps a marker under words of the text.
  */
-export async function card(world, { title = "", text = "", author = "", image, kind = "paper", width = 2, ratio, frame = kind === "screen" ? "bezel" : "edge", align, letters, margin = 0 } = {}) {
+export async function card(world, { title = "", text = "", author = "", image, kind = "paper", width = 2, ratio, frame = kind === "screen" ? "bezel" : "edge", align, letters, margin = 0, clear = [0, 0] } = {}) {
+  // clear: shares of the height kept free of words at the top and the bottom.
   // letters: height of the text in the world. margin: share of the width kept free on each side.
   const s = world.style, c = LOOK[kind]?.(s); if (!c) throw new Error(`There is no kind of card "${kind}". Available: ${Object.keys(LOOK).join(", ")}.`);
   const heading = (px) => `${s.fonts.heading.weight} ${px}px "${s.fonts.heading.family}", system-ui`, body = (px) => `${Math.max(500, s.fonts.body.weight)} ${px}px "${s.fonts.body.family}", system-ui`;
@@ -41,7 +42,7 @@ export async function card(world, { title = "", text = "", author = "", image, k
     g.clearRect(0, 0, X, Y); g.save(); g.beginPath(); g.roundRect(0, 0, X, Y, r); g.clip(); g.fillStyle = c.bg; g.fillRect(0, 0, X, Y);
     if (kind === "wood") for (let y = 0; y < Y; y += 16) for (let x = 0; x < X; x += 16) { const n = Math.sin(x * 12.99 + y * 78.2) * 43758.5; g.fillStyle = `rgba(60,34,12,${.04 + .1 * (n - Math.floor(n))})`; g.fillRect(x, y, 16 * 3, 16); }
     if (kind === "screen" && !img) { const q = g.createRadialGradient(X * .5, Y * .25, 0, X * .5, Y * .4, X * .75); q.addColorStop(0, "rgba(255,255,255,.13)"); q.addColorStop(1, "rgba(255,255,255,0)"); g.fillStyle = q; g.fillRect(0, 0, X, Y); }
-    let top = Math.min(pad, 96) * .85, bottom = Y - top;
+    let top = Math.min(pad, 96) * .85, bottom = Math.min(Y - top, Y * (1 - clear[1])); top = Math.max(top, Y * clear[0]);
     if (img) { const only = !words && !author, w = only ? X : X, h = only ? Y : Math.min(Y * .56, X * img.naturalHeight / img.naturalWidth), k = Math.max(w / img.naturalWidth, h / img.naturalHeight), iw = img.naturalWidth * k, ih = img.naturalHeight * k; g.save(); g.beginPath(); g.rect(0, 0, w, h); g.clip(); g.imageSmoothingQuality = "high"; g.drawImage(img, (w - iw) / 2, (h - ih) / 2, iw, ih); g.restore(); if (!only) top = h + pad * .6; }
     if (author) { g.fillStyle = c.mark; g.beginPath(); g.roundRect(pad, top, 72, 72, 24); g.fill(); g.fillStyle = lightness(c.mark) > .55 ? "#15161a" : "#ffffff"; g.font = heading(42); g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(author.replace(/^@/, "").slice(0, 1).toUpperCase(), pad + 36, top + 39); g.textAlign = "left"; g.fillStyle = c.soft; g.font = body(40); g.fillText(author, pad + 96, top + 39, X - pad * 2 - 96); top += 108; }
     const side = align ?? (kind === "comment" || author || (text && !title && kind === "paper" && String(text).length > 40) ? "left" : "center"), x = side === "left" ? pad : X / 2; g.textAlign = side; g.textBaseline = "alphabetic";

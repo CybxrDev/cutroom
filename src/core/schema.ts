@@ -48,7 +48,9 @@ export const Layout = z.discriminatedUnion("type", [
     focus: z.union([z.literal("auto"), z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) })]).default("auto") }),
   /** Two sources stacked, or side by side in landscape. Crops are regions of each source. */
   z.object({ type: z.literal("split"), ratio: z.number().min(0.2).max(0.8).default(0.5), primaryCrop: Rect.optional(), secondaryCrop: Rect.optional() }),
-  z.object({ type: z.literal("pip"), rect: Rect, primaryCrop: Rect.optional(), secondaryCrop: Rect.optional(), radius: z.number().min(0).max(0.5).default(0.08) }),
+  z.object({ type: z.literal("pip"), rect: Rect, primaryCrop: Rect.optional(), secondaryCrop: Rect.optional(), radius: z.number().min(0).max(0.5).default(0.08),
+    /** Light ring around the inset, as a part of its shorter side. A round inset (radius 0.5) is also framed close on the face. */
+    border: z.number().min(0).max(0.1).optional() }),
 ]);
 
 export const Clip = z.object({
@@ -61,7 +63,8 @@ export const Clip = z.object({
   /** Second picture for split and pip. Omit mediaId to reuse this clip's media. */
   secondary: z.object({ mediaId: id.optional(), in: seconds.optional(), volume: z.number().min(0).max(4).default(0) }).optional(),
   zoom: z.object({ from: z.number().min(1).max(4), to: z.number().min(1).max(4), ease: z.enum(["linear", "smooth", "snap"]).default("smooth") }).optional(),
-  transitionIn: z.object({ type: z.enum(["fade", "slide", "wipe", "zoom", "flash"]), duration: z.number().min(0.05).max(2) }).optional(),
+  transitionIn: z.object({ /** "move" carries a speaker from the full frame to their inset or back; between other clips it is a fade. */
+    type: z.enum(["fade", "slide", "wipe", "zoom", "flash", "whip", "blur", "move"]), duration: z.number().min(0.05).max(2) }).optional(),
 }).refine((c) => c.out > c.in, { message: "clip out must be after in", path: ["out"] });
 
 export const Anchor = z.union([
@@ -91,12 +94,15 @@ export const Overlay = z.discriminatedUnion("type", [
 
 export const Captions = z.object({
   enabled: z.boolean().default(true), preset: id.default("bold-pop"),
-  position: z.enum(["top", "middle", "lower"]).default("lower"),
+  /** upper: below the top, over the chest of a standing figure or above a face; top: at the edge of the safe area. */
+  position: z.enum(["top", "upper", "middle", "lower"]).default("lower"),
   maxWords: z.number().int().min(1).max(12).default(4),
   hideFillers: z.boolean().default(true),
   emphasize: z.array(z.string()).default([]),
   /** Word id, qualified as mediaId:wordId, to corrected text. */
   corrections: z.record(z.string(), z.string()).default({}),
+  /** Word id, qualified as mediaId:wordId, or a plain word, to its meaning, which the style turns into a colour. "none" undoes a colour the style would choose. */
+  tones: z.record(z.string(), z.enum(["good", "bad", "name", "none"])).optional(),
 });
 
 export const Audio = z.object({

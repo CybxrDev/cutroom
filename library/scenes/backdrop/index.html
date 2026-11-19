@@ -1,0 +1,101 @@
+<style>
+  /* Opaque, and different in every frame: data-loop below lets the renderer take fast pictures of it. */
+  body { background: var(--color-bg); }
+  #sky, #sky > * { position: absolute; }
+  #sky { inset: 0; overflow: hidden; }
+  .light { width: 0; height: 0; } .light > div { position: absolute; border-radius: 50%; }
+  /* Fine grain keeps dark gradients from showing bands after compression. */
+  .grain { inset: 0; opacity: .07; mix-blend-mode: overlay; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 1.4 0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E"); }
+</style>
+<div id="sky"></div>
+<script>
+  document.documentElement.dataset.loop = "";
+  const TAU = Math.PI * 2, sky = document.getElementById("sky"), moves = [];
+  let W, H, S, D;
+  const add = (css, parent = sky) => { const el = document.createElement("div"); el.style.cssText = css; parent.append(el); return el; };
+  const mixed = (a, b, share) => `color-mix(in oklab, ${a} ${share}%, ${b})`, clear = (c, share) => `color-mix(in srgb, ${c} ${share}%, transparent)`;
+  const BG = "var(--color-bg)", ACCENT = "var(--color-accent)", TEXT = "var(--color-text)", SURFACE = "var(--color-surface)";
+  /** A soft light of radius r that wanders around (x, y), all in parts of the frame. Whole turns only, so the loop closes. */
+  function light(color, x, y, r, { dx = .1, dy = .08, turns = 1, phase = 0, strength = 100, flat = 1 } = {}) {
+    const R = r * Math.max(W, H), el = add(`left:0;top:0;width:${2 * R}px;height:${2 * R * flat}px;background:radial-gradient(closest-side,${clear(color, strength)},${clear(color, strength * .55)} 35%,${clear(color, strength * .16)} 68%,transparent)`);
+    moves.push((u) => { const a = TAU * (u * turns + phase); el.style.transform = `translate(${(x + dx * Math.cos(a)) * W - R}px,${(y + dy * Math.sin(a)) * H - R * flat}px)`; });
+    return el;
+  }
+  /** A repeating picture that moves by whole tiles in one loop. */
+  function tiles(svg, size, { x = 0, y = 0, css = "" } = {}) {
+    const el = add(`left:${-size}px;top:${-size}px;width:${W + 2 * size}px;height:${H + 2 * size}px;background:url("data:image/svg+xml,${encodeURIComponent(svg)}") 0 0/${size}px ${size}px;${css}`);
+    if (x || y) moves.push((u) => { el.style.transform = `translate(${(u * x % 1) * size}px,${(u * y % 1) * size}px)`; });
+    return el;
+  }
+  const svg = (inside, view = 100) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${view} ${view}">${inside}</svg>`;
+
+  const LOOKS = {
+    glow(c) {
+      add(`inset:0;position:absolute;background:linear-gradient(160deg,${mixed(SURFACE, BG, 100)},${BG} 62%)`);
+      // A dark yellow is olive, so the light leans towards red, and its opposite answers from the other corner.
+      const warm = `oklch(from ${c.accent} .66 .17 calc(h - 38))`, cool = `oklch(from ${c.accent} .5 .16 calc(h + 185))`;
+      light(warm, .12, .1, .6, { strength: 46, dx: .14, dy: .06 }); light(cool, .98, .74, .64, { strength: 50, phase: .5, dx: .1 }); light(warm, .3, 1.06, .36, { strength: 24, turns: -1 });
+      // Broad slanted bands of light, as from a window.
+      const bands = add(`left:-30%;top:-30%;width:160%;height:160%;background:repeating-linear-gradient(115deg,transparent 0 ${S * .28}px,${clear(c.text, 3.5)} ${S * .3}px ${S * .5}px,transparent ${S * .52}px ${S * .8}px)`), step = S * .8 / Math.sin(65 * Math.PI / 180);
+      moves.push((u) => { bands.style.transform = `translateX(${u * step}px)`; });
+    },
+    blueprint(c) {
+      add(`inset:0;position:absolute;background:linear-gradient(168deg,${mixed(c.accent, BG, 30)} -8%,${BG} 46%,${mixed("#000420", BG, 72)} 108%)`);
+      light(c.accent, .24, .1, .62, { strength: 46, dx: .16, dy: .05 }); light(c.accent, .86, .34, .4, { strength: 20, phase: .4, dx: .1, dy: .12 });
+      for (const [x, w, k] of [[.7, .16, 13], [.93, .09, 17], [.12, .1, 9]]) { const beam = add(`left:0;top:-10%;width:${W * w}px;height:120%;background:linear-gradient(90deg,transparent,${clear(c.accent, k)} 45%,${clear(c.accent, k * .7)} 55%,transparent)`); moves.push((u) => { beam.style.transform = `translateX(${(x + .06 * Math.sin(TAU * (u + x))) * W}px) skewX(-5deg)`; }); }
+      const cell = S / 9, grid = tiles(svg(`<path d="M0 .5H100M.5 0V100" stroke="#cfe2ff" stroke-width="1.1" fill="none" opacity=".34"/>`), cell, { css: `mask-image:radial-gradient(circle at var(--mx) var(--my),#000 0,#0009 22%,#0002 48%,#0001 100%)` });
+      grid.style.left = `${W / 2 % cell - cell}px`; grid.style.top = `${H / 2 % cell - cell}px`;
+      moves.push((u) => { grid.style.setProperty("--mx", `${50 + 30 * Math.cos(TAU * u)}%`); grid.style.setProperty("--my", `${46 + 26 * Math.sin(TAU * u)}%`); });
+    },
+    night(c) {
+      add(`inset:0;position:absolute;background:radial-gradient(120% 80% at 50% 112%,${mixed(c.accent, BG, 26)},${BG} 60%)`);
+      light(c.accent, .5, 1, .55, { strength: 26, dx: .16, dy: .03 }); light(c.text, .5, -.05, .5, { strength: 7, turns: -1 });
+      for (let i = 0; i < 46; i++) { const x = Math.random(), y = Math.random(), k = Math.random(), s = S * (.004 + .008 * k), dot = add(`left:${x * W}px;top:0;width:${s}px;height:${s}px;background:${i % 5 ? c.text : c.accent}`), turns = 1 + (i % 2); moves.push((u) => { const p = (y + 1 - u * turns % 1) % 1; dot.style.transform = `translate(${Math.sin(TAU * (u + k)) * S * .02}px,${p * H}px)`; dot.style.opacity = .5 * Math.sin(Math.PI * p) * (.4 + .6 * k); }); }
+    },
+    pixels(c) {
+      add(`inset:0;position:absolute;background:linear-gradient(${mixed(SURFACE, BG, 100)},${BG} 55%,${mixed(c.accent, BG, 24)})`);
+      const cell = Math.ceil(S / 14), square = (o, x, y, s = 1) => `<rect x="${x}" y="${y}" width="${s}" height="${s}" fill="${c.text}" opacity="${o}"/>`;
+      tiles(svg(square(.05, 0, 0) + square(.05, 2, 2) + square(.03, 1, 3) + square(.035, 3, 1), 4), cell * 4, { x: 1, y: -1 });
+      const cols = Math.ceil(W / cell);
+      // A row of blocks at the bottom that rises and falls like a level meter.
+      for (let i = 0; i < cols; i++) { const bar = add(`left:${i * cell}px;top:${H}px;width:${cell - 2}px;height:${H * .3}px;background:repeating-linear-gradient(${clear(c.accent, 30)} 0 ${cell - 2}px,transparent ${cell - 2}px ${cell}px)`), a = Math.random(), n = 1 + i % 3; moves.push((u) => { bar.style.transform = `translateY(${-cell * Math.round(1.2 + 2.2 * (1 + Math.sin(TAU * (u * n + a))) * (.5 + a / 2))}px)`; }); }
+      for (let i = 0; i < 16; i++) { const s = cell * (i % 3 ? .35 : .6), star = add(`left:${Math.round(Math.random() * cols) * cell}px;top:${Math.round(Math.random() * H * .8 / cell) * cell}px;width:${s}px;height:${s}px;background:${i % 4 ? c.text : c.accent}`), a = Math.random(); moves.push((u) => { star.style.opacity = (u * 3 + a) % 1 < .5 ? .5 : .12; }); }
+    },
+    rays(c) {
+      add(`inset:0;position:absolute;background:${BG}`);
+      const R = Math.hypot(W, H) * .75, wheel = add(`left:${W / 2 - R}px;top:${H * .46 - R}px;width:${2 * R}px;height:${2 * R}px;background:repeating-conic-gradient(${clear(c.accent, 17)} 0 9deg,transparent 9deg 22.5deg)`);
+      moves.push((u) => { wheel.style.transform = `rotate(${u * 45}deg)`; });
+      light("#000000", .5, .46, .36, { strength: 86, dx: 0, dy: 0 }); light(c.accent, .5, 1.05, .5, { strength: 26, dx: .2, dy: .02 });
+      const dots = tiles(svg(`<circle cx="50" cy="50" r="20" fill="${c.text}"/>`), S / 34, { x: 1, css: `opacity:.13;mask-image:linear-gradient(transparent 58%,#000)` }); void dots;
+    },
+    paper(c) {
+      add(`inset:0;position:absolute;background:linear-gradient(170deg,${mixed(SURFACE, BG, 100)},${BG} 70%)`);
+      light(c.text, .25, .15, .6, { strength: 15, dx: .1 }); light(c.accent, .95, 1, .5, { strength: 26, phase: .3 });
+      // Large slow circles, as printed in one ink over another.
+      for (const [x, y, r, turn, k] of [[.9, .16, .34, 1, 7], [.06, .82, .42, -1, 6], [.62, .95, .2, 1, 9]]) { const d = 2 * r * S, el = add(`left:0;top:0;width:${d}px;height:${d}px;border-radius:50%;border:${S * .05}px solid ${clear(c.text, k)}`); moves.push((u) => { const a = TAU * (u * turn + x); el.style.transform = `translate(${x * W - d / 2 + Math.cos(a) * S * .05}px,${y * H - d / 2 + Math.sin(a) * S * .05}px)`; }); }
+    },
+    blobs(c) {
+      add(`inset:0;position:absolute;background:linear-gradient(150deg,${mixed(SURFACE, BG, 100)},${BG})`);
+      const spare = c.field ?? c.accent;
+      for (const [x, y, r, color, k, n, a] of [[.02, .1, .36, c.accent, 62, 1, 0], [1, .3, .27, spare, 60, -1, .3], [.12, .95, .3, spare, 46, 1, .6], [.98, .96, .4, c.accent, 52, -1, .1]]) {
+        const d = 2 * r * S, el = add(`left:0;top:0;width:${d}px;height:${d}px;background:${mixed(color, BG, k)}`);
+        moves.push((u) => { const p = TAU * (u * n + a), q = 50 + 9 * Math.sin(p), z = 50 + 9 * Math.cos(p * 2); el.style.borderRadius = `${q}% ${100 - q}% ${z}% ${100 - z}% / ${z}% ${q}% ${100 - q}% ${100 - z}%`; el.style.transform = `translate(${x * W - d / 2 + Math.cos(p) * S * .06}px,${y * H - d / 2 + Math.sin(p) * S * .06}px) rotate(${Math.sin(p) * 20}deg)`; });
+      }
+      tiles(svg(`<circle cx="50" cy="50" r="9" fill="${c.text}"/>`), S / 12, { x: 1, y: 1, css: "opacity:.1" });
+    },
+    bench(c) {
+      add(`inset:0;position:absolute;background:linear-gradient(165deg,${mixed(SURFACE, BG, 100)},${BG} 60%)`);
+      light(c.accent, .12, .1, .52, { strength: 22, dx: .12 }); light(c.text, .9, .8, .5, { strength: 8, turns: -1 });
+      tiles(svg(`<path d="M50 42V58M42 50H58" stroke="${c.text}" stroke-width="3"/>`), S / 11, { x: 1, css: "opacity:.17" });
+      const scan = add(`left:0;top:0;width:100%;height:${H * .3}px;background:linear-gradient(transparent,${clear(c.accent, 13)} 96%,${clear(c.accent, 40)} 99%,transparent)`); moves.push((u) => { scan.style.transform = `translateY(${-H * .3 + u * H * 1.35}px)`; });
+    },
+  };
+  window.scene = {
+    mount({ props, style, duration }) {
+      W = innerWidth; H = innerHeight; S = Math.min(W, H); D = duration;
+      LOOKS[props.look](style.colors);
+      add("").className = "grain";
+    },
+    update(t) { for (const move of moves) move(t / D % 1); },
+  };
+</script>

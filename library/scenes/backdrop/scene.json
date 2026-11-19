@@ -1,0 +1,8 @@
+{
+  "description": "The moving background a style puts behind scenes that have no footage under them, and behind fitted footage. A style names its look; you do not place it yourself.",
+  "tags": ["backdrop"],
+  "duration": 6,
+  "props": {
+    "look": { "type": "choice", "options": ["glow", "blueprint", "pixels", "rays", "paper", "blobs", "bench", "night"], "default": "glow" }
+  }
+}

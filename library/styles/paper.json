@@ -10,5 +10,6 @@
   },
   "radius": 0,
   "motion": {"ease": "cubic-bezier(.25,.6,.15,1)", "pop": "cubic-bezier(.25,.6,.15,1)", "pace": 1.4},
-  "caption": {"size": 82, "case": "none", "color": "#ffffff", "active": "#ffd9a0", "stroke": "#1a1714", "strokeWidth": 12}
+  "caption": {"size": 82, "case": "none", "color": "#ffffff", "active": "#ffd9a0", "stroke": "#1a1714", "strokeWidth": 12},
+  "backdrop": {"props": {"look": "paper"}}
 }

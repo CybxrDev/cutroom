@@ -10,5 +10,6 @@
   },
   "radius": 0,
   "motion": {"ease": "steps(6, end)", "pop": "steps(5, end)", "pace": 0.75},
-  "caption": {"size": 120, "case": "none", "color": "#fff4dc", "active": "#ffcf4a", "stroke": "#1d1433", "strokeWidth": 16}
+  "caption": {"size": 120, "case": "none", "color": "#fff4dc", "active": "#ffcf4a", "stroke": "#1d1433", "strokeWidth": 16},
+  "backdrop": {"props": {"look": "pixels"}}
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { faceTrack, getProxy } from "../analyze/index.ts";
 import type { FaceTrack } from "../analyze/types.ts";
 import { FFPROBE, ffmpeg, run } from "../core/ffmpeg.ts";
@@ -13,11 +13,11 @@ import type { Span } from "../core/time.ts";
 import { captionBand, captionPages, hashOf, loadFormat, loadScene, loadStyle, resolveProps, sceneFiles, sceneFormat, sceneInput } from "../scenes/index.ts";
 import type { Scene, Surroundings } from "../scenes/index.ts";
 import { renderAudio } from "./audio.ts";
-import { WARNINGS, captureAll, startsWith } from "./capture.ts";
+import { WARNINGS, backdropCache, captureAll, startsWith } from "./capture.ts";
 import type { CaptureRequest } from "./capture.ts";
 import { probeWithProxy } from "./probe.ts";
 import type { Source } from "./probe.ts";
-import { clipView, faceBox, planSegments, rational, segmentGraph } from "./video.ts";
+import { PICTURE_LAYER, clipView, faceBox, planSegments, rational, segmentGraph } from "./video.ts";
 import type { Layer, Segment, VideoContext } from "./video.ts";
 
 export type FaceLookup = (projectId: string, mediaId: string, range: { start: number; end: number; signal?: AbortSignal }) => Promise<FaceTrack | undefined>;
@@ -64,25 +64,30 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
     else if (split && view) short(sources.get(clip.secondary?.mediaId ?? clip.mediaId)!, (clip.secondary?.in ?? clip.in) + length, "The last frame of the second picture is held.");
   }
 
-  const layers: Layer[] = [], requests: CaptureRequest[] = [], pending: { layer: number; startFrame: number; request: number }[] = [];
+  const layers: Layer[] = [], requests: CaptureRequest[] = [], pending: { layer: number; startFrame: number; request: number; whole: boolean; field: boolean; begins: number; ends: number }[] = [];
   const hidden: [number, number][] = [];
-  type Placed = { scene: Scene; given: Record<string, unknown>; startFrame: number; endFrame: number; layer: number };
+  type Placed = { scene: Scene; given: Record<string, unknown>; startFrame: number; endFrame: number; layer: number; whole?: boolean; field?: boolean };
   const scenes: Placed[] = [], pages: [number, number][] = [];
-  const addScene = async ({ scene, given, startFrame, endFrame, layer }: Placed, around?: Surroundings) => {
+  const addScene = async ({ scene, given, startFrame, endFrame, layer, whole = false, field = false }: Placed, around?: Surroundings) => {
     const props = resolveProps(scene, given), { images, key: imageKey } = await sceneFiles(scene, props, (id) => getMedia(project, id));
     const length = endFrame - startFrame, inputFor = sceneInput(style, sceneSize, props, Math.round(length / format.fps * 1000) / 1000, around);
     for (let from = 0; from < length; from += CHUNK_FRAMES) {
       let a = from, b = Math.min(length, from + CHUNK_FRAMES);
-      if (!shown(startFrame + a, startFrame + b)) continue;
-      if (o.only !== undefined) { a = o.only - startFrame; b = a + 1; }
-      pending.push({ layer, startFrame: startFrame + a, request: requests.length });
+      // A transition after the scene still shows its last frame.
+      const leaving = o.only !== undefined && b === length && layer <= PICTURE_LAYER && o.only >= endFrame && near.some((s) => s.startFrame === endFrame && s.clip.transitionIn);
+      if (!shown(startFrame + a, startFrame + b) && !leaving) continue;
+      if (o.only !== undefined) { a = leaving ? length - 1 : o.only - startFrame; b = a + 1; }
+      pending.push({ layer, startFrame: startFrame + a, request: requests.length, whole, field, begins: startFrame, ends: endFrame });
       requests.push({ scene, style, input: inputFor, images, imageKey, scale, from: a, to: b });
     }
   };
   for (const x of timeline.overlays) {
     const at = resolveAnchor(timeline, x.at, transcripts);
     if (at === undefined) { warnings.push(`Overlay "${x.id}" was left out: the clip or word it is attached to is no longer in the edit.`); continue; }
-    const startFrame = Math.round(at * format.fps), endFrame = Math.min(totalFrames, startFrame + Math.max(1, Math.round(x.duration * format.fps)));
+    const startFrame = Math.round(at * format.fps);
+    let endFrame = Math.min(totalFrames, startFrame + Math.max(1, Math.round(x.duration * format.fps)));
+    // A scene that is the picture of a clip ends with it: rounding must not leave a bare frame, or a frame of it over the next clip.
+    if (x.type === "scene" && x.layer <= PICTURE_LAYER) endFrame = spans.find((s) => Math.abs(s.endFrame - endFrame) === 1)?.endFrame ?? endFrame;
     if (startFrame >= totalFrames) { warnings.push(`Overlay "${x.id}" was left out: it starts after the end of the edit.`); continue; }
     if (x.type === "media") {
       if (!sources.get(x.mediaId)!.video) throw new Error(`Overlay "${x.id}" uses "${x.mediaId}", which has no picture.`);
@@ -96,13 +101,26 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
   if (timeline.captions.enabled && transcripts.size) {
     const scene = await loadScene(timeline.captions.preset);
     if (!scene.props.words) throw new Error(`"${scene.id}" is not a caption preset: it has no "words" prop.`);
-    for (const p of captionPages(timeline, transcripts)) {
+    for (const p of captionPages(timeline, transcripts, style.caption.meaning)) {
       const startFrame = Math.round(p.start * format.fps), endFrame = Math.min(totalFrames, Math.max(startFrame + 1, Math.round(p.end * format.fps))), mid = (startFrame + endFrame) / 2;
       if (startFrame >= totalFrames || hidden.some(([a, b]) => mid >= a && mid < b)) continue;
       pages.push([startFrame, endFrame]);
-      scenes.push({ scene, given: { words: p.words, ...(scene.props.position ? { position: timeline.captions.position } : {}) }, startFrame, endFrame, layer: CAPTION_LAYER });
+      scenes.push({ scene, given: { words: p.words, ...(scene.props.position ? { position: timeline.captions.position === "upper" && !scene.props.position.options?.includes("upper") ? "top" : timeline.captions.position } : {}) }, startFrame, endFrame, layer: CAPTION_LAYER });
     }
   }
+
+  // Clips that show nothing of their own: what lies on them is the whole picture, over the style's backdrop.
+  const empty = spans.filter((s) => { const m = project.media.find((m) => m.id === s.clip.mediaId), other = project.media.find((m) => m.id === s.clip.secondary?.mediaId); return m?.kind === "audio" && (!other || other.kind === "audio"); });
+  const covers = [...layers.flatMap((l) => l.kind === "media" && !l.overlay.rect ? [l] : []), ...scenes.filter((x) => x.scene.stage && x.given.set !== "none")];
+  const during = (x: { startFrame: number; endFrame: number }, s: { startFrame: number; endFrame: number }) => Math.min(x.endFrame, s.endFrame) - Math.max(x.startFrame, s.startFrame);
+  for (const x of scenes) {
+    if (x.layer === CAPTION_LAYER || x.scene.stage) continue;
+    const length = x.endFrame - x.startFrame, under = [...scenes.filter((y) => y !== x && y.layer !== CAPTION_LAYER && (y.layer < x.layer || y.layer === x.layer && y.startFrame < x.startFrame)), ...covers];
+    x.whole = empty.reduce((n, s) => n + Math.max(0, during(x, s)), 0) >= length - 1 && !under.some((y) => during(x, y) > Math.min(length * .3, 10));
+    // Over footage such a scene brings the backdrop with it.
+    if (!x.whole && (x.scene.backdrop || style.backdrop.everywhere && x.scene.tags.includes("full-screen"))) x.whole = x.field = true;
+  }
+  const bare = spans.filter((s) => (empty.includes(s) ? !covers.some((c) => c.startFrame <= s.startFrame && c.endFrame >= s.endFrame) : (clip => clip.layout.type === "fit" && clip.layout.background === "style" )(s.clip)) && near.includes(s));
 
   const faces = new Map<string, FaceTrack>(), lookup: FaceLookup = o.faces ?? faceTrack;
   const wanted = new Map<string, { start: number; end: number }[]>(), curious = scenes.filter((x) => x.scene.usesFace && shown(x.startFrame, x.endFrame));
@@ -140,14 +158,38 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
   for (const x of scenes) {
     const face = x.scene.usesFace && shown(x.startFrame, x.endFrame) ? faceBox(context, spans, x.startFrame, x.endFrame) : undefined;
     const captioned = x.layer !== CAPTION_LAYER && pages.some(([a, b]) => a < x.endFrame && b > x.startFrame);
-    const around = x.scene.usesFace || x.scene.usesSpeech ? { face: face ?? null, captions: captioned ? captionBand(style, sceneSize, timeline.captions.position) : null, ...(x.scene.usesSpeech && { speech: spokenIn(x) }) } : undefined;
+    const around = x.scene.usesFace || x.scene.usesSpeech || x.whole ? { face: face ?? null, captions: captioned ? captionBand(style, sceneSize, timeline.captions.position) : null, ...(x.scene.usesSpeech && { speech: spokenIn(x) }), ...(x.whole && { whole: true }) } : undefined;
     await addScene(x, around);
+  }
+  // The backdrop is drawn once as a loop, so it costs the same for a short and a long video, and nothing the next time.
+  let loop: { at: number; request: number }[] = [], loopFrames = 0;
+  const fields = scenes.filter((x) => x.field && shown(x.startFrame, x.endFrame));
+  if (bare.length || fields.length) {
+    const scene = await loadScene(style.backdrop.scene), props = resolveProps(scene, style.backdrop.props);
+    loopFrames = Math.max(1, Math.round(scene.duration * format.fps));
+    const input = sceneInput(style, sceneSize, props, loopFrames / format.fps), used = (f: number) => o.only === undefined ? [...bare, ...fields].some((s) => { const a = s.startFrame % loopFrames, n = s.endFrame - s.startFrame; return n >= loopFrames - CHUNK_FRAMES || (f + CHUNK_FRAMES > a && f < a + n) || (f + CHUNK_FRAMES > a - loopFrames && f < a - loopFrames + n); }) : true;
+    // Transitions run a little past the end of a clip, so with any of them the whole loop is drawn.
+    const all = timeline.main.some((c) => c.transitionIn);
+    for (let from = 0; from < loopFrames; from += CHUNK_FRAMES) {
+      let a = from, b = Math.min(loopFrames, from + CHUNK_FRAMES);
+      if (o.only !== undefined) { const f = o.only % loopFrames; if (f < a || f >= b) continue; a = f; b = f + 1; } else if (!all && !used(from)) continue;
+      loop.push({ at: a, request: requests.length });
+      requests.push({ scene, style, input, images: {}, imageKey: "", scale, from: a, to: b, loop: true });
+    }
   }
   /** Draws the graphics and puts every layer in stacking order. */
   const drawGraphics = async (stop = signal, onProgress?: (f: number) => void) => {
     const { captured, software } = await captureAll(requests, join(cacheDir, "overlays"), { signal: stop, onProgress });
     if (software) warnings.push("The 3D scenes were drawn without the graphics chip, because the browser could not use it here. They look the same but take several times longer.");
-    for (const p of pending) { const c = captured[p.request]!, r = requests[p.request]!; warnings.push(...c.warnings.map((w) => `Scene "${r.scene.id}" ${WARNINGS[w]}.`)); if (c.runs.some((x) => x.file)) layers.push({ kind: "scene", captured: c, layer: p.layer, startFrame: p.startFrame, endFrame: p.startFrame + r.to - r.from }); }
+    if (loop.length) {
+      const files: (string | undefined)[] = Array(loopFrames).fill(undefined), first = captured[loop[0]!.request]!;
+      for (const x of loop) { const c = captured[x.request]!; let f = x.at; for (const r of c.runs) for (let i = 0; i < r.frames; i++) files[f++] = r.file && `../${basename(c.dir)}/${r.file}`; }
+      const some = files.find((f) => f);
+      // Whatever was not needed is never shown; a neighbour stands in, so that every position has a file.
+      if (some) context.backdrop = { dir: first.dir, x: first.x, y: first.y, w: first.w, h: first.h, files: files.map((f) => f ?? some) };
+      for (const x of loop) warnings.push(...captured[x.request]!.warnings.map((w) => `The backdrop "${style.backdrop.scene}" ${WARNINGS[w]}.`));
+    }
+    for (const p of pending) { const c = captured[p.request]!, r = requests[p.request]!; warnings.push(...c.warnings.map((w) => `Scene "${r.scene.id}" ${WARNINGS[w]}.`)); if (c.runs.some((x) => x.file)) layers.push({ kind: "scene", captured: c, layer: p.layer, startFrame: p.startFrame, endFrame: p.startFrame + r.to - r.from, whole: p.whole, field: p.field, begins: p.begins, ends: p.ends }); }
     layers.sort((a, b) => a.layer - b.layer);
   };
   return { timeline, spans, sources, transcripts, layers, warnings, cacheDir, context, totalFrames, drawGraphics };
@@ -187,16 +229,16 @@ async function encodeSegment(c: VideoContext, s: Segment, codec: string[], dir: 
 }
 
 /** Removes the least recently used cache entries once the cache is too big. */
-async function pruneCache(dir: string) {
+async function pruneCache(dir: string, kinds = ["segments", "overlays"], most = CACHE_BYTES) {
   const entries: { path: string; size: number; at: number }[] = [];
-  for (const kind of ["segments", "overlays"]) for (const name of await readdir(join(dir, kind)).catch(() => [] as string[])) {
+  for (const kind of kinds) for (const name of await readdir(join(dir, kind)).catch(() => [] as string[])) {
     const path = join(dir, kind, name), s = await stat(path).catch(() => undefined);
     if (!s) continue;
     const size = s.isDirectory() ? (await Promise.all((await readdir(path)).map((f) => stat(join(path, f)).then((x) => x.size, () => 0)))).reduce((a, b) => a + b, 0) : s.size;
     entries.push({ path, size, at: s.mtimeMs });
   }
   let total = entries.reduce((n, e) => n + e.size, 0);
-  for (const e of entries.sort((a, b) => a.at - b.at)) { if (total <= CACHE_BYTES) break; await rm(e.path, { recursive: true, force: true }); total -= e.size; }
+  for (const e of entries.sort((a, b) => a.at - b.at)) { if (total <= most) break; await rm(e.path, { recursive: true, force: true }); total -= e.size; }
 }
 
 /** Renders the whole edit. Heavy: run it inside a job. Unchanged parts of earlier renders are reused. */
@@ -243,7 +285,7 @@ export async function renderTimeline(projectId: string, input: Timeline, outFile
       await ffmpeg(["-protocol_whitelist", "file", "-format_whitelist", "concat,mov", "-f", "concat", "-safe", "0", "-i", list, ...audio, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", quality === "draft" ? "128k" : "256k", "-video_track_timescale", "90000", "-movflags", "+faststart", partial], { signal });
     } finally { await rm(list, { force: true }); }
     await rename(partial, out);
-    await pruneCache(p.cacheDir);
+    await Promise.all([pruneCache(p.cacheDir), pruneCache(dirname(backdropCache()), [basename(backdropCache())], 1e9)]);
     report(1, "Done");
     return { file: out, duration: p.totalFrames / p.timeline.format.fps, warnings: [...new Set(p.warnings)] };
   } finally { await Promise.all([rm(tmp, { recursive: true, force: true }), rm(partial, { force: true })]); }

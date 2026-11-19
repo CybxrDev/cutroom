@@ -1,6 +1,6 @@
 // Runs inside every scene page, in the renderer and in Studio. Plain browser JavaScript.
 (() => {
-  let now = 0, seed = 1, scene;
+  let now = 0, seed = 1, scene, grown = 1, squeezed = 1;
   const warnings = new Set();
   // Scenes must look the same every time frame t is drawn, so the wall clock and real randomness are replaced.
   Math.random = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
@@ -55,6 +55,8 @@
     async mount(input) {
       seed = 1;
       scene = input;
+      // The whole picture does not fade away to an empty background before the cut, so its exits are never reached.
+      if (input.whole) { document.documentElement.classList.add("whole"); document.documentElement.style.setProperty("--duration", "9999s"); }
       await settle();
       await window.scene?.mount?.(input);
       await settle();
@@ -68,7 +70,8 @@
       const states = [], seen = new Map(), frames = [];
       let box = null;
       // An opaque 3D picture fills the frame and moves all the time, so there is nothing to find out by drawing it twice.
-      if (document.querySelector("canvas") && !/^rgba\(.*, 0\)$/.test(getComputedStyle(document.body).backgroundColor)) { for (let f = from; f < to; f++) frames.push(states.push(f) - 1); return { states, frames, box: [0, 0, innerWidth, innerHeight], warnings: [...warnings], opaque: true }; }
+      // A backdrop says so with data-loop on its root element.
+      if ((document.querySelector("canvas") || "loop" in document.documentElement.dataset) && !/^rgba\(.*, 0\)$/.test(getComputedStyle(document.body).backgroundColor)) { for (let f = from; f < to; f++) frames.push(states.push(f) - 1); return { states, frames, box: [0, 0, innerWidth, innerHeight], warnings: [...warnings], opaque: true }; }
       for (let f = from; f < to; f++) {
         seek(f / fps);
         const live = document.querySelector("canvas") ? f : "";
@@ -101,6 +104,42 @@
       Object.assign(el.style, { left: `${best.x}px`, top: `${best.y}px`, right: "auto", bottom: "auto", width: `${w}px`, translate: "none" });
       return { position: best.position, clear: covered(best) < 1 };
     },
+    /**
+     * Sizes and places a scene's block. `layout(room, scale)` sets its content for a height of `room` pixels; it is called again for each
+     * size tried, with --u changed on `el`. Over footage the block goes to a clear place at its normal size or a little smaller, the
+     * first of `prefer` when it can. As the whole picture it grows until it fills the space that captions and buttons leave, in the middle.
+     */
+    arrange(el, given, { position = "auto", prefer = ["top-left", "bottom-left", "top-right", "bottom-right"], sizes = [1, .85, .72], last, most = 2.6 } = {}) {
+      const { safe } = scene.format, W = innerWidth, H = innerHeight, unit = Math.min(W, H) / 1080, gap = 24 * unit, cap = scene.captions && { t: scene.captions.y * H, b: (scene.captions.y + scene.captions.h) * H };
+      let top = safe.top, floor = H - safe.bottom;
+      if (cap) { if (cap.t + cap.b > H * .9) floor = Math.min(floor, cap.t - gap); else top = Math.max(top, cap.b + gap); }
+      // Entrances move things aside at this moment, which would count as text that does not fit.
+      const layout = (...a) => { el.classList.add("measured"); try { given(...a); } finally { el.classList.remove("measured"); } };
+      const size = (scale, room) => {
+        el.style.setProperty("--u", `${unit * scale}px`); el.style.width = ""; grown = scale; squeezed = 1;
+        layout(room, scale);
+        el.style.width = `${Math.ceil(el.getBoundingClientRect().width)}px`;
+      };
+      if (scene.whole) {
+        top += gap; floor -= gap;
+        // Text that had to shrink to fit its box would only get more padding from a larger size.
+        const room = floor - top; let best = 1;
+        for (let k = most; k >= .55; k = Math.round((k - .1) * 100) / 100) { size(k, room); if (el.offsetHeight <= room && squeezed > .9) { best = k; break; } if (k <= 1 && el.offsetHeight <= room) { best = k; break; } }
+        size(best, room);
+        Object.assign(el.style, { left: `${(safe.left + W - safe.right - el.offsetWidth) / 2}px`, top: `${top + (room - el.offsetHeight) * .46}px`, right: "auto", bottom: "auto", translate: "none" });
+        grown = 1; return;
+      }
+      const room = floor - top;
+      if (position === "auto") {
+        let clear = false;
+        for (const k of sizes) { size(k, room); clear = window.cutroom.place(el, { prefer }).clear; if (clear) break; }
+        if (!clear && last) window.cutroom.place(el, { prefer: last });
+      } else {
+        size(1, room);
+        el.style.top = `${{ top, middle: top + (room - el.offsetHeight) / 2, bottom: floor - el.offsetHeight }[position]}px`;
+      }
+      grown = 1;
+    },
     /** Fills an element with a span for each word and returns them, for words that move one by one. Line breaks in the text stay. */
     words(el, text) {
       const spans = [];
@@ -115,10 +154,13 @@
     /** Shrinks an element's font until it fits. Sizes default to the space of its parent. */
     fit(el, { width = el.parentElement.clientWidth, height = Infinity, min = 12 } = {}) {
       let size = parseFloat(getComputedStyle(el).fontSize);
+      const first = size;
+      height *= Math.max(1, grown);
       for (let i = 0; i < 60 && size > min && (el.scrollWidth > width + 1 || el.scrollWidth > el.clientWidth + 1 || el.offsetHeight > height + 1); i++) {
         size = Math.max(min, size * 0.95);
         el.style.fontSize = `${size}px`;
       }
+      squeezed = Math.min(squeezed, size / first);
       return size;
     },
   }) });

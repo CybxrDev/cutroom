@@ -24,7 +24,9 @@ const at = (f: string) => join(home, f);
 const small = { width: 180, height: 320, fps: 30 };
 const make = (x: object) => Timeline.parse({ schema: 1, format: small, main: [{ id: "a", mediaId: "m", in: 0.5, out: 2.5 }], captions: { enabled: false }, ...x });
 /** Mean colour of a normalized region of a frame. */
-const pixel = async (file: string, x: number, y: number, seek = 0) => [...(await run(FFMPEG, ["-v", "error", "-ss", String(seek), "-i", file, "-frames:v", "1", "-vf", `crop=8:8:iw*${x}-4:ih*${y}-4,scale=1:1:flags=area,format=rgb24`, "-f", "rawvideo", "-"])).stdout];
+const pixel = async (file: string, x: number, y: number, seek = 0) => [...(await run(FFMPEG, ["-v", "error", ...(seek ? ["-ss", String(seek)] : []), "-i", file, "-frames:v", "1", "-vf", `crop=8:8:iw*${x}-4:ih*${y}-4,scale=1:1:flags=area,format=rgb24`, "-f", "rawvideo", "-"])).stdout];
+/** The style's moving backdrop: neither flat nor any of the plain colours of the footage. */
+const backdrop = (got: number[]) => assert.ok(got.length === 3 && Math.max(...got) < 130 && Math.max(...got) - Math.min(...got) > 3, `got ${got}, want the backdrop`);
 const near = (got: number[], want: number[], by = 14) => assert.ok(got.length === 3 && got.every((v, i) => Math.abs(v - want[i]!) <= by), `got ${got}, want ${want}`);
 
 before(async () => {
@@ -111,7 +113,7 @@ test("a voice-over clip shows its secondary, or the background, and holds the la
   await ffmpeg(["-f", "lavfi", "-i", "color=red:s=320x320:d=1:r=30", "-f", "lavfi", "-i", "color=blue:s=320x320:d=1:r=30", "-f", "lavfi", "-i", "sine=f=1500:d=2", "-filter_complex", "[0][1]concat[v]", "-map", "[v]", "-map", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", at("pic.mp4")]);
   const p = await fx.project("Voice", { voice: { path: at("voice.wav"), kind: "audio" }, pic: { path: at("pic.mp4") }, green: { path: at("green.png"), kind: "image", hasAudio: false } });
   await fx.transcript(p, "voice", [["hello", 3.2, 3.8]]);
-  const blue = [0, 0, 254], red = [254, 0, 0], ground = [16, 17, 20];
+  const blue = [0, 0, 254], red = [254, 0, 0];
   for (const layout of [{ type: "fill" }, { type: "fit" }, { type: "pip", rect: { x: 0, y: 0, w: 0.3, h: 0.3 } }, { type: "split" }]) {
     // Ten seconds of voice at double speed would outrun two seconds of picture; the last frame stays.
     const r = await renderTimeline(p, make({ main: [{ id: "a", mediaId: "voice", in: 0, out: 7.9, layout, secondary: { mediaId: "pic", in: 0.5, volume: 0.5 } }], format: { ...small, fps: 24 } }), at("vo.mp4"), { quality: "final" });
@@ -121,7 +123,7 @@ test("a voice-over clip shows its secondary, or the background, and holds the la
     assert.ok(await level(400) > -30 && await level(1500) > -40, `${layout.type}: a source is silent`);
   }
   const main = [{ id: "a", mediaId: "voice", in: 3, out: 5 }], bare = await renderStill(p, make({ main }), 1, { quality: "final" });
-  near(await pixel(bare.file, 0.5, 0.5), ground); assert.deepEqual(bare.warnings, []);
+  backdrop(await pixel(bare.file, 0.3, 0.15)); assert.deepEqual(bare.warnings, []);
   const covered = await renderStill(p, make({ main, overlays: [{ id: "g", type: "media", mediaId: "green", at: { mediaId: "voice", word: "w0" }, duration: 1 }] }), 0.5, { quality: "final" });
   near(await pixel(covered.file, 0.5, 0.5), [0, 192, 0]);
 });
@@ -155,11 +157,11 @@ test("layouts put each source where it belongs", async () => {
   const pip = await still({ type: "pip", rect: { x: 0.6, y: 0.6, w: 0.3, h: 0.2 }, primaryCrop: left, secondaryCrop: right, radius: 0.3 });
   near(await pixel(pip, 0.75, 0.7), blue); near(await pixel(pip, 0.3, 0.3), red); near(await pixel(pip, 0.605, 0.605), red, 60);
   const fit = await still({ type: "fit", background: "style" });
-  near(await pixel(fit, 0.5, 0.05), [16, 17, 20]); near(await pixel(fit, 0.25, 0.5), red);
+  backdrop(await pixel(fit, 0.3, 0.05)); near(await pixel(fit, 0.25, 0.5), red);
   // Half way: as wide as the frame, taller than the whole picture, cropped around the focus, and the background still shows.
   const between = await still({ type: "fit", background: "style", amount: 0.5, focus: { x: 0.9, y: 0.5 } }), { w: bw, h: bh } = fitSize({ width: 640, height: 640 }, 360, 640, 0.5);
   assert.deepEqual([bw, bh], [360, 500]);
-  near(await pixel(between, 0.5, 0.05), [16, 17, 20]); near(await pixel(between, 0.5, 0.16), blue); near(await pixel(fit, 0.5, 0.16), [16, 17, 20]);
+  backdrop(await pixel(between, 0.3, 0.05)); near(await pixel(between, 0.5, 0.16), blue); backdrop(await pixel(fit, 0.3, 0.16));
   near(await pixel(await still({ type: "fit", background: "style", amount: 1, focus: { x: 0.9, y: 0.5 } }), 0.5, 0.05), blue);
   near(await pixel(await still({ type: "fill", focus: { x: 0.9, y: 0.5 } }), 0.5, 0.5), blue);
   const turned = await still({ type: "fit" }, { mediaId: "turned" });
@@ -238,6 +240,45 @@ test("a separate facecam in pip supplies the captions", async () => {
   assert.deepEqual(s.warnings, []);
   const { stderr } = await ffmpeg(["-i", s.file, "-i", bare.file, "-lavfi", "crop=iw:ih/3:0:ih*0.6,format=gray[a];[1:v]crop=iw:ih/3:0:ih*0.6,format=gray[b];[a][b]psnr", "-f", "null", "-"]);
   assert.ok(Number(/average:([\d.]+)/.exec(stderr)?.[1]) < 25, "no caption is visible");
+});
+
+test("captions know what words mean, and a colour set by hand wins", async () => {
+  const say = async (words: string[], c: object = {}, meaning = true) => {
+    await fx.transcript(id, "m", words.map((w, i) => [w, 0.6 + i * 0.2, 0.75 + i * 0.2]));
+    const tr = (await (await import("../core/store.ts")).getTranscript(id, "m"))!;
+    return captionPages(make({ main: [{ id: "a", mediaId: "m", in: 0, out: 6 }], captions: { enabled: true, ...c } }), new Map([["m", { ...tr, language: "en" }]]), meaning).flatMap((p) => p.words.filter((w) => w.tone).map((w) => `${w.text} ${w.tone}`));
+  };
+  assert.deepEqual(await say(["He", "won", "$5,000", "from", "Tyler."]), ["won good", "$5,000 good", "Tyler. name"]);
+  assert.deepEqual(await say(["He", "lost", "50,000", "Robux."]), ["lost bad", "50,000 bad", "Robux. bad"]);
+  assert.deepEqual(await say(["Day", "12", "with", "Tyler."], { tones: { tyler: "none", day: "bad" } }), ["Day bad"]);
+  assert.deepEqual(await say(["He", "lost."], {}, false), []);
+  await fx.transcript(id, "m", [["hello", 1, 1.4], ["big", 1.5, 1.8], ["world.", 1.9, 2.3], ["cut", 6, 6.4]]);
+});
+test("the presenter shrinks into a ringed circle over the other picture, and whip and blur keep the frame count", async () => {
+  // Left half red, right half blue: the circle is cut from the speaker's middle, so both show in it.
+  const pip = { type: "pip", rect: { x: 0.6, y: 0.7, w: 0.32, h: 0.18 }, radius: 0.5, border: 0.05 };
+  const t = make({ main: [{ id: "a", mediaId: "rb", in: 0, out: 1 }, { id: "b", mediaId: "green", in: 0, out: 1, layout: pip, secondary: { mediaId: "rb", in: 1, volume: 0 }, transitionIn: { type: "move", duration: 0.6 } },
+    { id: "c", mediaId: "rb", in: 0, out: 0.8, transitionIn: { type: "whip", duration: 0.3 } }, { id: "d", mediaId: "green", in: 0, out: 0.8, transitionIn: { type: "blur", duration: 0.4 } }] });
+  const r = await renderTimeline(id, t, at("move.mp4")), d = await fx.detect(r.file);
+  assert.equal(d.pts.length, Math.round(3.6 * 30));
+  near(await pixel(r.file, 0.1, 0.1, 1.9), [0, 192, 0], 24);
+  const corner = await pixel(r.file, 0.62, 0.705, 1.9); near(corner, [0, 192, 0], 30);
+  const [left, , right] = [await pixel(r.file, 0.68, 0.79, 1.9), 0, await pixel(r.file, 0.84, 0.79, 1.9)];
+  assert.ok(left[0]! > 180 && left[2]! < 90, `left ${left}`); assert.ok(right[2]! > 180 && right[0]! < 90, `right ${right}`);
+  // Halfway the speaker is still large, with no gap between the picture and its shape.
+  const mid = await pixel(r.file, 0.5, 0.5, 1.2); assert.ok(mid[1]! < 120, `middle ${mid}`);
+  near(await pixel(r.file, 0.5, 0.5, 3.5), [0, 192, 0], 24);
+});
+test("a scene with nothing behind it fills the frame, on a backdrop that moves", async () => {
+  const main = [{ id: "a", mediaId: "music", in: 0, out: 2.4 }], overlay = (scene: string, props: object) => [{ id: "o", type: "scene", scene, props, at: { t: 0 }, duration: 2.4, layer: 0 }];
+  const r = await renderTimeline(id, make({ style: "blueprint", main, overlays: overlay("statement", { text: "Two hours beat *seven days*" }) }), at("whole.mp4"));
+  assert.deepEqual(r.warnings, []);
+  const top = await pixel(r.file, 0.05, 0.03, 0.3), later = await pixel(r.file, 0.05, 0.03, 2.2); assert.ok(top[2]! > 90 && top[2]! > top[0]! + 40, `backdrop ${top}`);
+  assert.notDeepEqual(top, later);
+  // Over footage the same scene brings the backdrop with it, and takes it away again.
+  const over = await renderTimeline(id, make({ style: "blueprint", main: [{ id: "a", mediaId: "green", in: 0, out: 3 }], overlays: [{ ...overlay("statement", { text: "Hi" })[0], at: { t: 0.5 }, duration: 1.5 }] }), at("over.mp4"));
+  near(await pixel(over.file, 0.05, 0.03, 0.2), [0, 192, 0], 24); const during = await pixel(over.file, 0.05, 0.03, 1.2); assert.ok(during[2]! > 90 && during[1]! < 140, `during ${during}`);
+  near(await pixel(over.file, 0.05, 0.03, 2.6), [0, 192, 0], 24);
 });
 
 test("face tracking holds still, follows real movement and jumps at cuts", () => {

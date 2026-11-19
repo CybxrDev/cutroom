@@ -2,13 +2,14 @@ import { chromium } from "playwright-core";
 import type { Browser, CDPSession, Page } from "playwright-core";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
+import { home } from "../core/paths.ts";
 import { RUNTIME_SOURCE, hashOf, sceneAsset, scenePage } from "../scenes/index.ts";
 import type { Scene, SceneInput, Style } from "../scenes/index.ts";
 
 /** Local frames [from, to) of one scene instance. */
-export type CaptureRequest = { scene: Scene; style: Style; input: SceneInput; images: Record<string, string>; imageKey: string; scale: number; from: number; to: number };
+export type CaptureRequest = { scene: Scene; style: Style; input: SceneInput; images: Record<string, string>; imageKey: string; scale: number; from: number; to: number; /** A backdrop: every frame differs and fills the picture. */ loop?: boolean };
 /** runs: consecutive frames sharing one picture; file is undefined when nothing is visible. Position and size are output pixels. */
 export type Captured = { dir: string; x: number; y: number; w: number; h: number; runs: { file?: string; frames: number }[]; warnings: Warning[] };
 
@@ -90,6 +91,11 @@ export async function isSoftware(browser: Browser): Promise<boolean> {
   } catch { return true; } finally { await cdp.detach().catch(() => {}); }
 }
 
+/** 3D scenes, and backdrops: large soft lights over the whole frame, which the processor needs five times as long for. */
+const onChip = (r: CaptureRequest) => Boolean(r.scene.stage || r.loop);
+/** Backdrops depend on the style and format only, so all projects share them. */
+export const backdropCache = () => join(home(), "cache", "backdrops");
+
 const withTimeout = <T>(work: Promise<T>, what: string): Promise<T> => {
   let timer: NodeJS.Timeout;
   return Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} took longer than ${STEP_MS / 1000}s. Check it for an endless loop.`)), STEP_MS); })]).finally(() => clearTimeout(timer));
@@ -97,7 +103,7 @@ const withTimeout = <T>(work: Promise<T>, what: string): Promise<T> => {
 
 async function openScene(browser: Browser, r: CaptureRequest) {
   const { width, height } = r.input.format;
-  const context = await browser.newContext({ viewport: { width, height }, ...(r.scene.stage && { deviceScaleFactor: r.scale }), serviceWorkers: "block", acceptDownloads: false });
+  const context = await browser.newContext({ viewport: { width, height }, ...(onChip(r) && { deviceScaleFactor: r.scale }), serviceWorkers: "block", acceptDownloads: false });
   const errors: string[] = [], html = await scenePage(r.scene, r.input);
   await context.routeWebSocket(/.*/, (ws) => { ws.close(); });
   await context.route("**/*", async (route) => {
@@ -138,9 +144,9 @@ async function captureOne(browser: Browser, r: CaptureRequest, dir: string, onFr
     const [l, t, right, bottom] = scan.box ?? [0, 0, 4, 4];
     const x = Math.floor(Math.min(width - 4, Math.max(0, l)) / 4) * 4, y = Math.floor(Math.min(height - 4, Math.max(0, t)) / 4) * 4;
     const w = Math.max(4, Math.ceil((Math.min(width, right) - x) / 4) * 4), h = Math.max(4, Math.ceil((Math.min(height, bottom) - y) / 4) * 4);
-    const files: string[] = [], opaque = Boolean(r.scene.stage) && scan.opaque;
+    const files: string[] = [], opaque = Boolean(r.scene.stage || r.loop) && scan.opaque;
     for (const [i, frame] of scan.states.entries()) {
-      const picture = await withTimeout(shoot(page, cdp, frame / fps, { x, y, width: w, height: h, scale: r.scene.stage ? 1 : r.scale }, opaque), name);
+      const picture = await withTimeout(shoot(page, cdp, frame / fps, { x, y, width: w, height: h, scale: onChip(r) ? 1 : r.scale }, opaque), name);
       files.push(`${i}.${opaque ? "jpg" : "png"}`);
       await writeFile(join(dir, files.at(-1)!), picture);
       onFrame();
@@ -161,16 +167,16 @@ export async function captureAll(requests: CaptureRequest[], cacheDir: string, o
   const total = requests.reduce((n, r) => n + r.to - r.from, 0) || 1;
   let done = 0, drawn = 0;
   for (const [index, r] of requests.entries()) {
-    const dir = join(cacheDir, hashOf(RUNTIME_SOURCE, r.scene.hash, JSON.stringify(r.input), r.imageKey, `${r.scale} ${r.from} ${r.to}`));
+    const dir = join(r.loop ? backdropCache() : cacheDir, hashOf(RUNTIME_SOURCE, r.scene.hash, JSON.stringify(r.input), r.imageKey, `${r.scale} ${r.from} ${r.to}`));
     const saved = await readCaptured(dir, r.to - r.from);
     if (saved) { captured[index] = saved; const now = new Date(); await utimes(dir, now, now); done += r.to - r.from; } else todo.push({ index, r, dir });
   }
   let software = false;
   // One browser after the other: 3D scenes use another way of drawing, and the memory of the first is free again.
   for (const stage of [false, true]) {
-    const some = todo.filter((x) => Boolean(x.r.scene.stage) === stage); if (!some.length) continue;
+    const some = todo.filter((x) => onChip(x.r) === stage); if (!some.length) continue;
     const browser = await launch(stage);
-    if (stage) software = await isSoftware(browser);
+    if (some.some((x) => x.r.scene.stage)) software = await isSoftware(browser);
     await drawAll(browser, some, stage ? STAGES : PAGES);
   }
   return { captured, drawn, software };
@@ -183,7 +189,7 @@ export async function captureAll(requests: CaptureRequest[], cacheDir: string, o
     const work = async () => {
       for (let job; (job = todo.shift());) {
         o.signal?.throwIfAborted();
-        const tmp = join(cacheDir, `.${randomUUID()}`);
+        const tmp = join(dirname(job.dir), `.${randomUUID()}`);
         await mkdir(tmp, { recursive: true });
         try {
           const c = await captureOne(browser, job.r, tmp, () => { drawn++; });

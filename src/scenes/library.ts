@@ -19,6 +19,8 @@ export const SceneInfo = z.strictObject({
   captions: z.enum(["show", "hide"]).default("show"),
   /** True for 3D scenes: the page may import "stage" and "three", and is drawn on the graphics processor. */
   stage: z.boolean().optional(),
+  /** A full-frame scene that stands on the style's moving backdrop, also when it is laid over footage. It draws no background of its own. */
+  backdrop: z.boolean().optional(),
 });
 const Font = z.object({
   family: z.string(), weight: z.number().default(400),
@@ -38,8 +40,18 @@ export const StyleInfo = z.strictObject({
   }).prefault({}),
   caption: z.object({
     size: z.number().default(88), case: z.enum(["upper", "none"]).default("upper"),
+    /** Colours for words by meaning: gains and money, losses and danger, names and brands. */
+    tones: z.object({ good: color.default("#3ddc62"), bad: color.default("#ff4040"), name: color.default("#3fa2ff") }).prefault({}),
+    /** Finds such words by itself: amounts, common words for loss, and names. For English. */
+    meaning: z.boolean().default(false),
     color: color.default("#ffffff"), active: color.default("#ffdd33"), stroke: color.default("#000000"), strokeWidth: z.number().default(14),
   }).prefault({}),
+  /** The moving picture behind scenes that have no footage under them, and behind fitted footage: a scene drawn as a loop of its own duration. */
+  backdrop: z.object({ scene: z.string().default("backdrop"), props: z.record(z.string(), z.unknown()).default({}),
+    /** Full-screen cards over footage show it too, and fitted footage sits on it instead of on a blurred copy of itself, unless the edit says otherwise. */
+    everywhere: z.boolean().default(false) }).prefault({}),
+  /** Captions that belong to the look. They go before what the format suggests. */
+  captions: z.object({ preset: z.string(), position: z.enum(["top", "upper", "middle", "lower"]), maxWords: z.number().int() }).partial().optional(),
 });
 export const FormatInfo = z.strictObject({
   id: z.string(), description: z.string().default(""),
@@ -47,7 +59,7 @@ export const FormatInfo = z.strictObject({
   duration: z.object({ min: z.number(), max: z.number() }),
   /** Fractions of the frame that platform buttons and text may cover. */
   safe: z.object({ top: z.number(), right: z.number(), bottom: z.number(), left: z.number() }),
-  captions: z.object({ preset: z.string(), position: z.enum(["top", "middle", "lower"]), maxWords: z.number().int() }).partial().default({}),
+  captions: z.object({ preset: z.string(), position: z.enum(["top", "upper", "middle", "lower"]), maxWords: z.number().int() }).partial().default({}),
   /** Advice for the editing agent. */
   pacing: z.array(z.string()).default([]),
 });
@@ -103,7 +115,7 @@ export async function loadScene(id: string): Promise<Scene> {
   const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort();
   const parts = await Promise.all(files.map(async (f) => [relative(dir, f), await readFile(f)]));
   const code = parts.filter(([name]) => /\.(html|m?js)$/.test(String(name))).map(([, body]) => String(body)).join("\n");
-  return { ...value, dir, hash: hashOf(...parts.flat(), ...(value.stage ? [await stageHash()] : [])), usesFace: !value.stage && /cutroom\.place|(?<!font-)\bface\b/.test(code), usesSpeech: Boolean(value.stage) || /\bspeech\b/.test(code) };
+  return { ...value, dir, hash: hashOf(...parts.flat(), ...(value.stage ? [await stageHash()] : [])), usesFace: !value.stage && /cutroom\.(place|arrange)|(?<!font-)\bface\b/.test(code), usesSpeech: Boolean(value.stage) || /\bspeech\b/.test(code) };
 }
 export async function loadStyle(id: string): Promise<Style> {
   const { raw, value } = await load("styles", id, StyleInfo);
