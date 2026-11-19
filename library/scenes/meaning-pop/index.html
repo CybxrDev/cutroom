@@ -1,8 +1,8 @@
 <style>
   .page { --side: max(var(--safe-left), var(--safe-right)); position: absolute; left: var(--side); right: var(--side); }
-  .top { top: var(--safe-top); } .upper { top: max(var(--upper), calc(var(--safe-top) + var(--size) * .6)); translate: 0 -50%; } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
+  .top { top: var(--safe-top); } .upper { top: max(var(--upper), calc(var(--safe-top) + var(--size) * 1.45)); translate: 0 -50%; } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
   /* Already readable on the first frame, so the captions are never late. */
-  .line { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: .06em .3em; font: var(--weight-caption) var(--size)/1.2 var(--font-caption); letter-spacing: -.02em; animation: jump calc(.2s * var(--pace)) linear backwards; }
+  .line { box-sizing: border-box; padding: 0 4.6%; display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: .06em .3em; font: var(--weight-caption) var(--size)/1.2 var(--font-caption); letter-spacing: -.02em; animation: jump calc(.2s * var(--pace)) linear backwards; }
   .word { color: var(--fill); -webkit-text-stroke: var(--stroke-width) var(--stroke); stroke-linejoin: round; paint-order: stroke fill; text-shadow: 0 calc(7 * var(--u)) 0 var(--stroke), 0 calc(12 * var(--u)) calc(22 * var(--u)) #000a; }
   .strong { font-size: 1.14em; line-height: 1.05; }
   .good { color: var(--good); } .bad { color: var(--bad); } .name { color: var(--name); }

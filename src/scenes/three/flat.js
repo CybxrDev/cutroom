@@ -37,6 +37,13 @@ export async function card(world, { title = "", text = "", author = "", image, k
   if (!ratio) { if (img && !words) ratio = clamp(img.naturalWidth / img.naturalHeight, .5, 2.4); else if (kind === "screen") ratio = 16 / 9; else { const t = title ? fitText(scratch, title, heading, X - pad * 2, 420, set ?? 136, 1.08) : { rows: [], size: 0 }, b = text ? fitText(scratch, text, body, X - pad * 2, 900, set ?? (title ? 72 : 104), 1.3) : { rows: [], size: 0 }; ratio = clamp(X / (Math.min(pad, 96) * 1.7 + (author ? 110 : 0) + (img ? X * .5 : 0) + t.rows.length * t.size * 1.08 + (title && text ? 30 : 0) + b.rows.length * b.size * 1.3), .62, 4.2); } }
   const Y = Math.round(X / ratio), canvas = document.createElement("canvas"), g = canvas.getContext("2d"), r = frame === "bezel" ? 26 : 44; canvas.width = X; canvas.height = Y;
   const marks = []; let letter = 0, drawn;
+  // Where a phrase is in a row, and how much of it: a line break may split it.
+  const part = (rows, n, phrase) => {
+    const [before, row, after] = [n - 1, n, n + 1].map((k) => (rows[k] ?? "").toLowerCase()), i = row.indexOf(phrase), all = phrase.split(" ");
+    if (i >= 0) return [i, phrase.length];
+    for (let k = all.length - 1; k > 0; k--) { const start = all.slice(0, k).join(" "), end = all.slice(k).join(" "); if (row.endsWith(start) && after.startsWith(end)) return [row.length - start.length, start.length]; if (before.endsWith(start) && row.startsWith(end)) return [0, end.length]; }
+    return [-1, 0];
+  };
   const draw = (t) => {
     const done = marks.map((m) => Math.round(clamp((t - m.at) / m.for) * 100) / 100), key = done.join(); if (key === drawn) return; drawn = key;
     g.clearRect(0, 0, X, Y); g.save(); g.beginPath(); g.roundRect(0, 0, X, Y, r); g.clip(); g.fillStyle = c.bg; g.fillRect(0, 0, X, Y);
@@ -49,9 +56,9 @@ export async function card(world, { title = "", text = "", author = "", image, k
     const room = bottom - top, T = title ? fitText(g, title, heading, X - pad * 2, text ? room * .56 : room, set ?? (text ? kind === "screen" ? 230 : 150 : 620), 1.08) : { rows: [], size: 0 }, used = T.rows.length * T.size * 1.08 + (title && text ? 26 : 0), B = text ? fitText(g, text, body, X - pad * 2, room - used, set ?? (title ? 74 : 112), 1.3) : { rows: [], size: 0 };
     let y = top + Math.max(0, (room - used - B.rows.length * B.size * 1.3) / 2);
     letter = Math.min(T.size || 999, B.size || 999) / X;
-    g.font = heading(T.size); g.fillStyle = c.ink; for (const row of T.rows) { y += T.size * 1.08; marker(row, T.size, y - T.size * .22); g.fillStyle = c.ink; g.fillText(row, x, y - T.size * .22); }
-    if (title && text) y += 26; g.font = body(B.size); for (const row of B.rows) { y += B.size * 1.3; marker(row, B.size, y - B.size * .38); g.fillStyle = title ? c.soft : c.ink; g.fillText(row, x, y - B.size * .38); }
-    function marker(row, size, base) { for (const [n, m] of marks.entries()) { const i = row.toLowerCase().indexOf(m.phrase), k = ease.out(done[n]); if (i < 0 || !k) continue; const left = side === "left" ? pad : X / 2 - g.measureText(row).width / 2, a = left + g.measureText(row.slice(0, i)).width - 10, w = g.measureText(row.slice(i, i + m.phrase.length)).width + 20; g.fillStyle = c.mark; g.globalAlpha = kind === "comment" || kind === "screen" ? .45 : .85; g.beginPath(); g.roundRect(a, base - size * .84, w * k, size * 1.14, 12); g.fill(); g.globalAlpha = 1; } }
+    g.font = heading(T.size); g.fillStyle = c.ink; for (const [n, row] of T.rows.entries()) { y += T.size * 1.08; marker(T.rows, n, T.size, y - T.size * .22); g.fillStyle = c.ink; g.fillText(row, x, y - T.size * .22); }
+    if (title && text) y += 26; g.font = body(B.size); for (const [n, row] of B.rows.entries()) { y += B.size * 1.3; marker(B.rows, n, B.size, y - B.size * .38); g.fillStyle = title ? c.soft : c.ink; g.fillText(row, x, y - B.size * .38); }
+    function marker(rows, at, size, base) { const row = rows[at]; for (const [n, m] of marks.entries()) { const [i, long] = part(rows, at, m.phrase), k = ease.out(done[n]); if (i < 0 || !k) continue; const left = side === "left" ? pad : X / 2 - g.measureText(row).width / 2, a = left + g.measureText(row.slice(0, i)).width - 10, w = g.measureText(row.slice(i, i + long)).width + 20; g.fillStyle = c.mark; g.globalAlpha = kind === "comment" || kind === "screen" ? .45 : .85; g.beginPath(); g.roundRect(a, base - size * .84, w * k, size * 1.14, 12); g.fill(); g.globalAlpha = 1; } }
     g.restore(); map.needsUpdate = true;
   };
   const map = new THREE.CanvasTexture(canvas); Object.assign(map, { colorSpace: THREE.SRGBColorSpace, anisotropy: 16, minFilter: THREE.LinearMipmapLinearFilter, generateMipmaps: true });

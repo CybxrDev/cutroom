@@ -103,7 +103,7 @@ const withTimeout = <T>(work: Promise<T>, what: string): Promise<T> => {
 
 async function openScene(browser: Browser, r: CaptureRequest) {
   const { width, height } = r.input.format;
-  const context = await browser.newContext({ viewport: { width, height }, ...(onChip(r) && { deviceScaleFactor: r.scale }), serviceWorkers: "block", acceptDownloads: false });
+  const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: "block", acceptDownloads: false });
   const errors: string[] = [], html = await scenePage(r.scene, r.input);
   await context.routeWebSocket(/.*/, (ws) => { ws.close(); });
   await context.route("**/*", async (route) => {
@@ -113,7 +113,9 @@ async function openScene(browser: Browser, r: CaptureRequest) {
     const asset = await sceneAsset(url.pathname, r.scene, r.style, r.images);
     return asset ? route.fulfill({ body: asset.body, contentType: asset.type }) : route.abort();
   });
-  const page = await context.newPage();
+  const page = await context.newPage(), cdp = await context.newCDPSession(page);
+  // Playwright ignores scales below 1, and drafts of 3D scenes would be drawn at full size.
+  if (onChip(r)) await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: r.scale, mobile: false });
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("dialog", (d) => { d.dismiss().catch(() => {}); });
   const name = `Scene "${r.scene.id}"`;
@@ -122,7 +124,6 @@ async function openScene(browser: Browser, r: CaptureRequest) {
   check();
   await withTimeout(page.evaluate((input) => (window as any).cutroom.mount(input), r.input), `${name} mounting`).catch((e: Error) => { throw new Error(`${name} failed while mounting. Its page says: ${quoted(e.message.split("\n")[0])}`); });
   check();
-  const cdp = await context.newCDPSession(page);
   await cdp.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
   return { page, cdp, name, close: () => context.close() };
 }

@@ -8,7 +8,7 @@
       const p = input.props;
       s = await stage(input, { set: p.set, look: p.light === "auto" ? LIGHT[p.set] : p.light, setOptions: { board: false, ...(p.color && { color: p.color }) } });
       const words = [p.title, p.text].join(" ").trim().split(/\s+/).length, read = p.reactAt || Math.min(input.duration * .5, Math.max(1.1, .5 + words * .16)), tall = s.tall;
-      const card = await s.card({ text: p.text, title: p.title, author: p.author, image: p.image || undefined, kind: "comment", width: tall ? 1.25 : 2.1 }, tall ? { at: [1.55, 1.5, .5], face: -.2, enter: "pop" } : { at: [1.02, 1.42, .1], face: -.26, enter: "pop" });
+      const card = await s.card({ text: p.text, title: p.title, author: p.author, image: p.image || undefined, kind: "comment", width: tall ? 1.25 : 2.1, ...(tall && !p.image && !p.title && p.text.length <= 70 && { letters: .17 }) }, tall ? { at: [1.55, 1.5, .5], face: -.2, enter: "pop" } : { at: [1.02, 1.42, .1], face: -.26, enter: "pop" });
       const who = await s.person(p.model ? { modelFile: p.model } : p.skin ? { skinFile: p.skin } : p.character, { at: tall ? [-.25, 0, .35] : [-.85, 0, .4], face: .3 });
       const [feel, act] = REACT[p.reaction];
       if (p.highlight) card.highlight(p.highlight, { at: read * .45, for: .4 });
