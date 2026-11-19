@@ -55,6 +55,17 @@ test("seconds, clock times, text numbers, ranges in one string and words all wor
   assert.equal(said(t), "hardest bug took So this is, my level editor. The hardest bug took three Never trust");
   assert.deepEqual([t.main.at(-1)!.in, t.main.at(-1)!.out], [5, 7.5]);
 });
+test("the sound kept around words never reaches into another shot", async () => {
+  const a = words[7]!, b = words[37]!, cutFrom = async (shots: number[], clip: ClipForm) => { const e = new Editor({ ...ctx, shots: new Map([["m1", shots]]) }, blank, undefined, { punch_cuts: false }); e.insertClips(0, [clip]); const m = e.finish().main; return [m[0]!.in, m.at(-1)!.out] as const; };
+  for (const clip of [{ from: "w7", to: "w37" }, { from: "w7", to: "w37", tighten: false }, { media: "m1", from: a.start + 0.1, to: "w37" }]) {
+    const [i, o] = await cutFrom([], clip); assert.ok(i < a.start - 0.05 && o > b.end + 0.05);
+    const [i2, o2] = await cutFrom([1, a.start - 0.04, b.end + 0.04, 20], clip);
+    assert.ok(i2 > a.start - 0.04 + 0.016 && i2 <= a.start, `starts at ${i2}`); assert.ok(o2 < b.end + 0.04 - 0.016 && o2 >= b.end, `ends at ${o2}`);
+    // Changes exactly at the word's edge, or in the middle of a word, never cost more than a breath of it.
+    const [i3, o3] = await cutFrom([a.start, b.end], clip); assert.ok(i3 > a.start && i3 <= a.start + 0.0121 && o3 < b.end && o3 >= b.end - 0.0301);
+    assert.deepEqual(await cutFrom([a.start + 0.15, b.end - 0.15], clip), [i, o]);
+  }
+});
 test("mistakes in clips say what to do", async () => {
   await assert.rejects(make([{ from: "p99" }]), /Clip 1 of 1.*p0 to p5/);
   await assert.rejects(make([{ from: "p3", to: "p1" }]), /comes before/);

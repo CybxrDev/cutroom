@@ -1,6 +1,6 @@
 /** Turns the caller's simple forms into a timeline, and applies revisions to one. Nothing here writes to disk. */
 import { z } from "zod";
-import { isOutdated, refresh } from "../analyze/index.ts";
+import { getAnalysis, isOutdated, refresh } from "../analyze/index.ts";
 import type { Anchor, Clip, Media, Overlay, Project, Rect, Transcript, Word } from "../core/schema.ts";
 import { Timeline } from "../core/schema.ts";
 import { getMedia, getProject, getTranscript } from "../core/store.ts";
@@ -18,7 +18,7 @@ import { recordedTogether } from "./session.ts";
 import { oneLine, plural } from "./text.ts";
 
 type When = number | string;
-export type Context = { project: Project; transcripts: Map<string, Transcript>; /** Media whose file changed after it was transcribed. */ outdated?: string[]; /** How the user's script spells the words of a recording, by "media:word". */ spelling?: Map<string, string> };
+export type Context = { project: Project; transcripts: Map<string, Transcript>; /** Media whose file changed after it was transcribed. */ outdated?: string[]; /** How the user's script spells the words of a recording, by "media:word". */ spelling?: Map<string, string>; /** Where new shots start in each recording with speech, in source seconds. */ shots?: Map<string, number[]> };
 export async function loadContext(projectId: string): Promise<Context> {
   const transcripts = new Map<string, Transcript>();
   // A file that changed is noticed here. One that is missing or half written must not block reading the project.
@@ -26,7 +26,8 @@ export async function loadContext(projectId: string): Promise<Context> {
   const project = await getProject(projectId);
   await Promise.all(project.media.filter((m) => m.kind !== "image").map(async (m) => { const t = await getTranscript(projectId, m.id).catch(() => undefined); if (t?.words.length) transcripts.set(m.id, t); }));
   const spelling = new Map((await Promise.all([...transcripts.values()].map(async (t) => [...await getSpelling(projectId, t)].map(([w, s]) => [`${t.mediaId}:${w}`, s] as const)))).flat());
-  return { project, transcripts, spelling, outdated: [...transcripts.keys()].filter((id) => isOutdated(projectId, id)) };
+  const shots = new Map(await Promise.all([...transcripts.keys()].map(async (id) => [id, (await getAnalysis(projectId, id).catch(() => undefined))?.shots ?? []] as const)));
+  return { project, transcripts, spelling, shots, outdated: [...transcripts.keys()].filter((id) => isOutdated(projectId, id)) };
 }
 
 const PUNCH = 1.12, SHORTEST = 0.12;
@@ -67,17 +68,27 @@ export function findWords(ctx: Context, ref: string, hint?: string): Words {
   return { mediaId, words: t.words, first, last };
 }
 
-/** Sound kept before and after a cut: a little, and never into the neighbouring word. */
-const lead = (ws: Word[], i: number, pad = 0.07) => Math.max(0, ws[i]!.start - Math.min(pad, Math.max(0, ws[i]!.start - (ws[i - 1]?.end ?? 0)) / 2));
-const trail = (ws: Word[], i: number, end: number, pad = 0.1) => Math.min(end, ws[i]!.end + (ws[i + 1] ? Math.min(pad, Math.max(0, ws[i + 1]!.start - ws[i]!.end) / 2) : pad));
+/** A shot change is known to about half a frame. */
+const NEAR_SHOT = 0.025;
+/** How much of a word's edge may go so that no frame of another shot flashes by. The renderer's fades at cuts still let it be heard. */
+const shave = (w: Word, most: number) => Math.min(most, (w.end - w.start) / 4);
+/** Sound kept before and after a cut: a little, never into the neighbouring word, and never into another shot. */
+const lead = (ws: Word[], i: number, shots: number[] = [], pad = 0.07) => {
+  const w = ws[i]!, from = Math.max(0, w.start - Math.min(pad, Math.max(0, w.start - (ws[i - 1]?.end ?? 0)) / 2)), latest = w.start + shave(w, 0.012), shot = shots.findLast((s) => s <= latest);
+  return shot === undefined ? from : Math.max(from, Math.min(latest, shot + NEAR_SHOT));
+};
+const trail = (ws: Word[], i: number, end: number, shots: number[] = [], pad = 0.1) => {
+  const w = ws[i]!, to = Math.min(end, w.end + (ws[i + 1] ? Math.min(pad, Math.max(0, ws[i + 1]!.start - w.end) / 2) : pad)), earliest = w.end - shave(w, 0.03), shot = shots.find((s) => s >= earliest);
+  return shot === undefined ? to : Math.min(to, Math.max(earliest, shot - NEAR_SHOT));
+};
 
 /** Moves a cut that falls inside a word to the nearer side of it. */
 function offWord(ctx: Context, media: Media, t: number, side: "in" | "out"): number {
-  const ws = ctx.transcripts.get(media.id)?.words ?? [], i = ws.findIndex((w) => t > w.start + 0.03 && t < w.end - 0.03);
+  const ws = ctx.transcripts.get(media.id)?.words ?? [], shots = ctx.shots?.get(media.id), i = ws.findIndex((w) => t > w.start + 0.03 && t < w.end - 0.03);
   if (i < 0) return t;
   const early = t < (ws[i]!.start + ws[i]!.end) / 2;
-  if (side === "in") return early ? lead(ws, i) : ws[i + 1] ? lead(ws, i + 1) : ws[i]!.end;
-  return early ? (ws[i - 1] ? trail(ws, i - 1, media.duration) : ws[i]!.start) : trail(ws, i, media.duration);
+  if (side === "in") return early ? lead(ws, i, shots) : ws[i + 1] ? lead(ws, i + 1, shots) : ws[i]!.end;
+  return early ? (ws[i - 1] ? trail(ws, i - 1, media.duration, shots) : ws[i]!.start) : trail(ws, i, media.duration, shots);
 }
 
 /** A clip while it is being edited. `base` is the id it, or the clip it was cut from, had before the revision. */
@@ -191,11 +202,11 @@ export class Editor {
         last = b.last;
       }
       if (last < a.first || (end !== undefined && end <= a.words[a.first]!.start)) fail(`"${f.to}" comes before "${f.from}". Clips play forward; use two clips to change the order.`);
-      return { media, spoken: true, ranges: this.runs(a.words, a.first, last, media.duration, f.tighten ?? true) };
+      return { media, spoken: true, ranges: this.runs(a.words, a.first, last, media, f.tighten ?? true) };
     }
     const id = hint ?? fail(`Say which media the clip is from. Media: ${this.ctx.project.media.map((m) => `${m.id} (${oneLine(m.name, 40)})`).join(", ")}.`), media = getMedia(this.ctx.project, id);
     let start = from ?? 0, end = to ?? (f.to === undefined ? (media.kind === "image" ? start + 3 : media.duration) : undefined);
-    if (end === undefined) { const b = findWords(this.ctx, String(f.to), id); end = trail(b.words, b.last, media.duration); }
+    if (end === undefined) { const b = findWords(this.ctx, String(f.to), id); end = trail(b.words, b.last, media.duration, this.ctx.shots?.get(id)); }
     if (media.kind !== "image") {
       if (start >= media.duration) fail(`"${id}" is ${media.duration.toFixed(1)}s long, so a clip cannot start at ${start}s.`);
       start = offWord(this.ctx, media, start, "in"); end = offWord(this.ctx, media, Math.min(end, media.duration), "out");
@@ -204,25 +215,26 @@ export class Editor {
     const ws = this.ctx.transcripts.get(id)?.words;
     if (f.tighten && ws) {
       const inside = ws.map((w, i) => ({ i, mid: (w.start + w.end) / 2 })).filter((w) => w.mid > start && w.mid < end);
-      if (inside.length) return { media, spoken: true, ranges: this.runs(ws, inside[0]!.i, inside.at(-1)!.i, media.duration, true) };
+      if (inside.length) return { media, spoken: true, ranges: this.runs(ws, inside[0]!.i, inside.at(-1)!.i, media, true) };
     }
     return { media, spoken: false, ranges: [[start, end]] };
   }
   /** Splits a stretch of words at fillers and long pauses. */
-  private runs(ws: Word[], first: number, last: number, end: number, tighten: boolean): [number, number][] {
-    if (!tighten) return [[lead(ws, first), trail(ws, last, end)]];
+  private runs(ws: Word[], first: number, last: number, media: Media, tighten: boolean): [number, number][] {
+    const end = media.duration, shots = this.ctx.shots?.get(media.id);
+    if (!tighten) return [[lead(ws, first, shots), trail(ws, last, end, shots)]];
     const out: [number, number][] = [], keepIn = Math.min(0.15, Math.max(0.06, this.pause * 0.2)), keepOut = Math.min(0.2, Math.max(0.08, this.pause * 0.3));
     let from = -1;
     const kept = [...Array(last - first + 1).keys()].map((i) => i + first).filter((i) => !ws[i]!.filler);
-    if (!kept.length) return [[lead(ws, first), trail(ws, last, end)]];
+    if (!kept.length) return [[lead(ws, first, shots), trail(ws, last, end, shots)]];
     this.removed.fillers += last - first + 1 - kept.length;
     kept.forEach((i, k) => {
       if (from < 0) from = i;
       const next = kept[k + 1], long = next !== undefined && ws[next]!.start - ws[i]!.end > this.pause;
       if (next === i + 1 && !long) return;
-      out.push([lead(ws, from, keepIn), trail(ws, i, end, keepOut)]);
+      out.push([lead(ws, from, shots, keepIn), trail(ws, i, end, shots, keepOut)]);
       if (next === i + 1) this.removed.pauses++;
-      if (next !== undefined) this.removed.seconds += lead(ws, next, keepIn) - out.at(-1)![1];
+      if (next !== undefined) this.removed.seconds += lead(ws, next, shots, keepIn) - out.at(-1)![1];
       from = -1;
     });
     return out;
