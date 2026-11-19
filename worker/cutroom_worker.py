@@ -238,7 +238,8 @@ def transcribe(path, audio_file, model):
         found = []
         for w in said:
             text, end = w["word"].strip(), to_source(pieces, w["end"], True)
-            if found and w["word"][0] == "-" and len(text) > 1:  # "behind", "-the", "-scenes" is one word
+            # Written without a space, so one word: "behind", "-the", "-scenes", or "12", ",000", or "eBay", ".com", or "50", "%".
+            if found and re.match(r"-.|[,.:/'’][^\W_]|%", w["word"]):
                 found[-1]["text"] += text
                 found[-1]["end"] = end
                 continue
