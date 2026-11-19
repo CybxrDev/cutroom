@@ -15,9 +15,10 @@ import type { Scene, Surroundings } from "../scenes/index.ts";
 import { renderAudio } from "./audio.ts";
 import { WARNINGS, backdropCache, captureAll, startsWith } from "./capture.ts";
 import type { CaptureRequest } from "./capture.ts";
+import { prepareFixes, tablesDir } from "./fixes.ts";
 import { probeWithProxy } from "./probe.ts";
 import type { Source } from "./probe.ts";
-import { PICTURE_LAYER, clipView, faceBox, planSegments, rational, segmentGraph } from "./video.ts";
+import { PICTURE_LAYER, canGoBehind, clipView, faceBox, planSegments, rational, segmentGraph } from "./video.ts";
 import type { Layer, Segment, VideoContext } from "./video.ts";
 
 export type FaceLookup = (projectId: string, mediaId: string, range: { start: number; end: number; signal?: AbortSignal }) => Promise<FaceTrack | undefined>;
@@ -32,7 +33,7 @@ const CACHE_BYTES = 4e9;
 const SEGMENTS_AT_ONCE = { draft: 3, final: 2 };
 
 /** Everything the picture and sound passes need. `only` limits graphics to one output frame. */
-async function prepare(projectId: string, input: Timeline, o: RenderOptions & { scale: number; only?: number }) {
+async function prepare(projectId: string, input: Timeline, o: RenderOptions & { scale: number; only?: number; /** Hears about slow repairs of the footage. */ fixing?: (f: number, stage: string) => void }) {
   const timeline = TimelineSchema.parse(input), { format } = timeline, { signal, scale } = o, warnings: string[] = [];
   const project = await getProject(projectId), spans = clipSpans(timeline), totalFrames = spans.at(-1)!.endFrame;
   const cacheDir = renderCacheDir(projectId);
@@ -48,7 +49,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
   if (timeline.captions.enabled && !transcripts.size) warnings.push("No captions: none of the clips has a transcript yet. Analyze the media first, or turn captions off.");
 
   const ids = new Set([
-    ...near.flatMap((s) => [s.clip.mediaId, ...(s.clip.secondary?.mediaId ? [s.clip.secondary.mediaId] : [])]),
+    ...near.flatMap((s) => [s.clip.mediaId, ...(s.clip.secondary?.mediaId ? [s.clip.secondary.mediaId] : []), ...[s.clip.repair, s.clip.secondary?.repair].flatMap((r) => r?.cut?.mediaId ? [r.cut.mediaId] : [])]),
     ...timeline.overlays.flatMap((x) => x.type === "media" ? [x.mediaId] : []),
     ...(o.only === undefined ? [...timeline.audio.music.map((m) => m.mediaId), ...timeline.audio.sfx.map((s) => s.sound).filter((s) => project.media.some((m) => m.id === s))] : []),
   ]);
@@ -56,6 +57,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
   // Drafts read the analysis proxy: it seeks fast and is already upright and tone mapped.
   for (const id of ids) { const m = getMedia(project, id); sources.set(id, await probeWithProxy(m, scale < 1 && m.kind === "video" ? await getProxy(projectId, id).catch(() => undefined) : undefined, signal)); }
   for (const { clip } of near) {
+    if (clip.freeze) continue;
     const own = sources.get(clip.mediaId)!, view = clipView(sources, clip), length = clip.out - clip.in, split = clip.layout.type === "split" || clip.layout.type === "pip";
     const short = (s: Source, end: number, what: string) => { if (s.kind !== "image" && !s.loops && end > s.duration + 0.25) warnings.push(`Clip "${clip.id}" runs to ${end.toFixed(2)}s of "${s.id}", which is only ${s.duration.toFixed(2)}s long. ${what}`); };
     if (!own.video && clip.secondary && !view) warnings.push(`Clip "${clip.id}" is a voice-over, but its secondary has no picture either. The background is shown.`);
@@ -64,11 +66,11 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
     else if (split && view) short(sources.get(clip.secondary?.mediaId ?? clip.mediaId)!, (clip.secondary?.in ?? clip.in) + length, "The last frame of the second picture is held.");
   }
 
-  const layers: Layer[] = [], requests: CaptureRequest[] = [], pending: { layer: number; startFrame: number; request: number; whole: boolean; field: boolean; begins: number; ends: number }[] = [];
+  const layers: Layer[] = [], requests: CaptureRequest[] = [], pending: { layer: number; startFrame: number; request: number; whole: boolean; field: boolean; behind: boolean; begins: number; ends: number }[] = [];
   const hidden: [number, number][] = [];
-  type Placed = { scene: Scene; given: Record<string, unknown>; startFrame: number; endFrame: number; layer: number; whole?: boolean; field?: boolean };
+  type Placed = { scene: Scene; given: Record<string, unknown>; startFrame: number; endFrame: number; layer: number; behind?: boolean | undefined; whole?: boolean; field?: boolean };
   const scenes: Placed[] = [], pages: [number, number][] = [];
-  const addScene = async ({ scene, given, startFrame, endFrame, layer, whole = false, field = false }: Placed, around?: Surroundings) => {
+  const addScene = async ({ scene, given, startFrame, endFrame, layer, behind = false, whole = false, field = false }: Placed, around?: Surroundings) => {
     const props = resolveProps(scene, given), { images, key: imageKey } = await sceneFiles(scene, props, (id) => getMedia(project, id));
     const length = endFrame - startFrame, inputFor = sceneInput(style, sceneSize, props, Math.round(length / format.fps * 1000) / 1000, around);
     for (let from = 0; from < length; from += CHUNK_FRAMES) {
@@ -77,7 +79,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
       const leaving = o.only !== undefined && b === length && layer <= PICTURE_LAYER && o.only >= endFrame && near.some((s) => s.startFrame === endFrame && s.clip.transitionIn);
       if (!shown(startFrame + a, startFrame + b) && !leaving) continue;
       if (o.only !== undefined) { a = leaving ? length - 1 : o.only - startFrame; b = a + 1; }
-      pending.push({ layer, startFrame: startFrame + a, request: requests.length, whole, field, begins: startFrame, ends: endFrame });
+      pending.push({ layer, startFrame: startFrame + a, request: requests.length, whole, field, behind, begins: startFrame, ends: endFrame });
       requests.push({ scene, style, input: inputFor, images, imageKey, scale, from: a, to: b });
     }
   };
@@ -91,11 +93,11 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
     if (startFrame >= totalFrames) { warnings.push(`Overlay "${x.id}" was left out: it starts after the end of the edit.`); continue; }
     if (x.type === "media") {
       if (!sources.get(x.mediaId)!.video) throw new Error(`Overlay "${x.id}" uses "${x.mediaId}", which has no picture.`);
-      layers.push({ kind: "media", overlay: x, layer: x.layer, startFrame, endFrame });
+      layers.push({ kind: "media", overlay: x, layer: x.layer, startFrame, endFrame, ...(x.behind && { behind: true }) });
     } else {
       const scene = await loadScene(x.scene);
       if (scene.captions === "hide") hidden.push([startFrame, endFrame]);
-      scenes.push({ scene, given: x.props, startFrame, endFrame, layer: x.layer });
+      scenes.push({ scene, given: x.props, startFrame, endFrame, layer: x.layer, behind: x.behind });
     }
   }
   if (timeline.captions.enabled && transcripts.size) {
@@ -120,7 +122,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
     // Over footage such a scene brings the backdrop with it.
     if (!x.whole && (x.scene.backdrop || style.backdrop.everywhere && x.scene.tags.includes("full-screen"))) x.whole = x.field = true;
   }
-  const bare = spans.filter((s) => (empty.includes(s) ? !covers.some((c) => c.startFrame <= s.startFrame && c.endFrame >= s.endFrame) : (clip => clip.layout.type === "fit" && clip.layout.background === "style" )(s.clip)) && near.includes(s));
+  const bare = spans.filter((s) => (empty.includes(s) ? !covers.some((c) => c.startFrame <= s.startFrame && c.endFrame >= s.endFrame) : (clip => clip.layout.type === "fit" && clip.layout.background === "style" || [clip.repair, clip.secondary?.repair].some((r) => r?.cut && !r.cut.mediaId && !r.cut.color))(s.clip)) && near.includes(s));
 
   const faces = new Map<string, FaceTrack>(), lookup: FaceLookup = o.faces ?? faceTrack;
   const wanted = new Map<string, { start: number; end: number }[]>(), curious = scenes.filter((x) => x.scene.usesFace && shown(x.startFrame, x.endFrame));
@@ -151,12 +153,18 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
     }
   }
 
+  const under = [...layers, ...scenes].filter((x) => x.behind && shown(x.startFrame, x.endFrame)), fits = (s: Span) => { const v = clipView(sources, s.clip); return !!v && canGoBehind(s.clip, v.layout); };
+  if (under.length && near.some((s) => under.some((x) => x.startFrame < s.endFrame && x.endFrame > s.startFrame) && !fits(s))) warnings.push("Something meant to lie behind the person is in front in part: this works in clips whose picture fills the frame, not in split or bordered ones.");
+  const asked = near.some((s) => s.clip.repair || s.clip.secondary?.repair) || under.length > 0;
+  const fixes = asked ? await prepareFixes(project, near, sources, { behind: under.map((x) => ({ start: x.startFrame / format.fps, end: x.endFrame / format.fps })), fine: scale === 1, ...(o.only !== undefined && { at: o.only / format.fps }), signal, report: o.fixing, warnings }) : undefined;
+
   const words = scenes.some((x) => x.scene.usesSpeech) ? outputWords(timeline, transcripts) : [];
   /** What is said while a scene is up, on whole milliseconds from its start. */
-  const spokenIn = (x: Placed) => { const from = x.startFrame / format.fps, to = x.endFrame / format.fps, at = (t: number) => Math.round((t - from) * 1000) / 1000; return words.filter((w) => w.end > from && w.start < to).map((w) => ({ text: w.text.trim(), start: Math.max(0, at(w.start)), end: at(w.end) })); };
-  const context: VideoContext = { timeline, width: format.width * scale, height: format.height * scale, fps: rational(format.fps), rate: format.fps, background: `0x${style.colors.bg.slice(1)}`, sources, faces, layers };
+  const spokenIn = (x: Placed) => { const from = x.startFrame / format.fps, to = x.endFrame / format.fps, at = (t: number) => Math.round((t - from) * 1000) / 1000; return words.filter((w) => w.end > from && w.start < to).map((w) => ({ text: (timeline.captions.corrections[`${w.mediaId}:${w.id}`] ?? w.text).trim(), start: Math.max(0, at(w.start)), end: at(w.end) })); };
+  const context: VideoContext = { timeline, width: format.width * scale, height: format.height * scale, fps: rational(format.fps), rate: format.fps, ...(fixes && { fixes }), background: `0x${style.colors.bg.slice(1)}`, sources, faces, layers };
   for (const x of scenes) {
     const face = x.scene.usesFace && shown(x.startFrame, x.endFrame) ? faceBox(context, spans, x.startFrame, x.endFrame) : undefined;
+    if (x.behind && x.scene.id === "back-word" && face && face.w > 0.5) warnings.push("The person fills most of the frame, so the word behind them can hardly be read. Use a wider shot, or put the title in front.");
     const captioned = x.layer !== CAPTION_LAYER && pages.some(([a, b]) => a < x.endFrame && b > x.startFrame);
     const around = x.scene.usesFace || x.scene.usesSpeech || x.whole ? { face: face ?? null, captions: captioned ? captionBand(style, sceneSize, timeline.captions.position) : null, ...(x.scene.usesSpeech && { speech: spokenIn(x) }), ...(x.whole && { whole: true }) } : undefined;
     await addScene(x, around);
@@ -189,10 +197,10 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
       if (some) context.backdrop = { dir: first.dir, x: first.x, y: first.y, w: first.w, h: first.h, files: files.map((f) => f ?? some) };
       for (const x of loop) warnings.push(...captured[x.request]!.warnings.map((w) => `The backdrop "${style.backdrop.scene}" ${WARNINGS[w]}.`));
     }
-    for (const p of pending) { const c = captured[p.request]!, r = requests[p.request]!; warnings.push(...c.warnings.map((w) => `Scene "${r.scene.id}" ${WARNINGS[w]}.`)); if (c.runs.some((x) => x.file)) layers.push({ kind: "scene", captured: c, layer: p.layer, startFrame: p.startFrame, endFrame: p.startFrame + r.to - r.from, whole: p.whole, field: p.field, begins: p.begins, ends: p.ends }); }
+    for (const p of pending) { const c = captured[p.request]!, r = requests[p.request]!; warnings.push(...c.warnings.map((w) => `Scene "${r.scene.id}" ${WARNINGS[w]}.`)); if (c.runs.some((x) => x.file)) layers.push({ kind: "scene", captured: c, layer: p.layer, startFrame: p.startFrame, endFrame: p.startFrame + r.to - r.from, whole: p.whole, field: p.field, ...(p.behind && { behind: true }), begins: p.begins, ends: p.ends }); }
     layers.sort((a, b) => a.layer - b.layer);
   };
-  return { timeline, spans, sources, transcripts, layers, warnings, cacheDir, context, totalFrames, drawGraphics };
+  return { cwd: fixes && [...fixes.values()].some((f) => f.table) ? { cwd: tablesDir(projectId) } : {}, timeline, spans, sources, transcripts, layers, warnings, cacheDir, context, totalFrames, drawGraphics, media: new Map(project.media.map((m) => [m.id, m])) };
 }
 
 /** Half size, kept even in both directions. */
@@ -207,7 +215,8 @@ async function encoder(quality: "draft" | "final"): Promise<string[]> {
 const COLOR = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
 
 /** Encodes one segment, or returns it from the cache when nothing that affects it has changed. */
-async function encodeSegment(c: VideoContext, s: Segment, codec: string[], dir: string, tmp: string, signal?: AbortSignal): Promise<string> {
+async function encodeSegment(c: VideoContext, s: Segment, codec: string[], dir: string, tmp: string, o: { signal?: AbortSignal; cwd?: string }): Promise<string> {
+  const { signal } = o;
   const g = segmentGraph(c, s), frames = s.endFrame - s.startFrame;
   const file = join(dir, `${hashOf(JSON.stringify([g.inputs, g.filter, g.lists, g.files, codec, frames]))}.mp4`);
   if (await startsWith(file, "ftyp", 4)) { const now = new Date(); await utimes(file, now, now); return file; }
@@ -220,7 +229,7 @@ async function encodeSegment(c: VideoContext, s: Segment, codec: string[], dir: 
   try {
     const script = join(tmp, `${name}.graph`);
     await writeFile(script, g.filter);
-    await ffmpeg([...g.inputs.map((a) => a.replace(/^LIST(\d+)$/, (_, i) => lists[+i]!)), "-/filter_complex", script, "-map", "[out]", "-an", "-frames:v", String(frames), ...codec, "-bf", "0", "-g", String(Math.round(c.rate * 2)), ...COLOR, "-video_track_timescale", "90000", partial], { signal });
+    await ffmpeg([...g.inputs.map((a) => a.replace(/^LIST(\d+)$/, (_, i) => lists[+i]!)), "-/filter_complex", script, "-map", "[out]", "-an", "-frames:v", String(frames), ...codec, "-bf", "0", "-g", String(Math.round(c.rate * 2)), ...COLOR, "-video_track_timescale", "90000", partial], o);
     const { stdout } = await run(FFPROBE, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", partial], { signal });
     if (Number(stdout) !== frames) throw new Error(`Clip "${s.span.clip.id}" gave ${Number(stdout) || 0} of ${frames} frames. Its footage may be damaged near ${s.span.clip.in.toFixed(1)}s.`);
     await rename(partial, file);
@@ -243,9 +252,11 @@ async function pruneCache(dir: string, kinds = ["segments", "overlays"], most = 
 
 /** Renders the whole edit. Heavy: run it inside a job. Unchanged parts of earlier renders are reused. */
 export async function renderTimeline(projectId: string, input: Timeline, outFile: string, o: RenderOptions = {}): Promise<RenderResult> {
-  const quality = o.quality ?? "draft", { signal } = o, report = o.report ?? (() => {});
+  const quality = o.quality ?? "draft", { signal } = o;
+  let begun = 0;
+  const report = (f: number, stage?: string) => o.report?.(begun + (1 - begun) * f, stage);
   report(0, "Reading footage");
-  const p = await prepare(projectId, input, { ...o, scale: quality === "draft" ? draftScale(input.format) : 1 });
+  const p = await prepare(projectId, input, { ...o, scale: quality === "draft" ? draftScale(input.format) : 1, fixing: (f, stage) => { begun = f * 0.5; o.report?.(begun, stage); } });
   const out = resolve(outFile), segmentsDir = join(p.cacheDir, "segments"), tmp = join(p.cacheDir, `tmp-${randomUUID()}`);
   if ([...p.sources.values()].some((s) => resolve(s.soundPath) === out)) throw new Error("The output file is one of the source files. Choose another name.");
   await Promise.all([segmentsDir, tmp, dirname(out)].map((d) => mkdir(d, { recursive: true })));
@@ -256,7 +267,7 @@ export async function renderTimeline(projectId: string, input: Timeline, outFile
     const failure = new AbortController(), stop = signal ? AbortSignal.any([signal, failure.signal]) : failure.signal;
     let error: unknown;
     const guard = <T>(work: Promise<T>) => work.catch((e: unknown) => { error ??= e; failure.abort(); return undefined; });
-    const sound = guard(renderAudio({ timeline: p.timeline, spans: p.spans, sources: p.sources, transcripts: p.transcripts, layers: [...p.layers], dir: tmp, cacheDir: p.cacheDir, signal: stop, warnings: p.warnings }));
+    const sound = guard(renderAudio({ timeline: p.timeline, spans: p.spans, sources: p.sources, transcripts: p.transcripts, media: p.media, layers: [...p.layers], dir: tmp, cacheDir: p.cacheDir, signal: stop, warnings: p.warnings }));
     const picture = guard((async () => {
       report(0.02, "Drawing captions and graphics");
       await p.drawGraphics(stop, (f) => report(0.02 + f * 0.43, "Drawing captions and graphics"));
@@ -267,7 +278,7 @@ export async function renderTimeline(projectId: string, input: Timeline, outFile
         for (let i; (i = next++) < segments.length;) {
           stop.throwIfAborted();
           const s = segments[i]!;
-          files[i] = await encodeSegment(p.context, s, codec, segmentsDir, tmp, stop);
+          files[i] = await encodeSegment(p.context, s, codec, segmentsDir, tmp, { signal: stop, ...p.cwd });
           done += s.endFrame - s.startFrame;
           report(0.45 + done / p.totalFrames * 0.48, "Cutting and compositing");
         }
@@ -285,7 +296,7 @@ export async function renderTimeline(projectId: string, input: Timeline, outFile
       await ffmpeg(["-protocol_whitelist", "file", "-format_whitelist", "concat,mov", "-f", "concat", "-safe", "0", "-i", list, ...audio, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", quality === "draft" ? "128k" : "256k", "-video_track_timescale", "90000", "-movflags", "+faststart", partial], { signal });
     } finally { await rm(list, { force: true }); }
     await rename(partial, out);
-    await Promise.all([pruneCache(p.cacheDir), pruneCache(dirname(backdropCache()), [basename(backdropCache())], 1e9)]);
+    await Promise.all([pruneCache(p.cacheDir), pruneCache(p.cacheDir, ["tables"], 1e8), pruneCache(dirname(backdropCache()), [basename(backdropCache())], 1e9)]);
     report(1, "Done");
     return { file: out, duration: p.totalFrames / p.timeline.format.fps, warnings: [...new Set(p.warnings)] };
   } finally { await Promise.all([rm(tmp, { recursive: true, force: true }), rm(partial, { force: true })]); }
@@ -304,7 +315,7 @@ export async function renderStill(projectId: string, input: Timeline, t: number,
   try {
     for (const l of g.lists) { const list = join(l.dir, `${randomUUID()}.txt`); await writeFile(list, l.text); lists.push(list); }
     const filter = `${g.filter};[out]trim=start_frame=${whole.from ? frame - whole.startFrame : 0},scale=out_range=pc:out_color_matrix=bt601,format=yuvj420p[still]`;
-    await ffmpeg([...g.inputs.map((a) => a.replace(/^LIST(\d+)$/, (_, i) => lists[+i]!)), "-filter_complex", filter, "-map", "[still]", "-frames:v", "1", "-update", "1", "-q:v", "3", out], { signal: o.signal });
+    await ffmpeg([...g.inputs.map((a) => a.replace(/^LIST(\d+)$/, (_, i) => lists[+i]!)), "-filter_complex", filter, "-map", "[still]", "-frames:v", "1", "-update", "1", "-q:v", "3", out], { signal: o.signal, ...p.cwd });
   } finally { await Promise.all(lists.map((f) => rm(f, { force: true }))); }
   return { file: out, time: frame / fps, warnings: [...new Set(p.warnings)] };
 }

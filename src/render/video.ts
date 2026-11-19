@@ -5,21 +5,24 @@ import type { Span } from "../core/time.ts";
 import { SAFE_INPUT } from "../core/ffmpeg.ts";
 import { PICTURE } from "./capture.ts";
 import type { Captured } from "./capture.ts";
+import { gradeFilter } from "../repair/index.ts";
 import { num, safeFilter } from "./filter.ts";
+import { fixKey } from "./fixes.ts";
+import type { Fix } from "./fixes.ts";
 import type { Source } from "./probe.ts";
 import { cameraAt, cameraExpression, cameraPath } from "./reframe.ts";
 import type { CameraKey } from "./reframe.ts";
 
 type MediaOverlay = Extract<Overlay, { type: "media" }>;
 /** Something drawn over the main picture. Frames are output frames, end exclusive. */
-export type Layer = { layer: number; startFrame: number; endFrame: number } & ({ kind: "media"; overlay: MediaOverlay } | { kind: "scene"; captured: Captured;
+export type Layer = { layer: number; startFrame: number; endFrame: number; /** Under the person in the footage. */ behind?: boolean } & ({ kind: "media"; overlay: MediaOverlay } | { kind: "scene"; captured: Captured;
   /** Output frames of the whole scene, of which this may be a part. */ begins: number; ends: number; /** Nothing but the backdrop is under it. */ whole: boolean; /** It is over footage, and brings the backdrop with it. */ field: boolean });
 /** Scenes up to this layer are the picture of a clip, so transitions take them along. */
 export const PICTURE_LAYER = 0;
 /** The style's moving background: one picture for each frame of a loop, named from inside `dir`. */
 export type Backdrop = { dir: string; x: number; y: number; w: number; h: number; files: string[] };
 export type Segment = { startFrame: number; endFrame: number; span: Span; from?: Span | "black" };
-export type VideoContext = { timeline: Timeline; width: number; height: number; fps: string; rate: number; background: string; sources: Map<string, Source>; faces: Map<string, FaceTrack>; layers: Layer[]; backdrop?: Backdrop };
+export type VideoContext = { timeline: Timeline; width: number; height: number; fps: string; rate: number; background: string; sources: Map<string, Source>; faces: Map<string, FaceTrack>; layers: Layer[]; backdrop?: Backdrop; /** By clip id, or clip id and ":2" for its second picture. */ fixes?: Map<string, Fix> };
 /** lists: concat scripts to write beside the segment, referred to as LIST0, LIST1... in args. */
 export type SegmentGraph = { inputs: string[]; filter: string; lists: { dir: string; text: string }[]; files: string[] };
 
@@ -69,8 +72,9 @@ class Graph {
   }
   one = (from: string, filters: string) => this.add([from], filters)[0]!;
   /** This segment's frames of a source, at the output frame rate, each showing the source frame current at that moment. */
-  play(src: Source, at: number, speed: number, loop = false): string {
-    const { fps, rate } = this.c, key = `${src.id} ${at} ${speed} ${loop}`;
+  play(src: Source, at: number, speed: number, loop = false, hold = false): string {
+    at -= src.starts ?? 0;
+    const { fps, rate } = this.c, key = `${src.id} ${src.path} ${at} ${speed} ${loop} ${hold}`;
     let entry = this.shared.get(key);
     if (!entry) {
       if (!src.video) throw new Error(`"${src.id}" has no picture, so it cannot be used as a clip or overlay.`);
@@ -85,9 +89,9 @@ class Graph {
         if (wraps) label = this.one(`${this.input([...decode, "-stream_loop", "-1", "-t", n4(from + this.frames / rate * speed + 1), ...SAFE_INPUT, "-i", src.path])}:v:0`, `trim=start=${n4(from)},setpts=PTS+${n4(pre - from)}/TB`);
         // Past the end of the footage the last frame is held, exactly as tpad does for a segment that runs over the end.
         else if (over) label = this.one(`${this.input([...decode, "-ss", Math.max(0, src.duration - 0.4).toFixed(6), ...SAFE_INPUT, "-i", src.path])}:v:0`, `reverse,trim=end_frame=1,setpts=PTS-STARTPTS`);
-        else label = `${this.input([...decode, "-ss", from - pre ? (from - pre).toFixed(6) : "0", "-t", n4(pre + this.frames / rate * speed + 1), ...SAFE_INPUT, "-i", src.path])}:v:0`;
+        else label = `${this.input([...decode, "-ss", from - pre ? (from - pre).toFixed(6) : "0", "-t", n4(Math.max(0.5, pre + (hold ? 0 : this.frames / rate * speed) + 1)), ...SAFE_INPUT, "-i", src.path])}:v:0`;
         // Sample and hold: the 4ms allowance absorbs timestamps rounded to milliseconds.
-        if (!over) label = this.one(label, `setpts=(PTS-${(pre + 0.004).toFixed(6)}/TB)/${speed},fps=${fps}:round=up:start_time=0`);
+        if (!over) label = this.one(label, `setpts=(PTS-${(pre + 0.004).toFixed(6)}/TB)/${speed},fps=${fps}:round=up:start_time=0${hold ? ",trim=end_frame=1" : ""}`);
       }
       label = this.one(label, `tpad=stop=${this.frames}:stop_mode=clone,trim=end_frame=${this.frames},settb=1/90000,setpts=round(N/(${fps})/TB),setsar=1`);
       this.shared.set(key, entry = { label, users: [] });
@@ -121,7 +125,7 @@ const zoomFilter = (z: string, fx: number, fy: number) => {
 };
 
 /** Where one source lands in the frame, in output pixels. `from` is its source time at the clip's start. */
-type Panel = { src: Source; from: number; x: number; y: number; w: number; h: number; crop?: Rect; focus?: { x: number; y: number }; zoom?: Clip["zoom"]; whole?: boolean; /** Frame it close on the face: a small inset of a wide shot shows a tiny head. */ close?: boolean };
+type Panel = { src: Source; from: number; x: number; y: number; w: number; h: number; crop?: Rect; focus?: { x: number; y: number }; zoom?: Clip["zoom"]; whole?: boolean; fix?: Fix; /** Frame it close on the face: a small inset of a wide shot shows a tiny head. */ close?: boolean };
 /**
  * What a clip shows. A voice-over clip has sound-only media: its secondary, if that has a picture, then fills the clip in
  * any layout, and undefined means only the background is seen.
@@ -141,8 +145,8 @@ export function fitSize(src: { width: number; height: number }, W: number, H: nu
 function panels(c: VideoContext, clip: Clip): Panel[] {
   const view = clipView(c.sources, clip);
   if (!view) return [];
-  const { width: W, height: H } = c, l = view.layout, src = source(c, view.id), main = { src, from: view.from, zoom: clip.zoom };
-  const second = () => ({ src: source(c, clip.secondary?.mediaId ?? clip.mediaId), from: clip.secondary?.in ?? clip.in });
+  const { width: W, height: H } = c, l = view.layout, own = c.fixes?.get(fixKey(clip, view.id !== clip.mediaId)), src = own?.picture ?? source(c, view.id), main = { src, from: view.from, zoom: clip.zoom, fix: own };
+  const second = () => { const fix = c.fixes?.get(fixKey(clip, true)); return { src: fix?.picture ?? source(c, clip.secondary?.mediaId ?? clip.mediaId), from: clip.secondary?.in ?? clip.in, fix }; };
   if (l.type === "fill") return [{ ...main, x: 0, y: 0, w: W, h: H, focus: l.focus === "auto" ? undefined : l.focus }];
   if (l.type === "split") {
     const tall = H >= W, first = even((tall ? H : W) * l.ratio), rest = (tall ? H : W) - first;
@@ -169,24 +173,46 @@ function windowOf(c: VideoContext, clip: Clip, p: Panel) {
   const cw = Math.min(p.src.width, even(p.w * fit)), ch = Math.min(p.src.height, even(p.h * fit));
   // A given region is centred; otherwise the window follows the face inside the whole frame.
   const fixed = p.focus ?? (p.crop && { x: region.x + region.w / 2, y: region.y + region.h / 2 }), track = fixed ? undefined : c.faces.get(p.src.id);
-  const keys: CameraKey[] = fixed ? [{ t: 0, move: 0, ...fixed }] : cameraPath(track, p.from, p.from + clip.out - clip.in, cw / p.src.width, ch / p.src.height);
+  const path = (from: number, to: number) => cameraPath(track, from, to, cw / p.src.width, ch / p.src.height), before = clip.freeze ? stoodBefore(c.timeline.main, clip) : undefined;
+  // A frozen picture is framed as it was when it stopped.
+  const keys: CameraKey[] = fixed ? [{ t: 0, move: 0, ...fixed }] : clip.freeze ? [{ t: 0, move: 0, ...cameraAt(before ? path(p.from - before.out + before.in, p.from) : path(p.from, p.from + 0.5), p.from) }] : path(p.from, p.from + clip.out - clip.in);
   return { cw, ch, still, keys, track };
+}
+/** The clip that a frozen one stops, when it comes right before it. */
+export const stoodBefore = (main: Clip[], clip: Clip) => { const b = main[main.findIndex((c) => c.id === clip.id) - 1]; return b?.mediaId === clip.mediaId && !b.freeze && Math.abs(b.out - clip.in) < 0.05 ? b : undefined; };
+/** A panel's frames, and its source as those frames are: with `only`, everything but the subject is transparent. */
+function footage(g: Graph, p: Panel, at: number, clip: Clip, only: boolean): { label: string; src: Source } {
+  const label = g.play(p.src, at, clip.speed, false, clip.freeze), subject = only ? p.fix?.subject : undefined;
+  if (!subject) return { label, src: p.src };
+  const { hdr: _, ...src } = p.src, plain = g.one(label, scaleTo(p.src, src.width, src.height));
+  if ("screen" in subject) return { label: g.one(plain, subject.screen), src };
+  const mask = g.one(g.play(subject.mask, at, clip.speed, false, clip.freeze), `scale=${src.width}:${src.height}:flags=bicubic,format=gray`);
+  return { label: g.add([plain, mask], "alphamerge")[0]!, src };
+}
+/** Scaled, in ordinary colours, and corrected. */
+const drawTo = (p: Panel, src: Source, w: number, h: number, alpha: boolean) => `${scaleTo(src, w, h, alpha)}${p.fix?.table ? `,${gradeFilter(p.fix.table, alpha)}` : ""}`;
+/** What is seen where the background was, for the part of the frame a panel covers. */
+function under(g: Graph, cut: NonNullable<Fix["cut"]>, p: { x: number; y: number; w: number; h: number }, gone: number): string {
+  if (cut.color) return plain(g, `0x${cut.color.slice(1)}`, p.w, p.h);
+  if (!cut.mediaId) return g.one(backdrop(g), `crop=${p.w}:${p.h}:${p.x}:${p.y}`);
+  const src = source(g.c, cut.mediaId), k = Math.max(p.w / src.width, p.h / src.height), cw = Math.min(src.width, even(p.w / k)), ch = Math.min(src.height, even(p.h / k));
+  return g.one(g.play(src, cut.in + gone, 1, src.kind === "video"), `crop=${cw}:${ch},${scaleTo(src, p.w, p.h)}`);
 }
 const topLeft = (v: number, size: number, window: number) => Math.min(size - window, Math.max(0, v * size - window / 2));
 
 /** Draws a panel at its size from a source's frames; `at` is the source time of the segment's first frame. */
-function cover(g: Graph, span: Span, p: Panel, label: string, at: number): string {
-  const { speed } = span.clip, { src, w, h } = p, { cw, ch, still, keys, track } = windowOf(g.c, span.clip, p);
+function cover(g: Graph, span: Span, p: Panel, from: { label: string; src: Source }, at: number, only = false): string {
+  const { speed } = span.clip, { w, h } = p, { label, src } = from, { cw, ch, still, keys, track } = windowOf(g.c, span.clip, p);
   // Whether the camera moves inside this segment decides if a sharp, cheap static crop is enough.
-  const end = at + g.frames / g.c.rate * speed;
+  const end = span.clip.freeze ? at : at + g.frames / g.c.rate * speed;
   const now = keys.filter((k) => k.t <= at).at(-1) ?? keys[0]!;
   const settled = keys.every((k) => k === now || k.t >= end || k.t + k.move <= at) && now.t + now.move <= at + 1e-6;
   let out: string;
-  if (settled || keys.length === 1) out = g.one(label, `crop=${cw}:${ch}:${Math.floor(topLeft(now.x, src.width, cw))}:${Math.floor(topLeft(now.y, src.height, ch))},${scaleTo(src, w, h)}`);
+  if (settled || keys.length === 1) out = g.one(label, `crop=${cw}:${ch}:${Math.floor(topLeft(now.x, src.width, cw))}:${Math.floor(topLeft(now.y, src.height, ch))},${drawTo(p, src, w, h, only)}`);
   else {
     const sw = even(src.width * w / cw), sh = even(src.height * h / ch), local = (t: number) => (t - at) / speed;
     const x = cameraExpression(keys, "x", local, speed, (v) => topLeft(v, sw, w)), y = cameraExpression(keys, "y", local, speed, (v) => topLeft(v, sh, h));
-    out = g.one(label, `${scaleTo(src, sw, sh)},crop=${w}:${h}:x='${x}':y='${y}'`);
+    out = g.one(label, `${scaleTo(src, sw, sh, only)},crop=${w}:${h}:x='${x}':y='${y}'${p.fix?.table ? `,${gradeFilter(p.fix.table, only)}` : ""}`);
   }
   const z = p.zoom;
   if (!z || z.from === z.to) return out;
@@ -271,12 +297,15 @@ function clipPicture(g: Graph, span: Span): string {
   const { clip } = span, { width: W, height: H, rate } = g.c, view = clipView(g.c.sources, clip), views = panels(g.c, clip);
   if (!view) return backdrop(g);
   // Source time passed since the clip began.
-  const layout = view.layout, src = views[0]!.src, gone = outputToSource(span, g.start / rate) - clip.in, time = (p: Panel) => Math.max(0, p.from + gone);
-  const main = g.play(src, time(views[0]!), clip.speed);
+  const layout = view.layout, { src } = views[0]!, passed = Math.max(0, g.start / rate - span.start), gone = clip.freeze ? 0 : outputToSource(span, g.start / rate) - clip.in, time = (p: Panel) => Math.max(0, p.from + gone);
+  const cutOut = (p: Panel) => !!(p.fix?.cut && p.fix.subject), main = footage(g, views[0]!, time(views[0]!), clip, cutOut(views[0]!));
+  /** Over its new background, unless it is an inset, which lets the picture under it through. */
+  const placed = (p: Panel, picture: string, inset: boolean) => cutOut(p) && !inset ? g.add([under(g, p.fix!.cut!, p, passed), picture], "overlay=0:0:shortest=1")[0]! : picture;
   if (layout.type !== "fit") {
-    const drawn = views.map((p, i) => cover(g, span, p, i ? g.play(p.src, time(p), clip.speed) : main, time(p)));
+    const drawn = views.map((p, i) => placed(p, cover(g, span, p, i ? footage(g, p, time(p), clip, cutOut(p)) : main, time(p), cutOut(p)), i > 0 && layout.type === "pip"));
     if (layout.type === "fill") return drawn[0]!;
     if (layout.type === "split") return g.add(drawn, H >= W ? "vstack" : "hstack")[0]!;
+    if (cutOut(views[1]!)) return g.add(drawn, `overlay=${views[1]!.x}:${views[1]!.y}:shortest=1`)[0]!;
     const { x, y, w, h } = views[1]!, r = layout.radius * Math.min(w, h);
     let b = drawn[1]!;
     if (r > 0) {
@@ -285,21 +314,42 @@ function clipPicture(g: Graph, span: Span): string {
     const ring = ringOf(layout.border, w, h), under = ring ? g.add([drawn[0]!, rounded(g, plain(g, RING, w + 2 * ring, h + 2 * ring), w + 2 * ring, h + 2 * ring, r + ring)], `overlay=${x - ring}:${y - ring}:shortest=1`)[0]! : drawn[0]!;
     return g.add([under, b], `overlay=${x}:${y}:shortest=1`)[0]!;
   }
-  const { w, h, whole } = views[0]!;
+  const { w, h, whole } = views[0]!, first = views[0]!, cut = cutOut(first);
   // Cropped part of the way, it is framed like any other panel: following the face, with the zoom inside it.
-  const drawn = (from: string) => whole ? g.one(from, scaleTo(src, w, h)) : cover(g, span, views[0]!, from, time(views[0]!));
+  const drawn = (label: string) => whole ? g.one(label, drawTo(first, main.src, w, h, cut)) : cover(g, span, first, { label, src: main.src }, time(first), cut);
   let out: string;
-  if (w === W && h === H) out = drawn(main);
-  else if (layout.background === "style") out = onBackdrop(g, drawn(main), even(w), even(h));
+  if (cut) out = g.add([under(g, first.fix!.cut!, { x: 0, y: 0, w: W, h: H }, passed), drawn(main.label)], "overlay=(W-w)/2:(H-h)/2:shortest=1")[0]!;
+  else if (w === W && h === H) out = drawn(main.label);
+  else if (layout.background === "style") out = onBackdrop(g, drawn(main.label), even(w), even(h));
   else {
-    const [a, b] = g.add([main], "split", 2) as [string, string], sw = even(W / 8), sh = even(H / 8), k = Math.max(sw / src.width, sh / src.height);
-    const back = g.one(b, `${scaleTo(src, even(src.width * k + 1), even(src.height * k + 1))},crop=${sw}:${sh},gblur=sigma=${n4(Math.min(W, H) / 135)},scale=${W}:${H}:flags=bilinear,eq=brightness=-0.12:saturation=1.1`);
+    const [a, b] = g.add([main.label], "split", 2) as [string, string], sw = even(W / 8), sh = even(H / 8), k = Math.max(sw / src.width, sh / src.height);
+    const back = g.one(b, `${drawTo(first, src, even(src.width * k + 1), even(src.height * k + 1), false)},crop=${sw}:${sh},gblur=sigma=${n4(Math.min(W, H) / 135)},scale=${W}:${H}:flags=bilinear,eq=brightness=-0.12:saturation=1.1`);
     out = g.add([back, drawn(a)], "overlay=(W-w)/2:(H-h)/2:shortest=1")[0]!;
   }
   const z = clip.zoom;
   if (!z || !whole) return out;
   const total = span.endFrame - span.startFrame, p = `clip((on+${g.start - span.startFrame})/${Math.max(1, total - 1)},0,1)`;
   return g.one(out, zoomFilter(`(${z.from}+${n4(z.to - z.from)}*${ease(z.ease, p, total / rate)})`, 0.5, 0.5));
+}
+/** Whether something can go behind the person in this clip: their picture must fill the frame or lie on its own blur. */
+export const canGoBehind = (c: Clip, layout = c.layout) => layout.type === "fill" || layout.type === "pip" || layout.type === "fit" && layout.background === "blur";
+/** The clip's person once more, on top of what goes behind them. Undefined where they are not known. */
+function personOver(g: Graph, base: string, span: Span): string {
+  const { clip } = span, { width: W, height: H, rate } = g.c, view = clipView(g.c.sources, clip), p = view && panels(g.c, clip)[0];
+  if (!view || !p?.fix?.subject || !canGoBehind(clip, view.layout)) return base;
+  const at = Math.max(0, p.from + (clip.freeze ? 0 : outputToSource(span, g.start / rate) - clip.in)), from = footage(g, p, at, clip, true);
+  let person = p.whole ? g.one(from.label, drawTo(p, from.src, p.w, p.h, true)) : cover(g, span, p, from, at, true);
+  const z = clip.zoom;
+  if (p.whole && z) {
+    const total = span.endFrame - span.startFrame, k = `clip((on+${g.start - span.startFrame})/${Math.max(1, total - 1)},0,1)`;
+    person = g.one(person, `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black@0,${zoomFilter(`(${z.from}+${n4(z.to - z.from)}*${ease(z.ease, k, total / rate)})`, 0.5, 0.5)}`);
+  }
+  let out = g.add([base, person], "overlay=(W-w)/2:(H-h)/2:shortest=1")[0]!;
+  if (view.layout.type !== "pip") return out;
+  // The inset was covered together with the rest of the frame.
+  const inset = panels(g.c, clip)[1]!, r = view.layout.radius * Math.min(inset.w, inset.h), t = Math.max(0, inset.from + at - p.from), cut = !!(inset.fix?.cut && inset.fix.subject), small = cover(g, span, inset, footage(g, inset, t, clip, cut), t, cut);
+  out = g.add([out, r > 0 && !cut ? rounded(g, small, inset.w, inset.h, r) : small], `overlay=${inset.x}:${inset.y}:shortest=1`)[0]!;
+  return out;
 }
 
 const TRANSITIONS = { fade: "fade", slide: "slideleft", wipe: "smoothleft", zoom: "fade", flash: "fadewhite", move: "fade" } as const;
@@ -445,9 +495,9 @@ function presenterMove(g: Graph, from: Span, to: Span): string | undefined {
   const { c } = g, { width: W, height: H, rate } = c, small = to.clip.layout.type === "pip" ? to : from.clip.layout.type === "pip" ? from : undefined, big = small === to ? from : to;
   if (!small || big.clip.layout.type !== "fill" || small.clip.layout.type !== "pip") return undefined;
   const [screen, inset] = panels(c, small.clip) as [Panel, Panel], [full] = panels(c, big.clip);
-  if (!inset || !full || inset.src.id !== full.src.id) return undefined;
+  if (!inset || !full || inset.src.id !== full.src.id || [screen, inset, full].some((p) => p.fix?.cut) || inset.src.path !== full.src.path && inset.src.width !== full.src.width) return undefined;
   const { layout } = small.clip, src = full.src, now = (s: Span, p: Panel) => Math.max(0, p.from + (g.start / rate - s.start) * s.clip.speed);
-  const back = cover(g, small, screen, g.play(screen.src, now(small, screen), small.clip.speed), now(small, screen));
+  const back = cover(g, small, screen, footage(g, screen, now(small, screen), small.clip, false), now(small, screen));
   /** What a panel shows at the moment of the change, in source pixels, and where that sits in the frame. */
   const view = (s: Span, p: Panel) => {
     const { cw, ch, still, keys, track } = windowOf(c, s.clip, p), cam = cameraAt(keys, now(s, p)), length = (s.endFrame - s.startFrame) / rate;
@@ -465,7 +515,7 @@ function presenterMove(g: Graph, from: Span, to: Span): string | undefined {
     return { w, h, radius, sw, sh, cx, cy, left: Math.round(cx - x * sw / src.width), top: Math.round(cy - y * sh / src.height) };
   });
   const E = (f: (s: (typeof steps)[number]) => number, n = clock(g)) => byFrame(steps.map(f), n);
-  const speaker = g.one(g.play(src, now(to, to === small ? inset : full), to.clip.speed), `${scaleTo(src, src.width, src.height)},scale=w='${E((s) => s.sw)}':h='${E((s) => s.sh)}':eval=frame:flags=bilinear`);
+  const speaker = g.one(g.play((to === small ? inset : full).src, now(to, to === small ? inset : full), to.clip.speed), `${drawTo(to === small ? inset : full, src, src.width, src.height, false)},scale=w='${E((s) => s.sw)}':h='${E((s) => s.sh)}':eval=frame:flags=bilinear`);
   // Distance to the edge of the shape, worked out at a quarter of the size. It stays sharp when enlarged, and one drawing gives the picture, the ring and the shadow.
   const q = 4, reach = Math.max(8, ring * 1.5, H * 0.02), far = n4(127 / reach), mw = Math.ceil(W / q), mh = Math.ceil(H / q);
   const [cx, cy, hw, hh, R] = [E((s) => s.cx, "N"), E((s) => s.cy, "N"), E((s) => s.w / 2 - s.radius, "N"), E((s) => s.h / 2 - s.radius, "N"), E((s) => s.radius, "N")];
@@ -481,10 +531,16 @@ function presenterMove(g: Graph, from: Span, to: Span): string | undefined {
 export function segmentGraph(c: VideoContext, s: Segment): SegmentGraph {
   const g = new Graph(c, s), type = s.span.clip.transitionIn?.type, moved = s.from && s.from !== "black" && type === "move" ? presenterMove(g, s.from, s.span) : undefined;
   const now = moved ? { label: moved, drawn: [] } : shot(g, s.span, Boolean(s.from));
-  let v = now.label;
+  const shown = c.layers.filter((l) => l.startFrame < s.endFrame && l.endFrame > s.startFrame), drawOn = (v: string, l: Layer) => l.kind === "media" ? mediaLayer(g, v, l) : l.field ? fieldLayer(g, v, l) : sceneLayer(g, v, l);
+  /** What lies behind the person belongs to their picture: it is put in before two pictures cross. */
+  const filled = (v: string, span: Span) => {
+    const back = shown.filter((l) => l.behind && !now.drawn.includes(l) && l.startFrame < span.endFrame && l.endFrame > span.startFrame);
+    return back.length ? personOver(g, back.reduce(drawOn, v), span) : v;
+  };
+  let v = moved ? now.label : filled(now.label, s.span);
   if (s.from && !moved) {
     const total = Math.max(1, Math.round(s.span.clip.transitionIn!.duration * c.rate));
-    let before = s.from === "black" ? plain(g, "black", c.width, c.height) : shot(g, s.from, true, true).label;
+    let before = s.from === "black" ? plain(g, "black", c.width, c.height) : filled(shot(g, s.from, true, true).label, s.from);
     if (type === "whip") v = whip(g, before, v);
     else if (type === "blur") v = blurSlide(g, before, v);
     else {
@@ -497,9 +553,6 @@ export function segmentGraph(c: VideoContext, s: Segment): SegmentGraph {
       v = g.add([before, v], `xfade=transition=${TRANSITIONS[type!]}:duration=${n4(Math.min(total, g.frames) / c.rate)}:offset=0`)[0]!;
     }
   }
-  for (const l of c.layers) {
-    if (l.startFrame >= s.endFrame || l.endFrame <= s.startFrame || now.drawn.includes(l)) continue;
-    v = l.kind === "media" ? mediaLayer(g, v, l) : l.field ? fieldLayer(g, v, l) : sceneLayer(g, v, l);
-  }
+  for (const l of shown) if (!now.drawn.includes(l) && (!l.behind || moved)) v = drawOn(v, l);
   return g.finish(v);
 }

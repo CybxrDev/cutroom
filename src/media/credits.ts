@@ -17,7 +17,7 @@ export type Credits = {
 export async function credits(projectId: string, t: Timeline): Promise<Credits> {
   const project = await getProject(projectId);
   const used = new Set([
-    ...t.main.flatMap((c) => [c.mediaId, ...(c.secondary?.mediaId ? [c.secondary.mediaId] : [])]),
+    ...t.main.flatMap((c) => [c.mediaId, ...(c.secondary?.mediaId ? [c.secondary.mediaId] : []), ...[c.repair, c.secondary?.repair].flatMap((r) => (r?.cut?.mediaId ? [r.cut.mediaId] : []))]),
     ...t.overlays.flatMap((o) => (o.type === "media" ? [o.mediaId] : [])), ...t.audio.music.map((m) => m.mediaId), ...t.audio.sfx.map((s) => s.sound),
   ]);
   const out: Credits = { text: "", required: [], optional: [], unlicensed: [] };

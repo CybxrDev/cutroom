@@ -180,12 +180,18 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
     return (lane: number, offset: Time) => node("asset-clip", { ref: a.id, lane, offset: write(offset), name: m.name, start: write(tm.start), duration: write(at(frames)), srcEnable: src.video ? "audio" : undefined, audioRole: role }, inOrder([...tm.nodes.filter((n) => n.tag !== "conform-rate" || src.video), ...levels(tm.local), ...tracks]));
   };
 
+  const hide = new Set((t.audio.masks ?? []).map((m) => `${m.mediaId}:${m.word}`)), masked = hide.size ? outputWords(t, transcripts).filter((w) => hide.has(`${w.mediaId}:${w.id}`)) : [];
+  if (masked.length) warnings.push(`${masked.length} masked word${masked.length > 1 ? "s are" : " is"} HEARD in the editor file, because it uses the original sound. Each has a marker: cover them there, or post the rendered video.`);
+  if (t.overlays.some((o) => o.behind)) lost.add("Titles and pictures that lie behind a person are in front of them in the file.");
   let backdropStill: string | undefined;
   for (const [i, span] of spans.entries()) {
     const { clip } = span, frames = span.endFrame - span.startFrame, view = panels(sources, clip, W, H), own = sources.get(clip.mediaId)!, voiceOver = !own.video, name = getMedia(project, clip.mediaId).name, fromBlack = i === 0 && clip.transitionIn;
     const split = clip.layout.type === "split" || clip.layout.type === "pip", into = clip.transitionIn, long = into ? Math.max(1, Math.min(frames, Math.round(into.duration * fps))) : 0;
     const still = async (file: string, only: Clip) => { const { transitionIn: _, ...plain } = only; await renderStill(projectId, { ...t, main: [plain], overlays: [], captions: { ...t.captions, enabled: false }, audio: { ...t.audio, music: [], sfx: [] } }, (only.out - only.in) / only.speed / 2, { outFile: file, quality: "final", ...stop, ...(x.faces && { faces: x.faces }) }); return asset(file, file, "Background", { still: true, width: W, height: H }); };
-    if (view[0]) {
+    if (clip.freeze) {
+      const held = await still(join(media, `frozen-${String(i + 1).padStart(3, "0")}.jpg`), clip);
+      spine.push({ span, local: time(0), inner: [], build: (inner, offset) => node("video", { ref: held.id, offset: write(offset), name: "Frozen picture", start: "0s", duration: write(at(frames)) }, inOrder(inner)) });
+    } else if (view[0]) {
       const secondVolume = clip.secondary?.volume ?? 0, first = await picture(view[0], clip, span, { frames, name, sound: voiceOver ? secondVolume * otherGain : clip.volume * voiceGain, ...(fromBlack && into!.type === "fade" && { opacity: [[0, 0], [long, 1]] as [number, number][] }) });
       spine.push({ span, local: first.local, inner: [], build: (inner, offset) => first.make({ offset: write(offset) }, inner) });
       if (view[1]) { const same = view[1].src.id === clip.mediaId && !clip.secondary?.mediaId, inset = await picture(view[1], { ...clip, zoom: undefined }, span, { frames, name: getMedia(project, view[1].src.id).name, sound: same ? 0 : secondVolume * voiceGain }); items.push({ startFrame: span.startFrame, endFrame: span.endFrame, order: -2e6, make: (lane, offset) => inset.make({ lane, offset: write(offset) }) }); if (clip.layout.type === "pip" && (clip.layout.radius || clip.layout.border)) lost.add("Small pictures over a clip lose their round corners and ring."); }
@@ -200,7 +206,10 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
       spine.push({ span, local: time(0), inner: [], build: (inner, offset) => node("video", { ref: back.id, offset: write(offset), name: "Background", start: "0s", duration: write(at(frames)) }, inOrder(inner)) });
       lost.add("The moving background behind narration is a still picture.");
     }
-    if (voiceOver && clip.volume > 0 && own.audio) sounds.push({ startFrame: span.startFrame, endFrame: span.endFrame, order: 0, make: await soundClip(getMedia(project, clip.mediaId), clip.in, frames, "dialogue", () => volume(clip.volume * voiceGain), clip.speed, clip) });
+    const mended = [clip.repair, clip.secondary?.repair].flatMap((r) => r && !clip.freeze ? [r.grade && "colour", r.steady && "steadying", r.cut && "a new background"].filter(Boolean) : []).join(", ");
+    if (mended) { markers[i]!.push(node("marker", { start: write(spine[i]!.local), duration: write(F), value: `As filmed. The render has: ${mended}` })); lost.add("Colour corrections, steadying and cut-out backgrounds are not in the file: those clips are as filmed, each with a marker."); }
+    if (voiceOver && !clip.freeze && clip.volume > 0 && own.audio) sounds.push({ startFrame: span.startFrame, endFrame: span.endFrame, order: 0, make: await soundClip(getMedia(project, clip.mediaId), clip.in, frames, "dialogue", () => volume(clip.volume * voiceGain), clip.speed, clip) });
+    for (const w of masked) if (w.clipId === clip.id) markers[i]!.push(node("marker", { start: write(add(spine[i]!.local, at(Math.round((w.start - span.start) * fps)))), duration: write(F), value: "Cover this word" }));
     if (into) {
       const before = spans[i - 1], old = before && panels(sources, before.clip, W, H);
       const more = old?.[0] && (old[0].src.kind === "image" || old[0].src.duration - (old[0].from + before!.clip.out - before!.clip.in) > long / fps * before!.clip.speed);

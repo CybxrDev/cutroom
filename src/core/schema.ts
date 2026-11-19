@@ -53,6 +53,26 @@ export const Layout = z.discriminatedUnion("type", [
     border: z.number().min(0).max(0.1).optional() }),
 ]);
 
+/** Name of a look in the project's assets, written by Cutroom from the user's .cube file. */
+export const LookFile = z.string().regex(/^look-[a-z0-9-]{1,80}\.cube$/);
+const knob = (limit: number) => z.number().min(-limit).max(limit).default(0);
+/** Light and colour of one picture. exposure is in stops; the others go from -1 to 1. */
+export const Grade = z.object({
+  exposure: knob(2), contrast: knob(1), saturation: knob(1), /** Blue to orange. */ warmth: knob(1), /** Green to magenta. */ tint: knob(1),
+  look: z.object({ file: LookFile, strength: z.number().min(0).max(1).default(1) }).optional(),
+});
+export const Repair = z.object({
+  grade: Grade.optional(),
+  steady: z.enum(["gentle", "normal", "strong"]).optional(),
+  /** Takes away what is behind a person, or a plain coloured screen. */
+  cut: z.object({
+    what: z.enum(["person", "screen"]),
+    screen: z.object({ colour: z.string().regex(/^#[0-9a-f]{6}$/i), similarity: z.number().min(0.01).max(0.5), blend: z.number().min(0.01).max(0.5) }).optional(),
+    /** What is seen instead. Neither: the style's backdrop. An inset lets the picture under it through. */
+    mediaId: id.optional(), in: seconds.default(0), color: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
+  }).optional(),
+});
+
 export const Clip = z.object({
   id, mediaId: id, in: seconds, out: seconds,
   speed: z.number().min(0.25).max(8).default(1),
@@ -61,7 +81,11 @@ export const Clip = z.object({
   trackVolumes: z.record(z.string().regex(/^\d{1,2}$/), z.number().min(0).max(4)).optional(),
   layout: Layout.default({ type: "fill", focus: "auto" }),
   /** Second picture for split and pip. Omit mediaId to reuse this clip's media. */
-  secondary: z.object({ mediaId: id.optional(), in: seconds.optional(), volume: z.number().min(0).max(4).default(0) }).optional(),
+  secondary: z.object({ mediaId: id.optional(), in: seconds.optional(), volume: z.number().min(0).max(4).default(0), repair: Repair.optional() }).optional(),
+  /** For the picture of mediaId; the second picture has its own. */
+  repair: Repair.optional(),
+  /** The picture stands still at `in`, without sound, for as long as `out` says. */
+  freeze: z.boolean().optional(),
   zoom: z.object({ from: z.number().min(1).max(4), to: z.number().min(1).max(4), ease: z.enum(["linear", "smooth", "snap"]).default("smooth") }).optional(),
   transitionIn: z.object({ /** "move" carries a speaker from the full frame to their inset or back; between other clips it is a fade. */
     type: z.enum(["fade", "slide", "wipe", "zoom", "flash", "whip", "blur", "move"]), duration: z.number().min(0.05).max(2) }).optional(),
@@ -80,6 +104,8 @@ const overlayBase = {
   id, at: Anchor, duration: z.number().gt(0), layer: z.number().int().default(0),
   /** The word the overlay was asked to last through. Duration is what plays; whoever changes the cut recomputes it from this. */
   until: z.strictObject({ mediaId: id, word: z.string(), clip: id.optional() }).optional(),
+  /** Drawn behind the person in the footage. */
+  behind: z.boolean().optional(),
 };
 export const Overlay = z.discriminatedUnion("type", [
   z.object({ ...overlayBase, type: z.literal("scene"), scene: id, props: z.record(z.string(), z.unknown()).default({}) }),
@@ -110,6 +136,8 @@ export const Audio = z.object({
   denoise: z.boolean().default(false),
   music: z.array(z.object({ id, mediaId: id, at: Anchor, in: seconds.default(0), duration: z.number().gt(0).optional(), volume: z.number().min(0).max(2).default(0.25), duck: z.boolean().default(true), fade: seconds.default(1) })).default([]),
   sfx: z.array(z.object({ id, sound: z.string(), at: Anchor, volume: z.number().min(0).max(4).default(0.6) })).default([]),
+  /** Spoken words that are not heard. Their captions are changed through corrections. */
+  masks: z.array(z.object({ mediaId: id, word: z.string(), sound: z.enum(["bleep", "mute"]).default("bleep") })).optional(),
 });
 
 export const Timeline = z.object({
@@ -142,6 +170,8 @@ export type Phrase = z.infer<typeof Phrase>;
 export type Transcript = z.infer<typeof Transcript>;
 export type Media = z.infer<typeof Media>;
 export type Layout = z.infer<typeof Layout>;
+export type Grade = z.infer<typeof Grade>;
+export type Repair = z.infer<typeof Repair>;
 export type Clip = z.infer<typeof Clip>;
 export type Anchor = z.infer<typeof Anchor>;
 export type Overlay = z.infer<typeof Overlay>;

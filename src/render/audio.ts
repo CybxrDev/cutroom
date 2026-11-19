@@ -1,14 +1,15 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import { open, rm, writeFile } from "node:fs/promises";
+import { open, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { SAFE_INPUT, ffmpeg } from "../core/ffmpeg.ts";
-import type { Timeline, Transcript } from "../core/schema.ts";
+import type { Media, Timeline, Transcript } from "../core/schema.ts";
 import { outputWords, resolveAnchor } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
 import { num, safeFilter } from "./filter.ts";
 import { trackGains } from "./probe.ts";
 import type { Source } from "./probe.ts";
+import { coverSound, maskSpans } from "../repair/index.ts";
 import { RATE, SFX, sfxFile } from "./sfx.ts";
 import type { Layer } from "./video.ts";
 
@@ -30,7 +31,7 @@ const tempo = (speed: number) => speed === 1 ? [] : [`rubberband=tempo=${speed}:
 /** afftdn delays its output by this much. */
 const DENOISE_DELAY = 0.025;
 
-export type AudioContext = { timeline: Timeline; spans: Span[]; sources: Map<string, Source>; transcripts: Map<string, Transcript>; layers: Layer[]; dir: string; cacheDir: string; signal?: AbortSignal; warnings: string[] };
+export type AudioContext = { timeline: Timeline; spans: Span[]; sources: Map<string, Source>; transcripts: Map<string, Transcript>; media: Map<string, Media>; layers: Layer[]; dir: string; cacheDir: string; signal?: AbortSignal; warnings: string[] };
 
 /** Filters that turn an input's audio tracks into one stream, ready for more filters. */
 const soundOf = (input: number, src: Source) => {
@@ -40,7 +41,7 @@ const soundOf = (input: number, src: Source) => {
 
 type Voice = { id: string; from: number; volume: number; tracks?: Record<string, number> };
 /** The sources heard in a clip. trackVolumes belong to the clip's own media. In a voice-over the secondary is the picture, whatever the layout. */
-const voices = (c: AudioContext, { clip }: Span): Voice[] => [
+const voices = (c: AudioContext, { clip }: Span): Voice[] => clip.freeze ? [] : [
   { id: clip.mediaId, from: clip.in, volume: clip.volume, tracks: clip.trackVolumes },
   ...(clip.secondary && (clip.layout.type === "split" || clip.layout.type === "pip" || clip.secondary.mediaId && !c.sources.get(clip.mediaId)!.video) ? [{ id: clip.secondary.mediaId ?? clip.mediaId, from: clip.secondary.in ?? clip.in, volume: clip.secondary.volume }] : []),
 ].filter((v) => v.volume > 0);
@@ -51,9 +52,23 @@ const continues = (c: AudioContext, a?: Span, b?: Span) => {
   return x.length === y.length && x.every((v, i) => v.id === y[i]!.id && v.volume === y[i]!.volume && JSON.stringify(v.tracks) === JSON.stringify(y[i]!.tracks) && Math.abs(v.from + length - y[i]!.from) < 0.002);
 };
 
+type Masked = { mediaId: string; sound: "bleep" | "mute"; start: number; end: number };
+/** Where the words that must not be heard are, in source time. */
+async function maskedSpans(c: AudioContext): Promise<Masked[]> {
+  const out: Masked[] = [];
+  for (const ms of Map.groupBy(c.timeline.audio.masks ?? [], (m) => `${m.sound} ${m.mediaId}`).values()) {
+    const { mediaId, sound } = ms[0]!, src = c.sources.get(mediaId), words = c.transcripts.get(mediaId)?.words;
+    if (!src || !c.spans.some((s) => s.clip.mediaId === mediaId || s.clip.secondary?.mediaId === mediaId)) continue;
+    // A word that must not be heard is never let through quietly.
+    if (!words) throw new Error(`Words of "${mediaId}" are to be covered, but it has no transcript to find them in. Import the file again, or remove the mask.`);
+    out.push(...(await maskSpans(c.media.get(mediaId)!, words, ms.map((m) => m.word), c.signal ? { signal: c.signal } : {})).map((s) => ({ mediaId, sound, start: s.start, end: s.end })));
+  }
+  return out;
+}
+
 type Piece = { file: string; lead: number; length: number; tail: number };
 /** One clip's sound: exactly as long as its picture, plus a faded lead and tail for its neighbours to overlap. In samples. */
-async function clipAudio(c: AudioContext, i: number, speaker: string | undefined): Promise<Piece> {
+async function clipAudio(c: AudioContext, i: number, speaker: string | undefined, masks: Masked[]): Promise<Piece> {
   const span = c.spans[i]!, { clip } = span, { denoise } = c.timeline.audio, first = i === 0, last = i === c.spans.length - 1;
   const length = samples(span.end) - samples(span.start), file = join(c.dir, `a${i}.f32`), heard = voices(c, span).filter((v) => c.sources.get(v.id)!.audio);
   const inputs: string[] = [], chains: string[] = [], mix: string[] = [];
@@ -82,6 +97,13 @@ async function clipAudio(c: AudioContext, i: number, speaker: string | undefined
   ];
   chains.push(`${mix.join("")}${mix.length > 1 ? `amix=inputs=${mix.length}:normalize=0,` : ""}${["apad", `atrim=end_sample=${whole}`, ...fades].join(",")}[out]`);
   await ffmpeg([...inputs, "-filter_complex", safeFilter(chains.join(";")), "-map", "[out]", ...RAW, file], { signal: c.signal });
+  // Covered in the finished piece, so nothing of the word is left in any track, lead or tail.
+  const hidden = heard.flatMap((v) => masks.filter((m) => m.mediaId === v.id).map((m) => ({ sound: m.sound, start: before / RATE + (m.start - v.from) / clip.speed, end: before / RATE + (m.end - v.from) / clip.speed }))).filter((m) => m.end > 0 && m.start < whole / RATE);
+  if (hidden.length) {
+    const raw = await readFile(file), data = new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length));
+    for (const m of hidden) coverSound(data, 2, RATE, [m], m.sound);
+    await writeFile(file, new Uint8Array(data.buffer));
+  }
   return { file, lead: before, length, tail: after };
 }
 
@@ -138,8 +160,8 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
   const voice = join(dir, "voice.f32");
   const words = outputWords(t, c.transcripts), speaker = new Map(words.map((w) => [w.clipId, w.mediaId]));
   let next = 0;
-  const pieces: Piece[] = [];
-  await Promise.all([0, 1, 2].map(async () => { for (let i; (i = next++) < c.spans.length;) pieces[i] = await clipAudio(c, i, speaker.get(c.spans[i]!.clip.id)); }));
+  const pieces: Piece[] = [], masks = await maskedSpans(c);
+  await Promise.all([0, 1, 2].map(async () => { for (let i; (i = next++) < c.spans.length;) pieces[i] = await clipAudio(c, i, speaker.get(c.spans[i]!.clip.id), masks); }));
   await joinPieces(pieces, voice);
 
   type Item = { args: string[]; at: number; filters: string[]; duck?: boolean; src?: Source };

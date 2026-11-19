@@ -9,7 +9,7 @@ export async function probeWithProxy(m: Media, proxy: string | undefined, signal
   const small = await probeSource({ ...m, path: proxy }, signal).catch(() => undefined);
   return small?.video ? { ...small, duration: Math.min(small.duration, original.duration), soundPath: m.path, audio: original.audio, tracks: original.tracks, voiceTrack: original.voiceTrack, loops: false, key: `${original.key}|${small.key}` } : original;
 }
-export type Source = { id: string; path: string; /** The original file, even when `path` is a preview copy. */ soundPath: string; kind: Media["kind"]; width: number; height: number; duration: number; video: boolean; audio: boolean; tracks: SoundTracks; /** Where analysis heard the speech. */ voiceTrack?: number; /** Transfer curve of HDR footage. */ hdr?: "smpte2084" | "arib-std-b67"; loops: boolean; key: string };
+export type Source = { id: string; path: string; /** The original file, even when `path` is a preview copy. */ soundPath: string; kind: Media["kind"]; width: number; height: number; duration: number; /** Source time of the first frame, for a file that holds a stretch of the source. */ starts?: number; video: boolean; audio: boolean; tracks: SoundTracks; /** Where analysis heard the speech. */ voiceTrack?: number; /** Transfer curve of HDR footage. */ hdr?: "smpte2084" | "arib-std-b67"; loops: boolean; key: string };
 
 /**
  * count: audio tracks in the file. usable: those this ffmpeg can decode; iPhones add a spatial one it cannot. mix: the track that already contains others, if any. levels: how loud each other

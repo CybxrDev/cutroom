@@ -36,6 +36,7 @@ function wordsBetween(words: Word[], from: number, to: number): Word[] {
 }
 /** The one source whose speech carries a clip: the louder of its two, preferring one that has words. Muted sources never count. */
 function speech(clip: Clip, transcripts: Map<string, Transcript>) {
+  if (clip.freeze) return undefined;
   const two = clip.layout.type === "split" || clip.layout.type === "pip" ? clip.secondary : undefined;
   return [
     { mediaId: clip.mediaId, volume: clip.volume, shift: 0 },
