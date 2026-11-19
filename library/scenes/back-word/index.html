@@ -1,0 +1,28 @@
+<style>
+  .word { position: absolute; left: 0; width: max-content; margin: 0; text-align: center; white-space: pre; color: #fff;
+    font: var(--weight-heading) calc(760 * var(--u))/.86 var(--font-heading); letter-spacing: -.02em; text-shadow: 0 .02em .12em rgb(0 0 0 / .28);
+    animation: rise calc(.42s * var(--pace)) var(--ease) backwards, leave .18s calc(var(--duration) - .18s) ease-in forwards; }
+  .caps { text-transform: uppercase; }
+  .accent { color: var(--color-accent); }
+  @keyframes rise { from { opacity: 0; transform: translateY(.28em) scale(.94); } }
+  @keyframes leave { to { opacity: 0; } }
+</style>
+<h1 class="word"></h1>
+<script>
+  window.scene = {
+    mount({ props, face }) {
+      const word = document.querySelector(".word");
+      word.textContent = props.text.trim();
+      word.classList.toggle("caps", props.caps);
+      word.classList.toggle("accent", props.color === "accent");
+      // Wide enough that letters stand out on both sides of the head.
+      const size = parseFloat(getComputedStyle(word).fontSize);
+      word.style.fontSize = `${size * Math.min(innerWidth * .94 / word.offsetWidth, innerHeight * .5 / word.offsetHeight, 1)}px`;
+      const high = word.offsetHeight, top = innerHeight * .04;
+      // The head covers the lower half of the letters: enough to be clearly behind, and still to be read.
+      const middle = face ? face.y * innerHeight + face.h * innerHeight * .12 : innerHeight * .3;
+      word.style.left = `${(innerWidth - word.offsetWidth) / 2}px`;
+      word.style.top = `${Math.max(top, Math.min(innerHeight * .6, middle - high / 2))}px`;
+    },
+  };
+</script>

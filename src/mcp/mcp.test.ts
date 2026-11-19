@@ -49,7 +49,7 @@ after(async () => { await stdio.close(); await web.close(); await server.close()
 test("the caller can learn the tools: few, described, small, with short instructions", async () => {
   for (const c of [stdio, web]) {
     const { tools } = await c.listTools(), size = JSON.stringify(tools).length;
-    assert.ok(tools.length <= 20); assert.ok(size < 31_000, `tool list is ${size} characters`);
+    assert.ok(tools.length <= 20); assert.ok(size < 34_500, `tool list is ${size} characters`);
     for (const t of tools) { assert.ok(t.description!.length > 60 && t.description!.length < 4096, t.name); assert.equal(t.inputSchema.type, "object"); assert.doesNotMatch(JSON.stringify(t.inputSchema), /\$ref|\$schema/); }
     const guide = c.getInstructions()!;
     assert.ok(guide.split(/\s+/).length < 400 && guide.length < 4096); assert.match(guide.slice(0, 512), /open_project.*render/s);

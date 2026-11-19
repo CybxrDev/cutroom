@@ -13,6 +13,7 @@ Starting from a script instead: narrate voices it, or matches the user's recordi
 Look: the guide open_project returns names a style. For a casual request take story-short (narrated short with 3D characters), 3d-explainer (how something works) or clean-presenter (person and screen).
 5. create_edit with clips by phrase or word id. Read the returned words as a viewer hears them. If a sentence starts or ends badly, fix it by word id. Act on every warning.
 6. Add only graphics, b-roll and sound that help the point: a hook title, a visual for a named thing. Anchor them to words ("p12"), not seconds. Stock: search_stock, look, fetch_media.
+Offer try_repair for dark, shaky or off-colour footage; never apply it unasked.
 7. check_frames, fix, render a draft, wait with job_status, then give the user the Studio link and say in two or three sentences what you chose and left out.
 8. When the user has marked changes in Studio, call review_notes, make one revise_edit that answers all of them, check, render. Change nothing they did not mention. Render final once they approve.
 

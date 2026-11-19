@@ -1,0 +1,10 @@
+{
+  "description": "One huge word behind the speaker's head. Place it with behind: true, so that the person covers part of it. Give it a word of four to nine letters that is being said: a shorter one disappears behind the head, a longer one gets small.",
+  "tags": ["title", "text", "hook"],
+  "duration": 2.5,
+  "props": {
+    "text": { "type": "text", "default": "PROFIT", "description": "One word, or two short ones on two lines" },
+    "color": { "type": "choice", "options": ["light", "accent"], "default": "light", "description": "accent uses the style's accent colour" },
+    "caps": { "type": "boolean", "default": true, "description": "Set in capitals" }
+  }
+}

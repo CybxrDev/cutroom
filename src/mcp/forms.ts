@@ -6,6 +6,12 @@ import { SFX } from "../render/sfx.ts";
 export const When = z.union([z.number(), z.string()]);
 const Box = z.array(z.number().min(0).max(1)).length(4);
 
+const knob = () => z.number().min(-1).max(1).optional();
+export const ColorForm = z.strictObject({
+  exposure: z.number().min(-2).max(2).optional(), contrast: knob(), saturation: knob(), warmth: knob(), tint: knob(),
+  look: z.string().optional(), look_strength: z.number().min(0).max(1).optional(),
+});
+export type ColorForm = z.infer<typeof ColorForm>;
 export const ClipForm = z.strictObject({
   media: z.string().optional().describe("Media id such as m1. Default: same as the previous clip"),
   from: When.optional().describe('Phrase or word id ("p12", "w340"), or source seconds'),
@@ -30,6 +36,10 @@ export const ClipForm = z.strictObject({
   ratio: z.number().min(0.2).max(0.8).optional().describe("Share of a split this clip gets"),
   focus: z.array(z.number().min(0).max(1)).length(2).optional().describe("Fixed crop centre [x, y] for fill or medium, instead of the face"),
   background: z.enum(["blur", "style"]).optional().describe("Behind fit or medium: the picture blurred, or the style's moving backdrop"),
+  color: ColorForm.optional().describe("Corrects light and colour: exposure (-2 to 2), contrast, saturation, warmth, tint (-1 to 1), look (path of a .cube file), look_strength (0 to 1). Get values from try_repair. {} removes it"),
+  steady: z.enum(["none", "gentle", "normal", "strong"]).optional().describe("Steadies a shaky camera, not gameplay. Test with try_repair"),
+  cutout: z.enum(["none", "person", "screen"]).optional().describe("Removes what is behind a person, or a green or blue screen. Test with try_repair"),
+  backdrop: z.string().optional().describe('With cutout: media id ("m3", "m3@12" from 12s), "#rrggbb" or "style" (default)'),
   amount: z.number().min(0).max(1).optional().describe("With fit: how far to crop in, 0 (whole picture) to 1 (fill). medium is 0.5"),
 });
 export type ClipForm = z.infer<typeof ClipForm>;
@@ -49,6 +59,7 @@ export const OverlayForm = z.strictObject({
   enter: z.enum(["cut", "fade", "pop", "slide"]).optional(), exit: z.enum(["cut", "fade", "pop", "slide"]).optional(),
   volume: z.number().min(0).max(4).optional().describe("Default 0: silent"),
   layer: z.number().int().optional(),
+  behind: z.boolean().optional().describe("Behind the person in the footage, such as a huge word behind the speaker"),
 });
 export type OverlayForm = z.infer<typeof OverlayForm>;
 export const MusicForm = z.strictObject({
@@ -68,7 +79,7 @@ export const CaptionsForm = z.strictObject({
 });
 export type CaptionsForm = z.infer<typeof CaptionsForm>;
 
-export const OPS = ["insert", "replace", "remove", "move", "trim", "cut", "change", "add", "set"] as const;
+export const OPS = ["insert", "replace", "remove", "move", "trim", "cut", "change", "add", "set", "freeze", "beat"] as const;
 export const Operation = z.strictObject({
   op: z.enum(OPS),
   ids: z.array(z.string()).optional().describe('Clip, overlay, music or sfx ids. "c3" means the whole clip with all its pieces'),
@@ -78,9 +89,11 @@ export const Operation = z.strictObject({
   start: z.number().optional(), end: z.number().optional(),
   overlays: z.array(OverlayForm).optional(), music: z.array(MusicForm).optional(), sfx: z.array(SfxForm).optional(),
   set: z.record(z.string(), z.unknown()).optional(),
+  at: When.optional(), seconds: z.number().min(0.1).max(30).optional(),
 });
 export type Operation = z.infer<typeof Operation>;
 export const SetEdit = z.strictObject({
   style: z.string().optional(), format: z.string().optional(), captions: CaptionsForm.optional(),
   denoise: z.boolean().optional(), loudness: z.number().min(-30).max(-8).optional(),
+  mask: z.strictObject({ words: z.array(z.string()).min(1), sound: z.enum(["bleep", "mute", "none"]).optional() }).optional(),
 });

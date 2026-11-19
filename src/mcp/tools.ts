@@ -20,11 +20,13 @@ import type { Context } from "./build.ts";
 import { describe, review } from "./describe.ts";
 import { largeFaces } from "./faces.ts";
 import { mediaFiles } from "./files.ts";
-import { CaptionsForm, ClipForm, MusicForm, Operation, OverlayForm, SfxForm, When } from "./forms.ts";
+import { CaptionsForm, ClipForm, ColorForm, MusicForm, Operation, OverlayForm, SfxForm, When } from "./forms.ts";
 import { alwaysRules, changeAlways, changeStated, getGuide, guideFor, guides, pickGuide, projectRules } from "./guides.ts";
 import { picture, sheet } from "./images.ts";
 import type { Frame } from "./images.ts";
 import { catalogue, item, save } from "./library.ts";
+import { tryRepair } from "./repair.ts";
+import { findBeats } from "../repair/index.ts";
 import { matchScript, voiceScript } from "./narrate.ts";
 import { allNotes, answerNotes, checkAnswers, describeNotes } from "./notes.ts";
 import { enough, uniqueSpeech } from "./speech.ts";
@@ -248,14 +250,40 @@ With script and recordings: finds every take of each line in the user's own reco
   }),
   tool({
     name: "find_highlights", title: "Find lively moments", readOnly: true,
-    description: "The loudest and most active moments of a recording, best first, with shot changes. For gameplay and other footage without much speech. It measures sound and motion, not meaning, so check candidates with look_at_footage.",
+    description: "The loudest and most active moments of a recording, best first, with shot changes. For gameplay and other footage without much speech. It measures sound and motion, not meaning, so check candidates with look_at_footage. For music: its tempo, drops and breaks.",
     input: z.strictObject({ project, media: z.string(), limit: z.number().int().min(1).max(40).optional().describe("Default 12") }),
     run: async (a) => {
       const m = getMedia(await getProject(a.project), a.media), an = await getAnalysis(a.project, a.media);
+      if (m.role === "music" || m.kind === "audio" && !an) return soon("beats", `Beats of ${m.id}`, async (c) => {
+        const b = await findBeats(a.project, m, { signal: c.signal }), first = b.bars[0] ?? b.beats[0];
+        return text(`${m.id} (${sec(m.duration)}s): ${b.bpm ? `${b.bpm} beats a minute (it may be counted at half or double). ` : ""}${b.note}`,
+          b.changes.length ? `Changes: ${b.changes.map((x) => `${x.kind} at ${sec(x.t)}s (${Math.round(Math.abs(x.size))} dB)`).join(", ")}` : "No clear drop or break.", first !== undefined && `First ${b.bars.length ? "bar" : "beat"} at ${sec(first)}s.`,
+          b.steady !== "no" && `To put cuts on the beat, end the operations of revise_edit with {"op":"beat"}. To land a drop on a clip, start the music at drop minus that clip's start.`);
+      });
       if (!an) throw new Error(`"${m.id}" is not analyzed. Call import_media with path "${m.path}" and wait for the job.`);
       const shots = an.shots.slice(0, 60);
       return text(an.highlights.length ? `Lively moments of ${m.id} (${sec(m.duration)}s), best first:\n${an.highlights.slice(0, a.limit ?? 12).map((h) => `${sec(h.start)}-${sec(h.end)}s peak ${sec(h.peak)}: ${h.reasons.join(", ")}`).join("\n")}` : `Nothing in ${m.id} stands out in sound or motion.`,
         shots.length ? `New shots start at: ${shots.map(sec).join(", ")}${an.shots.length > 60 ? ` and ${an.shots.length - 60} more` : ""}` : "One continuous shot.");
+    },
+  }),
+  tool({
+    name: "try_repair", title: "Try a picture repair",
+    description: `Shows footage before and after a repair, how sure the result is, and what to write on clips. Nothing is changed. Use it when the user asks, or offer it when frames look dark, off-colour, shaky or badly lit; never apply a repair unasked.
+color: suggests a modest correction; with like, matches another clip's light and skin; with color, shows those values or a .cube look. steady: a shaky camera. cutout: a person off their background. screen: a green or blue screen.`,
+    input: z.strictObject({
+      project, media: z.string(), kind: z.enum(["color", "steady", "cutout", "screen"]), from: When.optional().describe("Default: the start"), to: When.optional().describe("Default: 20s later. Test what the edit uses"),
+      like: z.string().optional().describe('Media to match, such as "m2", or "m2@30" for the light at 30s'), color: ColorForm.optional().describe("As on a clip"),
+      steady: z.enum(["gentle", "normal", "strong"]).optional(), backdrop: z.string().optional().describe("As on a clip"),
+    }),
+    run: async (a) => {
+      const ctx = await loadContext(a.project), m = getMedia(ctx.project, a.media), at = (v: number | string | undefined, end: boolean) => { if (v === undefined) return undefined; const n = asSeconds(v); if (n !== undefined) return n; const w = findWords(ctx, String(v), m.id); return end ? w.words[w.last]!.end : w.words[w.first]!.start; };
+      if (m.kind === "audio") throw new Error(`"${m.id}" has no picture.`);
+      const long = m.kind === "image" ? 1 : m.duration, start = at(a.from, false) ?? 0, end = Math.min(long, at(a.to, true) ?? start + 20);
+      if (end - start < 0.2) throw new Error(`Give at least 0.2s inside "${m.id}", which is ${sec(long)}s long.`);
+      if (end - start > 600) throw new Error("Try at most 10 minutes at once.");
+      const [, id, t] = /^([\w-]+)(?:@(\d+(?:\.\d+)?))?$/.exec(a.like ?? "") ?? [], other = a.like === undefined ? undefined : getMedia(ctx.project, id ?? a.like), from = Math.min(Number(t ?? 0), Math.max(0, (other?.duration ?? 0) - 1));
+      const work = (c: Parameters<Parameters<typeof soon>[2]>[0]) => tryRepair(ctx.project, { kind: a.kind, media: m, start, end, ...(other && { like: { media: other, start: from, end: other.kind === "image" ? 1 : Math.min(other.duration, from + 20) } }), color: a.color, steady: a.steady, backdrop: a.backdrop }, c), label = `Trying ${a.kind} on ${m.id}`;
+      return a.kind === "steady" || a.kind === "cutout" ? report(await wait(heavy("repair", label, work).id, MAX_WAIT)) : soon("repair", label, work);
     },
   }),
   tool({
@@ -277,11 +305,13 @@ For several versions or lengths, create several edits. To change an edit, use re
       const blank = Timeline.parse({ schema: 1, format: { id: info.id, width: info.width, height: info.height, fps: info.fps }, style, main: [{ id: "c0", mediaId: "none", in: 0, out: 1 }], captions: { preset: first.preset, position: a.captions?.position ?? first.position, maxWords: first.maxWords } });
       const e = new Editor(ctx, blank, info, a);
       e.onStyle = look.backdrop.everywhere;
+      await e.looks(a.clips);
       e.insertClips(0, a.clips);
       if (!e.items.some((x) => ctx.transcripts.has(e.voice(x.clip).mediaId))) e.t.captions.enabled = false;
       if (a.captions) await e.captions(a.captions);
       if (a.denoise) e.t.audio.denoise = true;
       await e.queue(a.overlays, a.music, a.sfx);
+      await e.settle();
       const t = e.finish(), made = await createOutput(a.project, oneLine(a.title, 100), t, "First version");
       return text(`Created output ${made.outputId} v${made.version}.${!a.style && guide?.style ? ` Style ${style}, from the guide ${guide.id}.` : ""}`, e.tightened, await editText(ctx, t, info, e.notes), "Next: fix what is listed with revise_edit, look at it with check_frames, then render a draft.");
     },
@@ -294,6 +324,9 @@ For several versions or lengths, create several edits. To change an edit, use re
 {"op":"replace","ids":["c3"],"clips":[...]}  {"op":"insert","after":"c3","clips":[...]} (or "start", "end")  {"op":"move","ids":["c5"],"after":"start"}  {"op":"remove","ids":["c4","o2"]}
 {"op":"change","ids":["c3"],"set":{"zoom":"in"}} sets clip, overlay, music or sfx fields, as named in create_edit
 {"op":"add","overlays":[...],"music":[...],"sfx":[...]}
+{"op":"freeze","at":"w88","seconds":2} holds the picture there, silent, for a label or comment
+{"op":"beat"} puts cuts between clips without speech on the beat of the music, best as the last operation. ids limits it
+{"op":"set","set":{"mask":{"words":["damn","w41"],"sound":"bleep"}}} bleeps or mutes words, also in captions. "none" undoes it
 {"op":"set","set":{"style":"...","format":"...","captions":{"position":"middle"},"denoise":true,"loudness":-14}}
 When the user left review notes, answer each one you dealt with in answers, saying in a sentence what you did.`,
     input: z.strictObject({
@@ -312,7 +345,7 @@ When the user left review notes, answer each one you dealt with in answers, sayi
       try { e = new Editor(ctx, base, await formatOf(base), { max_pause: a.max_pause }, base); e.onStyle = !!(await loadStyle(base.style).catch(() => undefined))?.backdrop.everywhere; } catch (x) { throw new Error(`Nothing was changed. ${(x as Error).message}`); }
       for (const [i, op] of a.operations.entries()) try { await e.apply(op); } catch (x) { throw new Error(`Nothing was changed. Operation ${i + 1} (${op.op}): ${(x as Error).message}`); }
       let t: Timeline;
-      try { t = e.finish(); } catch (x) { throw new Error(`Nothing was changed. ${(x as Error).message}`); }
+      try { await e.settle(); t = e.finish(); } catch (x) { throw new Error(`Nothing was changed. ${(x as Error).message}`); }
       const n = await addVersion(a.project, o.id, t, oneLine(a.summary ?? a.operations.map((x) => x.op).join(", "), 300), latest);
       const missed = a.answers ? await answerNotes(a.project, o, a.answers, notes!, n) : [];
       const before = outputDuration(base);

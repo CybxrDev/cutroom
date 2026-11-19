@@ -6,13 +6,14 @@ import { credits } from "../media/credits.ts";
 import type { FormatInfo } from "../scenes/library.ts";
 import { loadScene } from "../scenes/library.ts";
 import { inCorner, voiceOf } from "./build.ts";
+import { showRepair } from "./repair.ts";
 import { loudMusic } from "./loudness.ts";
 import type { Context } from "./build.ts";
 import { bit, cut, material, oneLine, plural, sec } from "./text.ts";
 
 const group = (id: string) => id.replace(/_\d+$/, "");
 const place = (a: Anchor) => "t" in a ? `${sec(a.t)}s` : "clip" in a ? `${a.clip}${a.offset ? `${a.offset > 0 ? "+" : ""}${+a.offset.toFixed(2)}` : ""}` : `${a.mediaId}:${a.word}${a.offset ? `${a.offset > 0 ? "+" : ""}${+a.offset.toFixed(2)}` : ""}`;
-function look(c: Clip, last: Clip): string {
+function look(c: Clip, last: Clip, sound: boolean): string {
   const l = c.layout, z = c.zoom && { from: c.zoom.from, to: last.zoom?.to ?? c.zoom.to }, out: string[] = [];
   if (l.type === "split") out.push(`split with ${c.secondary?.mediaId ?? "itself"}`);
   if (inCorner(l)) out.push(`corner circle over ${c.mediaId}`); else if (l.type === "pip") out.push(c.secondary?.mediaId ? `${c.secondary.mediaId} inset over ${c.mediaId}` : "pip");
@@ -22,6 +23,8 @@ function look(c: Clip, last: Clip): string {
   if ((l.type === "fill" || l.type === "fit") && l.focus !== "auto") out.push(`focus ${l.focus.x},${l.focus.y}`);
   if (z && z.from !== z.to) out.push(`zoom ${z.from}-${z.to}`); else if (z && z.from > 1.13) out.push(`zoom ${z.from}`);
   if (c.trackVolumes) out.push(`game at ${Object.values(c.trackVolumes)[0]}`);
+  if (c.freeze) out.push("frozen, silent");
+  out.push(...showRepair(c, sound));
   if (c.speed !== 1) out.push(`${c.speed}x`);
   if (c.transitionIn) out.push(`${c.transitionIn.type} in`);
   return out.length ? ` [${out.join(", ")}]` : "";
@@ -41,14 +44,15 @@ export function describe(ctx: Context, t: Timeline): string {
     const a = spans[r.from]!, b = spans[r.to]!, said = [...new Set(spans.slice(r.from, r.to + 1).map((s) => s.clip.id))].flatMap((id) => heard.get(id) ?? []);
     const src = said[0]?.mediaId ?? a.clip.mediaId;
     const from = said[0] ? `${said[0].id}-${said.at(-1)!.id}` : `${sec(a.clip.in)}-${sec(b.clip.out)}s`;
-    return `${r.id} ${sec(a.start)}-${sec(b.end)} ${src} ${from}${r.pieces > 1 ? ` (${r.pieces} pieces)` : ""}${look(a.clip, b.clip)}${said.length ? ` "${long ? cut(spoken(said), 140) : spoken(said)}"` : ""}`;
+    return `${r.id} ${sec(a.start)}-${sec(b.end)} ${src} ${from}${r.pieces > 1 ? ` (${r.pieces} pieces)` : ""}${look(a.clip, b.clip, ctx.project.media.find((m) => m.id === a.clip.mediaId)?.kind === "audio")}${said.length ? ` "${long ? cut(spoken(said), 140) : spoken(said)}"` : ""}`;
   });
   const name = (id: string) => oneLine(ctx.project.media.find((m) => m.id === id)?.name ?? id, 40);
   const extra = (x: { id: string; at: Anchor }, what: string, length?: number) => { const at = resolveAnchor(t, x.at, ctx.transcripts); return `${x.id} ${at === undefined ? "nowhere" : `${sec(at)}${length === undefined ? "" : `-${sec(at + length)}`}`} ${what} (at ${place(x.at)})`; };
   const more = [
-    ...t.overlays.map((o) => extra(o, o.type === "scene" ? `scene ${o.scene} ${cut(JSON.stringify(o.props), 200)}` : `${o.mediaId} ${name(o.mediaId)}${o.rect ? " in a box" : ""}`, o.duration)),
+    ...t.overlays.map((o) => extra(o, o.type === "scene" ? `scene ${o.scene} ${cut(JSON.stringify(o.props), 200)}` : `${o.mediaId} ${name(o.mediaId)}${o.rect ? " in a box" : ""}`, o.duration) + (o.behind ? " behind the person" : "")),
     ...t.audio.music.map((m) => extra(m, `music ${m.mediaId} ${name(m.mediaId)}, volume ${m.volume}`)),
     ...t.audio.sfx.map((s) => extra(s, `sfx ${s.sound}`)),
+    ...(t.audio.masks?.length ? [`Masked words: ${t.audio.masks.map((m) => `${m.mediaId}:${m.word} ${m.sound}`).join(", ")}`] : []),
   ];
   const c = t.captions;
   return [
@@ -103,7 +107,7 @@ function alike(words: OutputWord[], tr: Map<string, Transcript>): string[] {
 export async function review(ctx: Context, t: Timeline, info?: FormatInfo): Promise<string[]> {
   const out: string[] = [], total = outputDuration(t), words = outputWords(t, ctx.transcripts), spans = clipSpans(t), used = new Set(t.main.map((c) => voiceOf(c).mediaId));
   for (const id of ctx.outdated ?? []) if (used.has(id)) out.push(`The file of ${id} changed after it was transcribed, so words, captions and cuts may no longer match it. Look at the clips, tell the user, and use import_media on the file to transcribe it again.`);
-  const past = [...new Set(spans.flatMap((s) => { const v = voiceOf(s.clip), m = ctx.project.media.find((x) => x.id === v.mediaId); return m && m.kind !== "image" && v.out > m.duration + 0.1 ? [`${s.clip.id} uses ${m.id} up to ${sec(v.out)}s, but it is only ${sec(m.duration)}s long`] : []; }))];
+  const past = [...new Set(spans.flatMap((s) => { const v = voiceOf(s.clip), m = ctx.project.media.find((x) => x.id === v.mediaId); return m && !s.clip.freeze && m.kind !== "image" && v.out > m.duration + 0.1 ? [`${s.clip.id} uses ${m.id} up to ${sec(v.out)}s, but it is only ${sec(m.duration)}s long`] : []; }))];
   if (past.length) out.push(`Clips run past the end of their file: ${past.slice(0, 5).join("; ")}. Replace or trim them.`);
   if (info && total > info.duration.max + 0.5) out.push(`${sec(total)}s is over the ${info.duration.max}s limit of "${info.id}". Cut ${sec(total - info.duration.max)}s.`);
   if (info && total < info.duration.min) out.push(`${sec(total)}s is under the usual ${info.duration.min}s minimum of "${info.id}".`);
@@ -116,7 +120,7 @@ export async function review(ctx: Context, t: Timeline, info?: FormatInfo): Prom
   if (twice.length > 2) out.push(`The same footage plays twice: ${bit(twice[0]!.id)} to ${bit(twice.at(-1)!.id)}. Fine for a teaser, otherwise remove one.`);
   // Ordered by start, so the words around a cut are found without reading all of them.
   const around = (id: string, x: number) => { const ws = ctx.transcripts.get(id)?.words ?? []; let a = 0, b = ws.length; while (a < b) { const m = (a + b) >> 1; if (ws[m]!.start < x) a = m + 1; else b = m; } return ws.slice(Math.max(0, a - 3), a); };
-  const clipped = spans.flatMap((s) => { const v = voiceOf(s.clip); return [v.in, v.out].flatMap((x) => around(v.mediaId, x).filter((w) => x > w.start + 0.06 && x < w.end - 0.06).map((w) => `${bit(w.id)} "${bit(w.text)}" at the edge of ${s.clip.id}`)); });
+  const clipped = spans.flatMap((s) => { if (s.clip.freeze) return []; const v = voiceOf(s.clip); return [v.in, v.out].flatMap((x) => around(v.mediaId, x).filter((w) => x > w.start + 0.06 && x < w.end - 0.06).map((w) => `${bit(w.id)} "${bit(w.text)}" at the edge of ${s.clip.id}`)); });
   if (clipped.length) out.push(`Cut through a word: ${clipped.slice(0, 5).join(", ")}. Use word ids, or trim.`);
   // A narration without footage of its own shows only the style's background, unless graphics take the place of a picture.
   const small = new Set((await Promise.all([...new Set(t.overlays.flatMap((o) => (o.type === "scene" ? [o.scene] : [])))].map(async (id) => ((await loadScene(id).catch(() => undefined))?.tags.some((x) => SMALL.has(x)) ? [id] : [])))).flat());

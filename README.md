@@ -30,6 +30,12 @@ Ask in your own words. Name files by their full path.
 
 > Save that title as a scene called "episode card".
 
+> Make the second clip match the first one's colours, steady it, and bleep the swear words.
+
+> Put the word FREE in huge letters behind me when I say it.
+
+> Cut a montage of my best parkour moments to song.mp3, on the beat.
+
 > I left notes in Studio. Fix them.
 
 Some assistants also list ready prompts: make_short, make_long_form, make_devlog and apply_notes.

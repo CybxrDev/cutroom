@@ -11,6 +11,8 @@ import { listLibrary, loadFormat, loadScene, loadStyle, resolveProps } from "../
 import type { FormatInfo } from "../scenes/library.ts";
 import { getSpelling } from "../voice/index.ts";
 import { ClipForm, MusicForm, OverlayForm, SetEdit, SfxForm } from "./forms.ts";
+import { fromRepair, keepLook, repaired, repairOn, REPAIRS, setRepair, toRepair } from "./repair.ts";
+import { findBeats, findScreen, maskText, snapCuts } from "../repair/index.ts";
 import type { CaptionsForm, Operation } from "./forms.ts";
 import { recordedTogether } from "./session.ts";
 import { oneLine, plural } from "./text.ts";
@@ -258,6 +260,18 @@ export class Editor {
   }
   /** A clip with its layout. Fills in what makes each layout work: which picture speaks, and where the other one carries on. */
   private look(f: ClipForm, media: Media, a: number, b: number, before: Clip[], start: number, keep?: number): Clip {
+    const clip = this.arrange(f, media, a, b, before, start, keep), sound = media.kind === "audio", r = toRepair(f, this.ctx.project);
+    if (!r) return clip;
+    const on = getMedia(this.ctx.project, repaired(clip, sound).mediaId);
+    if (on.kind === "audio") fail("There is no picture in this clip to correct, steady or cut out. Give the footage in second.");
+    if (on.kind === "image" && (r.steady || r.cut?.what === "person")) fail(`"${on.id}" is a still image: ${r.steady ? "there is nothing to steady" : "people are only cut out of video"}.`);
+    if (r.cut && twoPictures(clip) && !besideOf(clip)) fail(`cutout does not work when both pictures come from "${on.id}".`);
+    if (r.cut && clip.layout.type === "pip" && f.backdrop) fail("An inset that is cut out stands on the picture under it, so it takes no backdrop.");
+    if (r.steady && ["gameplay", "screen"].includes(on.role)) this.say(`${on.id} is ${on.role === "screen" ? "a screen recording" : "gameplay"}. Steadying bends its picture; take steady out unless the camera itself shook.`);
+    setRepair(clip, sound, r);
+    return clip;
+  }
+  private arrange(f: ClipForm, media: Media, a: number, b: number, before: Clip[], start: number, keep?: number): Clip {
     const { width, height } = this.t.format, length = b - a, speed = f.speed ?? 1;
     if (f.game_volume !== undefined) {
       const { audioTracks: tracks, voiceTrack: voice } = media;
@@ -301,6 +315,8 @@ export class Editor {
     }
     const tall = height > width, w = tall ? 0.42 : 0.26;
     const place = rect(f.box) ?? { x: tall ? 0.06 : 0.71, y: tall ? 0.13 : 0.62, w, h: Math.min(0.32, w * width / height * (tall ? 1 : 0.75)) };
+    // Someone cut out stands on the lower edge: anywhere else their body would end in mid-air.
+    if (type === "pip" && !f.box && f.cutout && f.cutout !== "none") { const w = tall ? 0.6 : 0.34, h = Math.min(0.5, w * width / height * (tall ? 1 : 0.85)); Object.assign(place, { x: tall ? 0.02 : 0.64, w, h, y: 1 - h }); }
     if (type === "corner" && !f.box) {
       // Out of the way of the captions and, in a tall picture, of the app's own buttons.
       const size = tall ? 0.34 * width : 0.3 * height, low = this.t.captions.enabled && !["top", "upper"].includes(this.t.captions.position);
@@ -333,9 +349,10 @@ export class Editor {
     return 0;
   }
   voice(c: Clip) { return voiceOf(c); }
+  private soundOnly(c: Clip) { return getMedia(this.ctx.project, c.mediaId).kind === "audio"; }
   /** The form that would give this clip its look, so a change can alter one part and keep the rest. */
   private lookOf(c: Clip): ClipForm {
-    const l = c.layout, flip = inverted(c), form: ClipForm = { speed: c.speed, volume: flip ? c.secondary!.volume : c.volume, layout: l.type };
+    const l = c.layout, flip = inverted(c), form: ClipForm = { speed: c.speed, volume: flip ? c.secondary!.volume : c.volume, layout: l.type, ...fromRepair(repairOn(c, this.soundOnly(c))) };
     if (c.trackVolumes) form.game_volume = Object.values(c.trackVolumes)[0];
     if ((l.type === "fill" || l.type === "fit") && l.focus !== "auto") form.focus = [l.focus.x, l.focus.y];
     if (l.type === "fit") { if (l.amount) form.amount = l.amount; form.background = l.background === "style" ? "style" : "blur"; }
@@ -361,6 +378,8 @@ export class Editor {
       let made: Clip[];
       try { made = this.pieces(form, this.items.slice(0, index), n ? undefined : keep?.media); }
       catch (e) { throw new Error(`Clip ${n + 1} of ${forms.length}: ${(e as Error).message}`); }
+      // A correction made for one recording does not fit another.
+      if (keep && !REPAIRS.some((k) => f[k] !== undefined)) for (const c of made) if (voiceOf(c).mediaId !== keep.media) setRepair(c, this.soundOnly(c), undefined);
       const id = keep && n === 0 ? keep.id : `c${this.nextGroup()}`;
       if (f.transition === "none") this.cuts.add(id);
       this.items.splice(index, 0, ...made.map((clip, i): Item => ({ clip: { ...clip, id: made.length > 1 ? `${id}_${i + 1}` : id }, ...(keep && n === 0 && { replaces: keep.replaces }) })));
@@ -380,8 +399,8 @@ export class Editor {
   private dropPicture(clips: string[]) { this.t.overlays = this.t.overlays.filter((o) => !(o.type === "scene" && o.layer === PICTURE && "clip" in o.at && clips.some((c) => group(c) === group((o.at as { clip: string }).clip)))); }
   /** A replacement keeps the speed and layout of what it replaces unless it says otherwise. */
   private inherit(look: ClipForm, f: ClipForm): ClipForm {
-    if (f.layout || f.second || f.crop || f.focus || f.amount !== undefined) return { speed: look.speed, volume: look.volume, ...f };
-    return { ...look, ...f };
+    if (f.layout || f.second || f.crop || f.focus || f.amount !== undefined) return { speed: look.speed, volume: look.volume, ...pick({ color: look.color, steady: look.steady, cutout: look.cutout, backdrop: look.backdrop }), ...f, ...(f.cutout === "none" && { backdrop: undefined }) };
+    return { ...look, ...f, ...(f.cutout === "none" && { backdrop: undefined }) };
   }
 
   find(ref: string): number[] {
@@ -401,6 +420,8 @@ export class Editor {
   }
   /** Shortens, or with other bounds lengthens, a clip in its own source time. Both pictures move together. */
   private bound(c: Clip, from: number, to: number): Clip {
+    // A frozen picture stays the same picture; only how long it stands changes.
+    if (c.freeze) return { ...c, out: round(c.in + to - from) };
     return { ...c, in: round(from), out: round(to), ...(c.secondary?.in !== undefined && { secondary: { ...c.secondary, in: Math.max(0, round(c.secondary.in + from - c.in)) } }) };
   }
   /** Takes a range of source time out of an item. */
@@ -477,9 +498,10 @@ export class Editor {
     fail(this.notes.slice(notes).join(" ") || (op.op === "cut" ? "What plays there was already removed or replaced by an earlier operation in this list." : op.op === "move" ? "The clips are already in that place." : op.op === "replace" ? "The new clips are the same as the old ones." : "The edit already has these values, so this would change nothing."));
   }
   private async perform(op: Operation) {
+    await this.looks([...op.clips ?? [], ...(op.op === "change" && op.set ? [op.set as ClipForm] : [])]);
     const ids = op.ids ?? [], { overlays, audio } = this.t;
     const needIds = () => { if (!ids.length) fail(`"${op.op}" needs ids.`); };
-    const allowed: Record<Operation["op"], string[]> = { insert: ["after", "clips"], replace: ["ids", "clips"], remove: ["ids"], move: ["ids", "after"], trim: ["ids", "start", "end"], cut: ["from", "to"], change: ["ids", "set"], add: ["overlays", "music", "sfx"], set: ["set"] };
+    const allowed: Record<Operation["op"], string[]> = { insert: ["after", "clips"], replace: ["ids", "clips"], remove: ["ids"], move: ["ids", "after"], trim: ["ids", "start", "end"], cut: ["from", "to"], change: ["ids", "set"], add: ["overlays", "music", "sfx"], set: ["set"], freeze: ["at", "seconds"], beat: ["ids"] };
     const extra = Object.keys(op).filter((k) => k !== "op" && op[k as keyof Operation] !== undefined && !allowed[op.op].includes(k));
     if (extra.length) fail(`"${op.op}" does not take ${extra.join(", ")}. It takes ${allowed[op.op].join(", ")}.`);
     const extras = [overlays, audio.music, audio.sfx] as { id: string }[][];
@@ -543,8 +565,87 @@ export class Editor {
         if (!op.overlays?.length && !op.music?.length && !op.sfx?.length) fail(`"add" needs overlays, music or sfx. To add clips, use "insert".`);
         return this.queue(op.overlays, op.music, op.sfx);
       }
+      case "freeze": return this.freeze(op.at ?? fail(`"freeze" needs at: the word, clip or output second to stop on.`), op.seconds ?? 2);
+      case "beat": return this.beat(ids);
       case "set": return this.settings(parse(SetEdit, op.set ?? {}, "set"));
     }
+  }
+  /** Takes the user's colour looks into the project, before anything refers to them. */
+  async looks(forms: ClipForm[]) { for (const f of forms) if (f?.color && typeof f.color === "object") for (const w of await keepLook(this.ctx.project.id, f.color)) this.say(w); }
+  /** Measures green screens, whose colour differs from recording to recording. Once per recording. */
+  async settle() {
+    const todo = Map.groupBy(this.items.filter(({ clip }) => { const r = repairOn(clip, this.soundOnly(clip)); return r?.cut?.what === "screen" && !r.cut.screen; }).map((x) => x.clip), (c) => repaired(c, this.soundOnly(c)).mediaId);
+    for (const [id, clips] of todo) {
+      const media = getMedia(this.ctx.project, id), at = clips.map((c) => repaired(c, this.soundOnly(c))), longest = at.reduce((a, b) => (b.out - b.in > a.out - a.in ? b : a));
+      const s = await findScreen(media, media.path, { start: longest.in, end: Math.min(longest.out, media.kind === "image" ? Infinity : media.duration) });
+      if (!s.screen) return fail(`${id}: ${s.why.join(" ")}`);
+      if (s.sure !== "high") this.say(`The green or blue screen in ${id}: ${s.why.join(" ")}`);
+      for (const c of clips) repairOn(c, this.soundOnly(c))!.cut!.screen = s.screen;
+    }
+  }
+  /** The clips as they stand in the middle of a revision. */
+  private now() { const t = { ...this.t, main: this.items.map((x) => x.clip) }; return { t, spans: clipSpans(t), words: outputWords(t, this.ctx.transcripts) }; }
+  /** Stops the picture at a moment, silently, and then goes on from there. */
+  private freeze(at: When, seconds: number) {
+    const { spans, words } = this.now(), p = this.place(at, spans, words), t = Math.min(p.t, spans.at(-1)!.end - 0.001), i = spans.findIndex((s) => t < s.end), span = spans[i]!, item = this.items[i]!, { clip } = item;
+    if (clip.freeze) fail("The picture stands still there already. Use trim on that clip to hold it longer.");
+    if (this.soundOnly(clip)) fail("A narration cannot be stopped this way: its sound would stop too. Place the footage as second, and choose a moment to hold.");
+    if (getMedia(this.ctx.project, clip.mediaId).kind === "image") fail("That is a still image already.");
+    const v = voiceOf(clip), speaker = getMedia(this.ctx.project, v.mediaId), source = Math.min(clip.out, Math.max(clip.in, clip.in - v.in + offWord(this.ctx, speaker, v.in - clip.in + outputToSource(span, t), "in"))), done = (source - clip.in) / (clip.out - clip.in), z = clip.zoom, scale = z && round(z.from + (z.to - z.from) * (z.ease === "smooth" ? done * done * (3 - 2 * done) : done));
+    const first = source - clip.in >= SHORTEST, second = clip.out - source >= SHORTEST, id = `c${this.nextGroup()}`;
+    const { transitionIn, ...still } = clip, held: Clip = { ...still, id, in: round(source), out: round(source + seconds), speed: 1, freeze: true, ...(clip.secondary?.in !== undefined && { secondary: { ...clip.secondary, in: round(clip.secondary.in + source - clip.in) } }), ...(scale && { zoom: { from: scale, to: scale, ease: "linear" as const } }) };
+    if (first && second) {
+      const g = group(clip.id), piece = new RegExp(`^${g}_(\\d+)$`), n = Math.max(0, ...[...this.items.map((x) => x.clip), ...this.base?.t.main ?? []].map((c) => Number(piece.exec(c.id)?.[1] ?? 0)));
+      const a = this.bound(clip, clip.in, source), { transitionIn: _, ...b } = this.bound(clip, source, clip.out);
+      if (z && scale) { a.zoom = { from: z.from, to: scale, ease: z.from === scale ? z.ease : "linear" }; b.zoom = { from: scale, to: z.to, ease: "linear" }; }
+      a.id = clip.id === g ? `${g}_${n + 1}` : clip.id;
+      b.id = `${g}_${clip.id === g ? n + 2 : n + 1}`;
+      this.items.splice(i, 1, { ...item, clip: a }, { clip: held }, { ...item, clip: b });
+    } else {
+      if (!first && transitionIn) { held.transitionIn = transitionIn; item.clip = still as Clip; }
+      this.items.splice(first ? i + 1 : i, 0, { clip: held });
+    }
+    this.say(`${id} holds the picture for ${seconds}s. Put what it should show on it: overlays with at "${id}" and until "${id}". It is silent apart from music.`);
+  }
+  /** Moves the cuts between clips without speech onto the beat of the music. */
+  private async beat(ids: string[]) {
+    const { t, spans, words } = this.now(), music = this.t.audio.music[0] ?? fail(`"beat" needs music in the edit. Add it first, in an operation before this one.`), media = getMedia(this.ctx.project, music.mediaId), wait = this.waiting.find((w) => w.item === music);
+    const at = wait?.at !== undefined ? asSeconds(wait.at) === 0 ? 0 : this.place(wait.at, spans, words).t : resolveAnchor(t, music.at, this.ctx.transcripts) ?? 0, chosen = ids.length ? new Set(ids.flatMap((id) => this.need(id))) : undefined, spoken = new Set(words.map((w) => w.clipId));
+    const beats = await findBeats(this.ctx.project.id, media), { fps } = this.t.format;
+    if (beats.steady === "no" && !beats.changes.some((c) => c.kind === "drop")) fail(`${media.id}: ${beats.note}`);
+    const free = (c: Clip, i: number) => (!chosen || chosen.has(i)) && (c.freeze || !spoken.has(c.id) && !this.soundOnly(c));
+    if (!this.items.some((x, i) => free(x.clip, i))) fail("Every clip here has speech, and words are not cut to fit music. Put b-roll on the beat instead, or give clips without speech.");
+    const snapped = snapCuts(this.items.map(({ clip }, i) => {
+      const other = clip.secondary?.mediaId ? getMedia(this.ctx.project, clip.secondary.mediaId) : undefined, own = getMedia(this.ctx.project, clip.mediaId), left = (m: Media, from: number) => m.kind === "video" ? (m.duration - from) / clip.speed : Infinity;
+      return { length: (clip.out - clip.in) / clip.speed, fixed: !free(clip, i), max: clip.freeze ? Infinity : Math.min(left(own, clip.in), other ? left(other, clip.secondary!.in ?? clip.in) : Infinity) };
+    }), beats, { music: music.in - at, fps });
+    let moved = 0;
+    const on = { beat: 0, bar: 0, drop: 0, none: 0 };
+    snapped.forEach((s, i) => { const x = this.items[i]!; if (!free(x.clip, i)) return; on[s.on]++; if (Math.abs(s.length - (x.clip.out - x.clip.in) / x.clip.speed) > 0.001) moved++; x.clip = { ...x.clip, out: Math.round((x.clip.in + s.length * x.clip.speed) * 1e6) / 1e6 }; });
+    this.say(`Cuts set to ${media.id}${beats.bpm ? `, ${beats.bpm} beats a minute` : ""}: ${[on.drop && plural(on.drop, "drop"), on.bar && `${plural(on.bar, "bar")}`, on.beat && plural(on.beat, "beat"), on.none && `${on.none} left where ${on.none > 1 ? "they were" : "it was"}, with no beat in reach`].filter(Boolean).join(", ")}. ${plural(moved, "clip")} changed length.${beats.steady === "yes" ? "" : ` ${beats.note}`} Later changes of length move the cuts off the beat: run beat again last.`);
+  }
+  /** Words nobody should hear. By id one use, by spelling every use in the footage. */
+  private mask(f: { words: string[]; sound?: "bleep" | "mute" | "none" | undefined }) {
+    const c = this.t.captions, sound = f.sound ?? "bleep", masks = new Map((this.t.audio.masks ?? []).map((m) => [`${m.mediaId}:${m.word}`, m])), all = [...this.ctx.transcripts.values()], done = new Set<string>();
+    const put = (mediaId: string, w: Word) => {
+      const key = `${mediaId}:${w.id}`;
+      done.add(key);
+      if (sound === "none") { if (masks.delete(key)) { const s = this.ctx.spelling?.get(key); if (s === undefined) delete c.corrections[key]; else c.corrections[key] = s; } return; }
+      if (!masks.has(key) && c.corrections[key] !== "") c.corrections[key] = maskText(c.corrections[key] ?? w.text);
+      masks.set(key, { mediaId, word: w.id, sound });
+    };
+    const spelled = new Set<string>();
+    for (const ref of f.words) {
+      if (/^(?:[\w-]+:)?[pw]\d+$/.test(ref)) { const w = findWords(this.ctx, ref, this.onlyVoice()); for (const x of w.words.slice(w.first, w.last + 1)) { put(w.mediaId, x); if (ref.includes("w")) spelled.add(plain(x.text)); } continue; }
+      const parts = ref.split(/\s+/).map(plain).filter(Boolean);
+      let hits = 0;
+      for (const t of all) t.words.forEach((_, i) => { if (parts.length && parts.every((p, k) => plain(t.words[i + k]?.text ?? "") === p)) { hits++; parts.forEach((_, k) => put(t.mediaId, t.words[i + k]!)); } });
+      if (!hits) fail(`"${ref}" is not in the transcript. It may be written in another way there: read it, and mask by word id.`);
+    }
+    if (masks.size) this.t.audio.masks = [...masks.values()]; else delete this.t.audio.masks;
+    const said = this.now().words, more = said.filter((w) => spelled.has(plain(w.text)) && !masks.has(`${w.mediaId}:${w.id}`));
+    if (sound !== "none" && more.length) this.say(`Also said and not masked: ${more.slice(0, 10).map((w) => `${w.id} "${w.text}"`).join(", ")}. To mask every use, give the word itself.`);
+    if (sound !== "none") this.say(`${plural(said.filter((w) => done.has(`${w.mediaId}:${w.id}`)).length, "word")} of this edit masked in sound and captions. Titles and other graphics that show the word are not changed. Listen once before posting: only words the transcript has can be found.`);
   }
   private needAny(id: string) {
     const at = this.find(id), other = [...this.t.overlays, ...this.t.audio.music, ...this.t.audio.sfx].map((x) => x.id);
@@ -553,6 +654,12 @@ export class Editor {
   private trim(id: string, by: number, side: "start" | "end") {
     const at = this.need(id), length = () => this.items.reduce((n, x) => n + (x.clip.out - x.clip.in) / x.clip.speed, 0), before = length();
     let left = by;
+    if (at.length === 1 && this.items[at[0]!]!.clip.freeze) {
+      const item = this.items[at[0]!]!, { clip } = item;
+      if (clip.out - clip.in - by < 0.1) fail(`"${id}" stands for ${(clip.out - clip.in).toFixed(1)}s. Use "remove" to take it out.`);
+      item.clip = { ...clip, out: round(clip.out - by) };
+      return;
+    }
     for (const i of side === "start" ? at : at.toReversed()) {
       const item = this.items[i]!, { clip } = item, step = left * clip.speed, media = getMedia(this.ctx.project, clip.mediaId), v = this.voice(clip), speaker = getMedia(this.ctx.project, v.mediaId);
       if (step >= clip.out - clip.in - SHORTEST && at.length > 1) { left -= (clip.out - clip.in) / clip.speed; item.clip = { ...clip, id: "" }; if (left > 0.01) continue; break; }
@@ -580,7 +687,8 @@ export class Editor {
       if ((f.scene && o.type !== "scene") || (f.media && o.type !== "media")) fail(`"${id}" is a ${o.type} overlay. Remove it and add another to change its kind.`);
       if (o.type === "scene") { if (f.scene) o.scene = f.scene; o.props = { ...o.props, ...f.props }; }
       else Object.assign(o, pick({ mediaId: f.media, in: f.from, rect: rect(f.box), fit: f.fit, motion: f.motion, enter: f.enter, exit: f.exit, volume: f.volume }));
-      Object.assign(o, pick({ duration: f.seconds, layer: f.layer }));
+      Object.assign(o, pick({ duration: f.seconds, layer: f.layer, behind: f.behind }));
+      if (!o.behind) delete o.behind;
       if (f.seconds !== undefined) delete o.until;
       if (f.at !== undefined || f.until !== undefined) this.waiting.push({ overlay: o, at: f.at, until: f.until });
     } else if (m) {
@@ -608,15 +716,16 @@ export class Editor {
         // What only the old layout knows is left behind; what both share, such as crops and volumes, moves along.
         for (const [k, ...fits] of [["focus", "fill", "medium", ...(f.layout ? [] : ["fit"])], ["amount", ...(f.layout ? [] : ["fit"])], ["ratio", "split"], ["background", "fit", "medium"], ["box", ...(f.layout && f.layout !== old.layout ? [] : ["pip", "corner"])], ["crop", "split", "pip", "corner"], ["second", "split", "pip", "corner", ...(media.kind === "audio" ? ["fill", "fit", "medium"] : [])]] as const) if (!(fits as readonly string[]).includes(layout ?? "split")) delete old[k];
         const same = !!old.second && (!f.second?.media || f.second.media === old.second.media), was = old.second?.from;
+        if (f.cutout !== undefined && !f.box && f.cutout !== (old.cutout ?? "none")) delete old.box;
         if (!same) delete old.second; else delete old.second!.from;
         const second = old.second || f.second ? { ...old.second, ...f.second } : undefined, move = f.second?.from !== undefined || f.second?.sync !== undefined;
         // Asked to keep step without saying where: as they are at the start of the clip, unless their distance is known.
         if (same && f.second?.sync && f.second.from === undefined && second!.media && this.lag(media, getMedia(this.ctx.project, second!.media)) === undefined) this.lags.set(pairOf(media.id, second!.media), (was ?? 0) - start);
-        const next = this.look({ ...old, ...f, layout, second }, media, v.in, v.out, this.items.slice(0, i).map((x) => x.clip), start, same && !move ? was : undefined);
+        const next = this.look({ ...old, ...f, ...(f.cutout === "none" && { backdrop: undefined }), layout, second }, media, v.in, v.out, this.items.slice(0, i).map((x) => x.clip), start, same && !move ? was : undefined);
         const zoom = f.zoom === undefined ? clip.zoom : this.zoom(f.zoom, done / total, (done + length) / total);
         const transition = f.transition === undefined ? clip.transitionIn : f.transition !== "none" && i === at[0] ? comesIn(f.transition) : undefined;
         if (f.transition === "none") this.cuts.add(clip.id);
-        this.items[i]!.clip = { ...next, id: clip.id, ...(zoom && { zoom }), ...(transition && { transitionIn: transition }) };
+        this.items[i]!.clip = { ...next, id: clip.id, ...(clip.freeze && { freeze: true, speed: 1 }), ...(zoom && { zoom }), ...(transition && { transitionIn: transition }) };
         done += length;
       }
     }
@@ -630,6 +739,7 @@ export class Editor {
     }
     if (f.format) { this.info = await loadFormat(f.format); this.t.format = { id: f.format, width: this.info.width, height: this.info.height, fps: this.info.fps }; }
     if (f.captions) await this.captions(f.captions);
+    if (f.mask) this.mask(f.mask);
     if (f.denoise !== undefined) this.t.audio.denoise = f.denoise;
     if (f.loudness !== undefined) this.t.audio.targetLufs = f.loudness;
   }
@@ -692,6 +802,7 @@ export class Editor {
         o = { id: this.nextId("o"), type: "media", mediaId: m.id, at: none, in: from, duration: f.seconds ?? (m.kind === "video" ? Math.min(3, m.duration - from) : 2.5), layer: f.layer ?? 0,
           ...(f.box && { rect: rect(f.box) }), fit: f.fit ?? "cover", volume: f.volume ?? 0, motion: f.motion ?? (m.kind === "image" && !f.box ? "push-in" : "none"), enter: f.enter ?? (f.box ? "pop" : "cut"), exit: f.exit ?? "cut" };
       }
+      if (f.behind) o.behind = true;
       this.t.overlays.push(o);
       this.waiting.push({ overlay: o, at: f.at, until: f.until });
     }
