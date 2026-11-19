@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, open, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, rename, utimes, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -12,7 +12,7 @@ import { pictureFilter } from "./picture.ts";
  * One correction. Zero everywhere changes nothing.
  * exposure: stops, about -2 to 2. contrast, saturation, warmth (blue to orange), tint (green to magenta): -1 to 1.
  */
-export type Grade = { exposure: number; contrast: number; saturation: number; warmth: number; tint: number; /** The user's look on top, 0 to 1 of it. */ lut?: { file: string; strength: number } };
+export type Grade = { exposure: number; contrast: number; saturation: number; warmth: number; tint: number; /** The user's look on top, 0 to 1 of it. file is a full path. */ lut?: { file: string; strength: number } | undefined };
 export const NEUTRAL: Grade = { exposure: 0, contrast: 0, saturation: 0, warmth: 0, tint: 0 };
 const LIMITS = { exposure: 2, contrast: 1, saturation: 1, warmth: 1, tint: 1 } as const;
 const KNOBS = Object.keys(LIMITS) as (keyof typeof LIMITS)[];
@@ -134,6 +134,15 @@ export function cubeWarnings(cube: Cube): string[] {
   return out;
 }
 
+/** Keeps a look with the project: checked, and written afresh as plain numbers. Returns its name for a grade. */
+export async function saveLook(dir: string, file: string): Promise<{ name: string; warnings: string[] }> {
+  const cube = await readCube(file), rows = Array.from({ length: cube.size ** 3 }, (_, i) => Array.from(cube.values.subarray(i * 3, i * 3 + 3), (v) => v.toFixed(6)).join(" "));
+  const text = `LUT_3D_SIZE ${cube.size}\n${rows.join("\n")}\n`, slug = cube.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "look";
+  const name = `look-${slug}-${createHash("sha256").update(text).digest("hex").slice(0, 8)}.cube`, to = join(dir, name);
+  if (!existsSync(to)) { await mkdir(dir, { recursive: true }); const tmp = `${to}.${randomUUID()}.tmp`; await writeFile(tmp, text); await rename(tmp, to); }
+  return { name, warnings: cubeWarnings(cube) };
+}
+
 // ---------- to ffmpeg ----------
 
 const POINTS = 33;
@@ -151,17 +160,19 @@ export function gradeTable(g: Grade, cube?: Cube): string {
 export async function gradeFile(dir: string, grade: Grade): Promise<string> {
   const g = checkGrade(grade), cube = g.lut && g.lut.strength > 0 ? await readCube(g.lut.file) : undefined, table = gradeTable(g, cube);
   const name = `${createHash("sha256").update(table).digest("hex").slice(0, 16)}.cube`;
-  if (!existsSync(join(dir, name))) {
+  const now = new Date();
+  // Its time says when it was last used, for clearing out old ones.
+  if (!await utimes(join(dir, name), now, now).then(() => true, () => false)) {
     await mkdir(dir, { recursive: true });
     const tmp = join(dir, `${name}.${randomUUID()}.tmp`);
     await writeFile(tmp, table); await rename(tmp, join(dir, name));
   }
   return name;
 }
-/** Takes and gives bt709 yuv420p. Ten bits in between avoid bands in skies and walls. */
-export function gradeFilter(name: string): string {
+/** Takes and gives bt709 yuv420p, or yuva420p with alpha. Ten bits in between avoid bands in skies and walls. */
+export function gradeFilter(name: string, alpha = false): string {
   if (!/^[0-9a-f]{16}\.cube$/.test(name)) throw new Error("Internal error: unexpected colour table name.");
-  return `setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,zscale=m=gbr:r=pc,format=gbrp10le,lut3d=${name}:interp=tetrahedral,zscale=m=709:r=tv:d=ordered,format=yuv420p`;
+  return `setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,zscale=m=gbr:r=pc,format=${alpha ? "gbrap10le" : "gbrp10le"},lut3d=${name}:interp=tetrahedral,zscale=m=709:r=tv:d=ordered,format=${alpha ? "yuva420p" : "yuv420p"}`;
 }
 
 // ---------- measuring and suggesting ----------
@@ -206,7 +217,8 @@ export function suggestMatch(clip: Colour, reference: Colour): Suggestion {
   const limit = (v: number, m: number) => { const x = v * part; return Math.abs(x) > m ? Math.sign(x) * m : x; };
   let grade: Grade = { ...NEUTRAL, exposure: limit(exposure, most.e), warmth: limit(warmth, most.w), tint: limit(tint, most.t) };
   why.push(faces ? "Compared the skin of the face in both clips." : "No face in both clips, so only the overall light was compared and half of the difference is suggested. If the clips show different things, trust your eyes over this.");
-  if (Math.abs(exposure * part) > most.e || Math.abs(warmth * part) > most.w || Math.abs(tint * part) > most.t) why.push("The clips differ by more than a modest correction can hide, so they will not match completely.");
+  const far = Math.abs(exposure * part) > most.e || Math.abs(warmth * part) > most.w || Math.abs(tint * part) > most.t;
+  if (far) why.push("The clips differ by more than a modest correction can hide, so they will not match completely.");
   if (faces) {
     grade = keepSkin(grade, from, why);
     // Darkening strengthens colour, and phones differ in how vivid they draw a face.
@@ -215,11 +227,13 @@ export function suggestMatch(clip: Colour, reference: Colour): Suggestion {
   }
   const light = (c: Colour) => (faces ? c.samples.flatMap((s) => s.skin ? [Math.log2(luma(s.skin))] : []) : c.samples.map((s) => Math.log2(Math.max(0.002, luma(s.mean)))));
   const drift = Math.max(spread(light(clip)), spread(light(reference)));
+  // What suits the bright part of such a clip would ruin the dark part.
+  if (drift > 0.35) grade.exposure *= Math.max(0.5, 0.35 / drift);
   if (drift > 0.35) why.push(`The light changes inside a clip by about ${drift.toFixed(1)} stops; one correction cannot follow that. Split the clip where it changes.`);
   grade = finish(grade);
   const worthIt = !small(grade);
   if (!worthIt) why.push("The clips already match closely; leave them.");
-  return { grade: worthIt ? grade : NEUTRAL, sure: !faces ? "low" : drift > 0.35 || a.length < 5 || b.length < 5 ? "medium" : "high", worthIt, why };
+  return { grade: worthIt ? grade : NEUTRAL, sure: !faces || far && drift > 0.35 ? "low" : far || drift > 0.35 || a.length < 5 || b.length < 5 ? "medium" : "high", worthIt, why };
 }
 
 /** A modest correction for one clip on its own: too dark, too flat, or a cast on the skin. Leaves pictures that are dark or coloured on purpose alone. */

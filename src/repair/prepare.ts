@@ -27,8 +27,8 @@ export type Steady = Prepared<Omit<z.infer<typeof SteadyInfo>, keyof typeof Comm
 export type Cutout = Prepared<Omit<z.infer<typeof CutoutInfo>, keyof typeof Common>>;
 
 /** Frames beyond the wanted stretch, so that small trims and transitions reuse the work. */
-const HANDLE = 1, MOST_SECONDS = 180, MOST_BYTES = 6e9;
-const versions = { steady: 1, cutout: 2, beats: 1 };
+const HANDLE = 1, MOST_SECONDS = 600, MOST_BYTES = 6e9;
+const versions = { steady: 1, cutout: 2, beats: 2 };
 
 /** One folder per source file as it is now: an edited source has another name, so nothing stale is reused. */
 export async function place(projectId: string, media: Media, kind: keyof typeof versions, settings: string) {
@@ -77,6 +77,10 @@ export async function measureMotion(media: Media, source: string, r: Range, o: W
   return { moves, ...f };
 }
 
+/** The steadied picture if it was made before, without doing any work. */
+export async function steadyReady(projectId: string, media: Media, r: Range, strength: Strength): Promise<Steady | undefined> {
+  return find(await place(projectId, media, "steady", strength), SteadyInfo, { start: r.start, end: Math.min(r.end, frames(media, r).to) });
+}
 /** Heavy: run it inside a job. Reused for any stretch it already covers. `shots`: times where a new shot begins. */
 export async function steadyPicture(projectId: string, media: Media, r: Range, o: Work & { strength?: Strength; shots?: number[] } = {}): Promise<Steady> {
   const strength = o.strength ?? "normal", dir = await place(projectId, media, "steady", strength);
@@ -103,10 +107,10 @@ export async function steadyPicture(projectId: string, media: Media, r: Range, o
  * Heavy: run it inside a job. A grey video, white where a person is. "quick" is for text behind someone, where the background stays and
  * edges are forgiven; "fine" for a new background. `steady` cuts out the steadied picture instead of the source.
  */
-export async function cutoutPeople(projectId: string, media: Media, r: Range, o: Work & { quality?: "quick" | "fine"; steady?: Steady } = {}): Promise<Cutout> {
+export async function cutoutPeople(projectId: string, media: Media, r: Range, o: Work & { quality?: "quick" | "fine"; steady?: Steady | undefined; /** Seconds added at each end. */ handle?: number } = {}): Promise<Cutout> {
   const quality = o.quality ?? "quick", dir = await place(projectId, media, "cutout", `${quality} ${o.steady?.file ?? ""}`);
   return serialize(`repair:${dir}`, async () => {
-    const f = frames(media, r, 0.5), old = await find(dir, CutoutInfo, { start: r.start, end: Math.min(r.end, f.to) });
+    const f = frames(media, r, o.handle ?? 0.5), old = await find(dir, CutoutInfo, { start: r.start, end: Math.min(r.end, f.to) });
     if (old) return old;
     const shift = o.steady?.from ?? 0, source = o.steady?.file ?? media.path, { w, h } = sized(media, quality === "fine" ? 1920 : 1280), id = randomUUID(), temporary = join(dir, `${id}.partial.mkv`);
     const filter = o.steady ? pictureFilter({ ...media, hdr: false }, source, w, h) : pictureFilter(media, source, w, h);

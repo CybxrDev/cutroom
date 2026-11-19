@@ -14,7 +14,7 @@ export async function tileSheet(out: string, rows: Tile[][], o: { height?: numbe
   const draw = async (tile: Tile, at: string) => {
     const label = `drawtext=${FONT ? `fontfile='${FONT}':` : ""}text='${tile.label.replace(/[^\w .+-]/g, " ")}':fontsize=20:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=5:x=6:y=6`;
     for (const back of [0, 0.2, 1]) {
-      await run(FFMPEG, ["-v", "error", "-nostdin", "-y", "-ss", Math.max(0, tile.t - back).toFixed(4), ...SAFE_INPUT, "-i", tile.file, "-map", "0:V:0", "-frames:v", "1",
+      await run(FFMPEG, ["-v", "error", "-nostdin", "-y", /* Still images cannot be searched, not even for their start. */ ...(tile.t > back ? ["-ss", (tile.t - back).toFixed(4)] : []), ...SAFE_INPUT, "-i", tile.file, "-map", "0:V:0", "-frames:v", "1",
         "-vf", `${tile.filter ? `${tile.filter},` : ""}scale=-2:${high}:flags=area,setsar=1,${label},pad=iw+4:ih+4,format=yuvj420p`, at], { signal: o.signal, cwd: tile.cwd });
       if (existsSync(at)) return at;
     }

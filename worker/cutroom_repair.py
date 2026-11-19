@@ -415,12 +415,13 @@ def beats(path):
     drift = float(np.median(np.abs(np.diff(seconds) - np.median(np.diff(seconds))))) if len(seconds) > 2 else 1.0
     clock = grid(v, times, period)
     if clock:
-        # A quiet opening may play only between the beats; the bass and the fuller sound decide which half is the beat.
+        # A quiet opening may play only between the beats, and in swing the short note before the beat is easily taken for it. The bass and the
+        # fuller sound decide which place is the beat.
         line = clock[0] * np.arange(0, (len(v) - clock[1]) / clock[0]) + clock[1]
         weight = v + 2 * flat(bass)
-        on, between = (np.mean([weight[max(0, int(t) - 4):int(t) + 6].max(initial=0) for t in at]) for at in (line, line + clock[0] / 2))
-        if between > 1.15 * on:
-            clock = (clock[0], clock[1] + clock[0] / 2, *clock[2:])
+        on, *others = (np.mean([weight[max(0, int(t) - 4):int(t) + 6].max(initial=0) for t in line + clock[0] * k]) for k in (0, 1 / 3, 1 / 2, 2 / 3))
+        if max(others) > 1.15 * on:
+            clock = (clock[0], clock[1] + clock[0] * (1 / 3, 1 / 2, 2 / 3)[int(np.argmax(others))], *clock[2:])
         a, b, drift = clock[0] * HOP / BEAT_SR, (clock[1] - zero) * HOP / BEAT_SR, clock[2] * HOP / BEAT_SR
         first = math.ceil(-b / a - 0.02 / a)
         seconds = a * np.arange(first, int((length - b) / a) + 1) + b
