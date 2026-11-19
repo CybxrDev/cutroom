@@ -13,7 +13,7 @@ const ALWAYS = "always";
 const alwaysFile = () => join(userLibrary("rules"), `${ALWAYS}.md`);
 const PICKED = "guide:";
 
-export type Guide = { id: string; about: string; text: string };
+export type Guide = { id: string; about: string; text: string; /** The style it goes with. */ style?: string | undefined };
 export async function guides(): Promise<Guide[]> {
   const found = new Map<string, Guide>();
   for (const dir of libraryDirs("rules")) for (const name of (await readdir(dir).catch(() => [] as string[])).sort()) {
@@ -22,9 +22,9 @@ export async function guides(): Promise<Guide[]> {
     // A link could pass off any file on this computer as a guide.
     const file = await inside(dir, name);
     if (!file) continue;
-    const raw = (await readFile(file, "utf8")).replace(/^---\n[\s\S]*?\n---\n/, "").trim(), lines = raw.split("\n").filter((l) => l.trim());
+    const all = await readFile(file, "utf8"), raw = all.replace(/^---\n[\s\S]*?\n---\n/, "").trim(), lines = raw.split("\n").filter((l) => l.trim());
     const title = lines[0]?.replace(/^#+\s*/, "") ?? id, next = lines[1] && !/^[#*\-|\d]/.test(lines[1]) ? ` - ${lines[1]}` : "";
-    found.set(id, { id, about: oneLine(`${title}${next}`, 160), text: raw });
+    found.set(id, { id, about: oneLine(`${title}${next}`, 160), text: raw, style: /^---\n[\s\S]*?^style: *([\w-]+) *$[\s\S]*?^---$/m.exec(all)?.[1] });
   }
   return [...found.values()];
 }
@@ -55,11 +55,13 @@ export async function projectRules(p: Project): Promise<{ own: string[]; claimed
 export const pickGuide = (rules: string[], id: string) => [...rules.filter((r) => !r.startsWith(PICKED)), `${PICKED}${id}`];
 
 /** The guide the user or caller picked, else the one whose name and title best match the project's title and footage. */
-export async function guideFor(p: Project): Promise<Guide | undefined> {
+export async function guideFor(p: Project, wide = false): Promise<Guide | undefined> {
   const all = await guides(), picked = p.rules.findLast((r) => r.startsWith(PICKED))?.slice(PICKED.length);
   if (picked) { const g = all.find((x) => x.id === picked); if (g) return g; }
   const roles = new Set(p.media.map((m) => m.role)), has = (r: Project["media"][number]["role"]) => roles.has(r);
-  const hints = has("talking") && (has("gameplay") || has("screen")) ? ["devlog"] : has("gameplay") ? ["gameplay"] : has("talking") ? ["talking"] : has("screen") ? ["devlog", "tutorial"] : [];
+  // A voice and nothing to see: the pictures will be scenes.
+  const narrated = p.media.some((m) => m.role === "talking") && !p.media.some((m) => m.kind === "video");
+  const hints = narrated ? [wide || /^(how|why|what)\b|explain/i.test(p.title) ? "3d-explainer" : "story-short"] : has("talking") && (has("gameplay") || has("screen")) ? ["devlog"] : has("gameplay") ? ["gameplay"] : has("talking") ? ["talking"] : has("screen") ? ["devlog", "tutorial"] : [];
   const title = p.title.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3);
   const score = (g: Guide) => { const words = `${g.id} ${g.about.split(" - ")[0]}`.toLowerCase(); return hints.filter((h) => words.includes(h)).length * 2 + title.filter((w) => words.includes(w)).length * 3; };
   const best = all.map((g) => ({ g, s: score(g) })).sort((a, b) => b.s - a.s)[0];

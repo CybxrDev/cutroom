@@ -5,7 +5,7 @@ import type { OutputWord } from "../core/time.ts";
 import { credits } from "../media/credits.ts";
 import type { FormatInfo } from "../scenes/library.ts";
 import { loadScene } from "../scenes/library.ts";
-import { voiceOf } from "./build.ts";
+import { inCorner, voiceOf } from "./build.ts";
 import { loudMusic } from "./loudness.ts";
 import type { Context } from "./build.ts";
 import { bit, cut, material, oneLine, plural, sec } from "./text.ts";
@@ -15,8 +15,9 @@ const place = (a: Anchor) => "t" in a ? `${sec(a.t)}s` : "clip" in a ? `${a.clip
 function look(c: Clip, last: Clip): string {
   const l = c.layout, z = c.zoom && { from: c.zoom.from, to: last.zoom?.to ?? c.zoom.to }, out: string[] = [];
   if (l.type === "split") out.push(`split with ${c.secondary?.mediaId ?? "itself"}`);
-  if (l.type === "pip") out.push(c.secondary?.mediaId ? `${c.secondary.mediaId} inset over ${c.mediaId}` : "pip");
+  if (inCorner(l)) out.push(`corner circle over ${c.mediaId}`); else if (l.type === "pip") out.push(c.secondary?.mediaId ? `${c.secondary.mediaId} inset over ${c.mediaId}` : "pip");
   if (l.type === "fit") out.push(!l.amount ? "fit" : l.amount === 0.5 ? "medium" : `fit amount ${l.amount}`);
+  if (l.type === "fit" && l.background === "style") out.push("on the style's backdrop");
   if (l.type !== "split" && l.type !== "pip" && c.secondary?.mediaId) out.push(`over ${c.secondary.mediaId}`);
   if ((l.type === "fill" || l.type === "fit") && l.focus !== "auto") out.push(`focus ${l.focus.x},${l.focus.y}`);
   if (z && z.from !== z.to) out.push(`zoom ${z.from}-${z.to}`); else if (z && z.from > 1.13) out.push(`zoom ${z.from}`);
@@ -143,7 +144,10 @@ export async function review(ctx: Context, t: Timeline, info?: FormatInfo): Prom
   const short = !info || info.duration.max <= 180;
   if (words.length && short && words[0]!.start > 0.6) out.push(`Nothing is said for the first ${sec(words[0]!.start)}s. Open on a word or on action.`);
   // Anything that changes the picture counts: a cut, or a graphic coming in.
-  const changes = [0, ...spans.slice(1).map((s) => s.start), ...t.overlays.map((o) => resolveAnchor(t, o.at, ctx.transcripts) ?? 0), total].sort((a, b) => a - b), limit = short ? 6 : 20;
+  // A 3D scene cuts to another view of its own every two seconds. Shorts told with scenes need the most change.
+  const views = (await Promise.all(t.overlays.map(async (o) => { const at = o.type === "scene" ? resolveAnchor(t, o.at, ctx.transcripts) : undefined; return at !== undefined && o.type === "scene" && (await loadScene(o.scene).catch(() => undefined))?.stage ? Array.from({ length: Math.floor(o.duration / 2) }, (_, i) => at + i * 2) : []; }))).flat();
+  const narrated = beats.size > spans.length / 2;
+  const changes = [0, ...views, ...spans.slice(1).map((s) => s.start), ...t.overlays.map((o) => resolveAnchor(t, o.at, ctx.transcripts) ?? 0), total].sort((a, b) => a - b), limit = short ? narrated ? 4 : 6 : 20;
   const still = changes.slice(1).map((x, i) => ({ from: changes[i]!, length: x - changes[i]! })).filter((x) => x.length > limit).sort((a, b) => b.length - a.length);
   if (still.length) out.push(`Nothing changes on screen for ${still.slice(0, 3).map((x) => `${sec(x.length)}s from ${sec(x.from)}`).join(", ")}. Consider a zoom, b-roll or a graphic there.`);
   out.push(...await loudMusic(ctx.project, t, words, ctx.transcripts));

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { home, userLibrary } from "../core/paths.ts";
 import { SFX } from "../render/sfx.ts";
 import { FormatInfo, inside, listLibrary, loadFormat, loadScene, loadStyle, SceneInfo, StyleInfo } from "../scenes/library.ts";
+import { listModels } from "../scenes/files.ts";
 import { getGuide, guides } from "./guides.ts";
 import { scenePreview } from "./images.ts";
 import { material, oneLine } from "./text.ts";
@@ -40,10 +41,11 @@ export async function catalogue(only?: Kind): Promise<string> {
     const scenes = await listLibrary("scenes"), loaded = await Promise.all(scenes.map((id) => loadScene(id).then((s) => ({ id, s }), (e: Error) => ({ id, e }))));
     const line = (x: (typeof loaded)[number]) => "s" in x ? `${x.id}: ${x.s.description}${x.s.props.words ? "" : ` ${x.s.duration}s. Props: ${props(x.s) || "none"}`}` : `${x.id}: cannot be used. ${oneLine(x.e.message, 300)}`;
     const captions = loaded.filter((x) => "s" in x && x.s.props.words);
-    out.push(`Scenes, for overlays:\n${block("scenes", loaded.filter((x) => !captions.includes(x)).map(line))}`, `Caption presets, for captions.preset:\n${block("scenes", captions.map(line))}`);
+    out.push(`Scenes, for overlays:\n${block("scenes", loaded.filter((x) => !captions.includes(x) && x.id !== "backdrop").map(line))}`, `Caption presets, for captions.preset:\n${block("scenes", captions.map(line))}`);
   }
   if (want("guide")) out.push(`Editing guides:\n${(await guides()).map((g) => `${g.id}: ${g.about}`).join("\n") || "none"}`);
   if (!only) out.push(`Sounds, for sfx: ${SFX.join(", ")}`, await ownSound("music", "music"), await ownSound("sounds", "sfx"));
+  if (!only || only === "scene") { const own = await listModels(); if (own.length) out.push(`The user's own 3D models, for the prop model of the 3D scenes:\n${material("file names", [...own.slice(0, MOST).map((f) => oneLine(f, 160)), ...(own.length > MOST ? [`and ${own.length - MOST} more`] : [])])}`); }
   return out.join("\n\n");
 }
 

@@ -13,10 +13,10 @@ export const ClipForm = z.strictObject({
   tighten: z.boolean().optional().describe("Cut fillers and long pauses inside. Default: true for ids, false for seconds"),
   speed: z.number().min(0.25).max(8).optional(),
   volume: z.number().min(0).max(4).optional(),
-  game_volume: z.number().min(0).max(4).optional().describe("Lowers the game against the voice in one recording that keeps them on separate audio tracks. For a separate game file use second.volume"),
+  game_volume: z.number().min(0).max(4).optional().describe("Lowers the game against the voice in one recording with separate audio tracks. For a separate game file use second.volume"),
   zoom: z.string().optional().describe('"in" or "out" (slow), "punch" (closer), "snap" (quick jump closer), "none", or scales such as "1-1.4"'),
-  transition: z.enum(["none", "fade", "slide", "wipe", "zoom", "flash"]).optional().describe("Into this clip. Default none: a hard cut"),
-  layout: z.enum(["fill", "medium", "fit", "split", "pip"]).optional().describe("fill: crop to the frame, following the face. medium: a nearly square crop around the face on a blurred background, for a face that fill makes too big. fit: whole picture on that background. split: this clip above (or left of) `second`. pip: this clip as a small inset over `second`, for a facecam over gameplay"),
+  transition: z.enum(["none", "fade", "slide", "wipe", "zoom", "flash", "whip", "blur", "move"]).optional().describe("Into this clip. Default none: a hard cut. move: the presenter shrinks into the corner or grows back; comes by itself between fill and corner"),
+  layout: z.enum(["fill", "medium", "fit", "split", "pip", "corner"]).optional().describe("fill: crop to the frame, following the face. medium: a nearly square crop around the face on a blurred background, for a face too big in fill. fit: whole picture on that background. split: this clip above (or left of) `second`. pip: this clip as a small inset over `second`, for a facecam over gameplay. corner: the same as a circle, for a presenter over a screen recording"),
   second: z.strictObject({
     media: z.string().optional().describe("Default: this clip's own file, in sync"),
     from: z.number().min(0).optional().describe("Source seconds at the start of this clip. Default: in step, or carrying on from the previous clip that used it"),
@@ -29,6 +29,7 @@ export const ClipForm = z.strictObject({
   box: Box.optional().describe("Where the pip inset sits in the frame"),
   ratio: z.number().min(0.2).max(0.8).optional().describe("Share of a split this clip gets"),
   focus: z.array(z.number().min(0).max(1)).length(2).optional().describe("Fixed crop centre [x, y] for fill or medium, instead of the face"),
+  background: z.enum(["blur", "style"]).optional().describe("Behind fit or medium: the picture blurred, or the style's moving backdrop"),
   amount: z.number().min(0).max(1).optional().describe("With fit: how far to crop in, 0 (whole picture) to 1 (fill). medium is 0.5"),
 });
 export type ClipForm = z.infer<typeof ClipForm>;
@@ -59,9 +60,10 @@ export const SfxForm = z.strictObject({ sound: z.string().describe(`${SFX.join("
 export type SfxForm = z.infer<typeof SfxForm>;
 export const CaptionsForm = z.strictObject({
   enabled: z.boolean().optional(), preset: z.string().optional().describe("Caption scene from `library`"),
-  position: z.enum(["top", "middle", "lower"]).optional(), max_words: z.number().int().min(1).max(12).optional(),
+  position: z.enum(["top", "upper", "middle", "lower"]).optional().describe("upper: a third of the way down, above faces in a short"), max_words: z.number().int().min(1).max(12).optional(),
   hide_fillers: z.boolean().optional(),
   emphasize: z.array(z.string()).optional().describe("Spoken words or word ids to highlight"),
+  colors: z.record(z.string(), z.enum(["good", "bad", "name", "none"])).optional().describe('Colour by meaning, by word or word id: {"stolen": "bad", "$4,000": "good"}. Preset meaning-pop; style story-short colours by itself'),
   fix: z.record(z.string(), z.string()).optional().describe('Spelling fixes, by word id or by misheard word: {"w12": "Cutroom", "cutrum": "Cutroom"}'),
 });
 export type CaptionsForm = z.infer<typeof CaptionsForm>;

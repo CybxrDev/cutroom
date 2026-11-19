@@ -124,7 +124,7 @@ export const TOOLS: Tool[] = [
   }),
   tool({
     name: "import_media", title: "Import footage and analyze it",
-    description: "Adds video, audio or images from this computer by path. A folder adds everything in it. Files stay where they are and are never changed. Speech is then transcribed word by word, repeated takes are grouped, and silences, shots and lively moments are found: this runs as a job and takes up to half the footage's length. Importing a file again finishes missing analysis or changes its role.",
+    description: "Adds video, audio or images from this computer by path. A folder adds everything in it. Files stay where they are and are never changed. A job then transcribes speech word by word, groups repeated takes and finds silences, shots and lively moments, in up to half the footage's length. Importing a file again finishes missing analysis or changes its role.",
     input: z.strictObject({
       project, paths: z.array(z.string()).min(1).describe("Absolute paths, or starting with ~"),
       role: z.enum(["talking", "gameplay", "screen", "broll", "music", "sfx", "other"]).optional().describe("What these files are. It decides framing, tightening and the suggested guide, so give it when you know. Import files with different roles in separate calls. broll, music and sfx are not analyzed"),
@@ -174,7 +174,7 @@ export const TOOLS: Tool[] = [
   }),
   tool({
     name: "read_transcript", title: "Read what is said", readOnly: true,
-    description: "Everything said in a recording, one phrase per line: id, source seconds, text. [um] marks fillers. \"t3 2/4\" marks the second of four takes of the same line: use only one, chosen with compare_takes. Not every retake is marked: a line reworded or split over two phrases is not, so also watch for the same idea said again, and for restart cues such as \"let's go again\" or \"I forgot\". Long transcripts come in pages. Read all of it before choosing moments. Set words: true on a short range to get word ids for exact cuts.",
+    description: "Everything said in a recording, one phrase per line: id, source seconds, text. [um] marks fillers. \"t3 2/4\" marks the second of four takes of the same line: use only one, chosen with compare_takes. Retakes that were reworded or split over two phrases are not marked, so watch for the same idea said again and for restart cues. Long transcripts come in pages. Read all of it before choosing moments. Set words: true on a short range to get word ids for exact cuts.",
     input: z.strictObject({ project, media, from: When.optional().describe("Phrase id or source seconds to start at"), to: When.optional(), search: z.string().optional().describe("Only phrases containing all these words"), words: z.boolean().optional().describe("Show an id for every word"), target: z.number().positive().optional().describe("Seconds the user asked for: tells whether the speech can fill them") }),
     run: async (a) => {
       const ctx = await loadContext(a.project), t = pickTranscript(ctx, a.media), byId = new Map(t.words.map((w) => [w.id, w]));
@@ -196,7 +196,7 @@ export const TOOLS: Tool[] = [
   }),
   tool({
     name: "compare_takes", title: "Compare repeated takes", readOnly: true,
-    description: "Every line the speaker said more than once, with its attempts side by side: length, pace, fillers, longest pause, unclear words, and whether it breaks off. Choose one per line. Usually prefer the last complete take, unless an earlier one is clearly worded better. The list is not complete: retakes that were reworded or split over phrases are only visible in read_transcript.",
+    description: "Every line the speaker said more than once, with its attempts side by side: length, pace, fillers, longest pause, unclear words, and whether it breaks off. Choose one per line. Usually prefer the last complete take, unless an earlier one is clearly worded better. Reworded retakes are only visible in read_transcript.",
     input: z.strictObject({ project, media, take: z.string().optional().describe("One group, such as t3. Default: all"), from: When.optional().describe("Start at this group's first phrase or time") }),
     run: async (a) => {
       const ctx = await loadContext(a.project), t = pickTranscript(ctx, a.media), byId = new Map(t.words.map((w) => [w.id, w]));
@@ -236,7 +236,7 @@ With script and recordings: finds every take of each line in the user's own reco
   }),
   tool({
     name: "look_at_footage", title: "See frames of footage", readOnly: true,
-    description: "Shows frames of a video or image as one picture, each labelled with its source time in seconds. Use it to know what the footage looks like, to find where something happens, and to choose b-roll. Start wide, then narrow start and end.",
+    description: "Shows frames of a video or image as one picture, each labelled with its source time in seconds. Start wide, then narrow start and end.",
     input: z.strictObject({ project, media: z.string(), start: z.number().min(0).optional(), end: z.number().positive().optional(), count: z.number().int().min(1).max(24).optional().describe("Default 12") }),
     run: async (a) => {
       const m = getMedia(await getProject(a.project), a.media);
@@ -262,7 +262,7 @@ With script and recordings: finds every take of each line in the user's own reco
     name: "create_edit", title: "Create an edit",
     description: `Builds version 1 of a new edit from clips in playing order. Usual clip: {"from": "p12", "to": "p14"}. Cuts are placed between words; fillers and long pauses inside clips are removed; the picture follows the face; captions are added; framing alternates at jump cuts in short formats. Only give what should differ from that.
 Choose clips for meaning: open on the strongest line, use one take of each line, leave out what does not serve the point. The answer shows the exact words that remain: read it as the viewer hears it, and act on its warnings.
-Facecam over gameplay: clips from the facecam's words with layout "pip" or "split" and second {"media": game}. The voice stays up and the game is lowered.
+Facecam over gameplay: clips from the facecam's words with layout "pip" or "split" and second {"media": game}. The voice stays up and the game is lowered. Presenter with a screen recording: some clips plain, others layout "corner".
 Narration from a sound file: clips from its words, each with second as its picture: {"media": footage or image} or {"scene": id, "props": {...}}. Footage runs on under the voice.
 For several versions or lengths, create several edits. To change an edit, use revise_edit.`,
     input: z.strictObject({
@@ -273,17 +273,17 @@ For several versions or lengths, create several edits. To change an edit, use re
       punch_cuts: z.boolean().optional().describe("Alternate the framing at jump cuts. Default: on in short formats"), denoise: z.boolean().optional(),
     }),
     run: async (a) => {
-      const ctx = await loadContext(a.project), info = await loadFormat(a.format), style = a.style ?? "clean";
-      await loadStyle(style);
-      const blank = Timeline.parse({ schema: 1, format: { id: info.id, width: info.width, height: info.height, fps: info.fps }, style, main: [{ id: "c0", mediaId: "none", in: 0, out: 1 }], captions: { preset: info.captions.preset, position: info.captions.position, maxWords: info.captions.maxWords } });
+      const ctx = await loadContext(a.project), info = await loadFormat(a.format), guide = await guideFor(ctx.project, info.width > info.height), style = a.style ?? guide?.style ?? "clean", look = await loadStyle(style), first = { ...info.captions, ...look.captions };
+      const blank = Timeline.parse({ schema: 1, format: { id: info.id, width: info.width, height: info.height, fps: info.fps }, style, main: [{ id: "c0", mediaId: "none", in: 0, out: 1 }], captions: { preset: first.preset, position: a.captions?.position ?? first.position, maxWords: first.maxWords } });
       const e = new Editor(ctx, blank, info, a);
+      e.onStyle = look.backdrop.everywhere;
       e.insertClips(0, a.clips);
       if (!e.items.some((x) => ctx.transcripts.has(e.voice(x.clip).mediaId))) e.t.captions.enabled = false;
       if (a.captions) await e.captions(a.captions);
       if (a.denoise) e.t.audio.denoise = true;
       await e.queue(a.overlays, a.music, a.sfx);
       const t = e.finish(), made = await createOutput(a.project, oneLine(a.title, 100), t, "First version");
-      return text(`Created output ${made.outputId} v${made.version}.`, e.tightened, await editText(ctx, t, info, e.notes), "Next: fix what is listed with revise_edit, look at it with check_frames, then render a draft.");
+      return text(`Created output ${made.outputId} v${made.version}.${!a.style && guide?.style ? ` Style ${style}, from the guide ${guide.id}.` : ""}`, e.tightened, await editText(ctx, t, info, e.notes), "Next: fix what is listed with revise_edit, look at it with check_frames, then render a draft.");
     },
   }),
   tool({
@@ -309,7 +309,7 @@ When the user left review notes, answer each one you dealt with in answers, sayi
       if (from !== latest && !a.drop_newer) throw new Error(`Nothing was changed. The latest version of ${o.id} is v${latest}, and a revision of v${from} would leave out what came after it. Read v${latest} with read_edit and revise that, or, if the user wants to go back to v${from}, pass drop_newer: true.`);
       const notes = a.answers && await checkAnswers(a.project, o, a.answers).catch((x: Error) => { throw new Error(`Nothing was changed. ${x.message}`); });
       let e: Editor;
-      try { e = new Editor(ctx, base, await formatOf(base), { max_pause: a.max_pause }, base); } catch (x) { throw new Error(`Nothing was changed. ${(x as Error).message}`); }
+      try { e = new Editor(ctx, base, await formatOf(base), { max_pause: a.max_pause }, base); e.onStyle = !!(await loadStyle(base.style).catch(() => undefined))?.backdrop.everywhere; } catch (x) { throw new Error(`Nothing was changed. ${(x as Error).message}`); }
       for (const [i, op] of a.operations.entries()) try { await e.apply(op); } catch (x) { throw new Error(`Nothing was changed. Operation ${i + 1} (${op.op}): ${(x as Error).message}`); }
       let t: Timeline;
       try { t = e.finish(); } catch (x) { throw new Error(`Nothing was changed. ${(x as Error).message}`); }
@@ -321,7 +321,7 @@ When the user left review notes, answer each one you dealt with in answers, sayi
   }),
   tool({
     name: "read_edit", title: "Read an edit", readOnly: true,
-    description: "What a version contains now: every clip with its id, output time, source and spoken words, then graphics, music and sounds with their ids, warnings, and the credits its media needs. create_edit and revise_edit already answer with this, so use it when you come back to an edit.",
+    description: "What a version contains now: every clip with its id, output time, source and spoken words, then graphics, music and sounds with their ids, warnings, and the credits its media needs. For coming back to an edit: create_edit and revise_edit already answer with this.",
     input: z.strictObject({ project, output, version }),
     run: async (a) => {
       const ctx = await loadContext(a.project), o = pickOutput(ctx.project, a.output), n = pickVersion(o, a.version), t = await getTimeline(a.project, o.id, n), v = o.versions.find((x) => x.n === n)!;
@@ -349,7 +349,7 @@ When the user left review notes, answer each one you dealt with in answers, sayi
   }),
   tool({
     name: "render", title: "Render the video",
-    description: "Renders a version to MP4 as a job. draft is half size and quick, for review. final is full quality, for posting. Unchanged parts are reused, so rendering a revision is quicker. The finished job gives the file path and the Studio link where the user can watch and mark changes.",
+    description: "Renders a version to MP4 as a job. draft is half size and quick, for review. final is full quality, for posting. Unchanged parts are reused. The finished job gives the file path and the Studio link where the user can watch and mark changes.",
     input: z.strictObject({ project, output, version, quality: z.enum(["draft", "final"]).optional().describe("Default draft") }),
     run: async (a) => {
       const p = await getProject(a.project), o = pickOutput(p, a.output);
@@ -420,7 +420,7 @@ style or format: data with the same fields as an existing one. guide: markdown t
   }),
   tool({
     name: "review_notes", title: "Read and answer review notes",
-    description: "The changes the user marked in Studio, with what is said and shown at each point, and a picture with their marked region. Reads open notes from every version of the edit. Deal with them in one revise_edit call and pass its answers there. Use answers here only for a note that needs no new version, such as a question, or to dismiss one with a reason.",
+    description: "The changes the user marked in Studio, with what is said and shown at each point, and a picture with their marked region. Deal with them in one revise_edit call and pass its answers there. Use answers here only for a note that needs no new version, such as a question, or to dismiss one with a reason.",
     input: z.strictObject({ project, output, all: z.boolean().optional().describe("Include notes already dealt with"), answers: z.array(z.strictObject({ note: z.string(), reply: z.string().min(1), status: z.enum(["addressed", "dismissed"]).optional() })).optional() }),
     run: async (a) => {
       const ctx = await loadContext(a.project);

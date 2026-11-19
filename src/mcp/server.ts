@@ -19,8 +19,8 @@ export const VERSION = (JSON.parse(readFileSync(join(REPO, "package.json"), "utf
 /** Drops what only costs tokens: the dialect, and the bounds zod adds to every whole number. */
 const lean = (v: unknown): unknown => Array.isArray(v) ? v.map(lean) : v && typeof v === "object"
   ? Object.fromEntries(Object.entries(v).filter(([k, x]) => k !== "$schema" && k !== "propertyNames" && !(typeof x === "number" && Math.abs(x) === Number.MAX_SAFE_INTEGER)).map(([k, x]) => [k, lean(x)])) : v;
-const bare = (v: any): any => Array.isArray(v) ? v.map(bare) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k, x]) => !(k === "description" && typeof x === "string")).map(([k, x]) => [k, bare(x)])) : v;
-/** Clips, overlays and sounds have the same fields in both editing tools. Explaining them once saves over 1000 tokens. */
+const bare = (v: any): any => Array.isArray(v) ? v.map(bare) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k, x]) => !(k === "description" && typeof x === "string" || /^(additionalProperties|minimum|maximum|exclusiveMinimum)$/.test(k) && typeof x !== "object")).map(([k, x]) => [k, bare(x)])) : v;
+/** Clips, overlays and sounds have the same fields in both editing tools. Explaining them, and their limits, once saves over 1000 tokens. */
 function schemaOf(t: Tool) {
   const s = lean(z.toJSONSchema(t.input, { io: "input" })) as any, fields = t.name === "revise_edit" && s.properties.operations.items.properties;
   if (fields) for (const k of ["clips", "overlays", "music", "sfx"]) fields[k] = { ...bare(fields[k]), description: "Fields as explained in create_edit" };

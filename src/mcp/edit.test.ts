@@ -289,3 +289,30 @@ test("a face that fills the frame is reported with the change that helps", async
   assert.equal(await look(t, 0.12), undefined);
   assert.equal(await look((await make([{ from: "p0", layout: "medium" }])).t, 0.2), undefined);
 });
+test("the presenter moves between the full picture and the corner by itself, unless a cut or a card is wanted", async () => {
+  const corner = { from: "p1", layout: "corner", second: { media: "m2", from: 0 } } as const;
+  const { t } = await make([{ from: "p0" }, corner, { from: "p2" }], {}, { punch_cuts: false, max_pause: 5 }), inset = t.main.find((c) => c.layout.type === "pip")!, entries = (x: Timeline) => x.main.filter((c) => c.transitionIn).map((c) => `${c.id.replace(/_\d+$/, "")} ${c.transitionIn!.type}`);
+  assert.deepEqual(entries(t), ["c2 move", "c3 move"]);
+  assert.ok(inset.layout.type === "pip" && inset.layout.radius === 0.5 && inset.layout.border! > 0 && Math.abs(inset.layout.rect.w * 1080 - inset.layout.rect.h * 1920) < 1);
+  assert.match(describe(ctx, t), /corner circle over m2, move in/);
+  const cut = await make([{ from: "p0" }, { ...corner, transition: "none" }]); assert.deepEqual(entries(cut.t), []);
+  const card = await make([{ from: "p0" }, corner, { from: "p2" }], { overlays: [{ scene: "statement", at: "p2", seconds: 1, props: { text: "Three *weeks*" } }] }); assert.deepEqual(entries(card.t), ["c2 move"]);
+  // An edit from before is not given moves it did not have.
+  const old = await revise(cut.t, { op: "change", ids: ["c1"], set: { volume: 0.5 } }); assert.deepEqual(entries(old.t), []);
+  const plain = await revise(t, { op: "change", ids: ["c2"], set: { layout: "pip" } }), l = plain.t.main.find((c) => c.layout.type === "pip")!.layout; assert.ok(l.type === "pip" && l.radius < 0.5 && !l.border);
+});
+test("transitions, colours by meaning and the backdrop are written down, and a style brings its captions", async () => {
+  const { t } = await make([{ from: "p0" }, { from: "p1", transition: "whip" }, { from: "p2", layout: "fit", background: "style" }], {}, { punch_cuts: false });
+  assert.deepEqual(t.main.find((c) => c.transitionIn)!.transitionIn, { type: "whip", duration: 0.3 });
+  assert.ok(t.main.some((c) => c.layout.type === "fit" && c.layout.background === "style"));
+  const r = await revise(t, { op: "set", set: { captions: { colors: { bug: "bad", w4: "none" }, position: "upper" } } });
+  assert.deepEqual(r.t.captions.tones, { bug: "bad", "m1:w4": "none" }); assert.equal(r.t.captions.position, "upper");
+  const { loadFormat } = await import("../scenes/index.ts"), info = await loadFormat("short"), first = { ...info.captions };
+  const e = new Editor(ctx, { ...t, captions: { ...t.captions, preset: first.preset!, position: first.position!, maxWords: first.maxWords! } }, info, {}, t);
+  await e.apply({ op: "set", set: { style: "story-short" } }); assert.deepEqual([e.t.captions.preset, e.t.captions.position], ["meaning-pop", "upper"]);
+});
+test("a voice with nothing to see gets a guide for scenes", async () => {
+  const { guideFor } = await import("./guides.ts"), p = testProject(), voice = { ...p, media: [{ ...p.media[0]!, kind: "audio" as const, role: "talking" as const }] };
+  assert.deepEqual([(await guideFor({ ...voice, title: "Robux" }))?.id, (await guideFor({ ...voice, title: "How servers work" }))?.id, (await guideFor({ ...voice, title: "Robux" }, true))?.id], ["story-short", "3d-explainer", "3d-explainer"]);
+  assert.equal((await guideFor({ ...voice, title: "Robux" }))?.style, "story-short");
+});

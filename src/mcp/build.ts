@@ -82,6 +82,11 @@ function offWord(ctx: Context, media: Media, t: number, side: "in" | "out"): num
 type Item = { clip: Clip; base?: string; /** Base clips this one took the place of. */ replaces?: string[] };
 /** Pieces of c3 are c3_1, c3_2. An underscore, because "c3-1" means one second before c3. */
 const group = (id: string) => id.replace(/_\d+$/, "");
+/** Seconds each way of coming into a clip takes. */
+const LASTS: Record<string, number> = { flash: 0.2, whip: 0.3, blur: 0.4, move: 0.6 };
+const comesIn = (type: Exclude<NonNullable<ClipForm["transition"]>, "none">) => ({ type, duration: LASTS[type] ?? 0.35 });
+/** The presenter as a circle in the corner: a round inset with a light ring. */
+export const inCorner = (l: Clip["layout"]) => l.type === "pip" && l.radius === 0.5 && !!l.border;
 const twoPictures = (c: Clip) => c.layout.type === "split" || c.layout.type === "pip";
 /** Where the caller may point at one use of footage that plays more than once: "c3:p5". */
 const IN_CLIP = /^(c\d+(?:_\d+)?):(.+)$/;
@@ -118,6 +123,13 @@ export class Editor {
   private base?: { t: Timeline; words: OutputWord[]; spans: Span[] };
   /** How far each second recording is ahead of its speaker, for pairs that are kept in step. */
   private lags = new Map<string, number>();
+  /** Clips that got a move by themselves, and full-screen cards, which would hide it. */
+  private moved = new Set<string>();
+  private cards = new Set<string>();
+  /** Clips whose caller asked for a hard cut into them. */
+  private cuts = new Set<string>();
+  /** The style wants fitted footage on its own backdrop. */
+  onStyle = false;
 
   constructor(ctx: Context, t: Timeline, info: FormatInfo | undefined, o: { max_pause?: number; punch_cuts?: boolean }, base?: Timeline) {
     this.ctx = ctx; this.info = info;
@@ -229,7 +241,7 @@ export class Editor {
         const prev = out.at(-1) ?? previous, near = prev?.zoom?.from === PUNCH && prev.zoom.to === PUNCH, same = prev?.mediaId === media.id && prev.layout.type === clip.layout.type && Math.abs(prev.out - clip.in) > 0.05;
         if (same && (prev.out - prev.in >= 0.9 ? !near : near)) clip.zoom = { from: PUNCH, to: PUNCH, ease: "smooth" };
       }
-      if (!done && f.transition && f.transition !== "none") clip.transitionIn = { type: f.transition, duration: f.transition === "flash" ? 0.2 : 0.35 };
+      if (!done && f.transition && f.transition !== "none") clip.transitionIn = comesIn(f.transition);
       out.push(clip);
       done += b - a;
     }
@@ -255,16 +267,16 @@ export class Editor {
     // A narration from a sound file has no picture of its own: the second file fills the frame.
     const sound = media.kind === "audio", shown = sound ? f.second?.media === undefined ? undefined : getMedia(this.ctx.project, f.second.media) : media;
     const type = f.layout ?? (f.second && !sound ? "split" : shown?.role === "screen" && shown.width! / shown.height! > 1.2 * width / height ? "fit" : "fill");
-    if (sound && (type === "split" || type === "pip")) fail(`"${media.id}" is sound only, so "${type}" has just one picture to show. Leave out layout, or use "fill", "medium" or "fit", and give the footage in second.`);
+    if (sound && (type === "split" || type === "pip" || type === "corner")) fail(`"${media.id}" is sound only, so "${type}" has just one picture to show. Leave out layout, or use "fill", "medium" or "fit", and give the footage in second.`);
     if (sound && f.second && !shown) fail(`"${media.id}" is sound only: second needs media, the footage to show over it.`);
     if (sound && f.second?.crop) fail("second.crop only works with layout split or pip. Over a narration, use focus or zoom.");
     const clip = { id: "new", mediaId: media.id, in: round(a), out: round(b), speed, volume: f.volume ?? 1,
       ...(f.game_volume !== undefined && { trackVolumes: Object.fromEntries(media.audioTracks!.filter((t) => t.index !== media.voiceTrack).map((t) => [String(t.index), f.game_volume!])) }) } as Clip;
-    const wrong = ([["crop", "split", "pip"], ["box", "pip"], ["ratio", "split"], ["focus", "fill", "medium", ...(f.amount ? ["fit"] : [])], ["amount", "fit", "medium"]] as const).find(([k, ...types]) => f[k] !== undefined && !(types as readonly string[]).includes(type));
+    const wrong = ([["crop", "split", "pip", "corner"], ["box", "pip", "corner"], ["background", "fit", "medium"], ["ratio", "split"], ["focus", "fill", "medium", ...(f.amount ? ["fit"] : [])], ["amount", "fit", "medium"]] as const).find(([k, ...types]) => f[k] !== undefined && !(types as readonly string[]).includes(type));
     if (wrong) fail(`${wrong[0]} only works with layout ${wrong.slice(1).join(" or ")}, not "${type}".`);
     if (type === "fill") clip.layout = { type, focus: f.focus ? { x: f.focus[0]!, y: f.focus[1]! } : "auto" };
     const amount = f.amount ?? (type === "medium" ? MEDIUM : 0);
-    if (type === "fit" || type === "medium") clip.layout = { type: "fit", background: "blur", amount, focus: f.focus && amount ? { x: f.focus[0]!, y: f.focus[1]! } : "auto" };
+    if (type === "fit" || type === "medium") clip.layout = { type: "fit", background: f.background ?? (this.onStyle ? "style" : "blur"), amount, focus: f.focus && amount ? { x: f.focus[0]!, y: f.focus[1]! } : "auto" };
     if (type === "fill" || type === "fit" || type === "medium") {
       if (sound && f.second) {
         if (shown!.kind === "audio") fail(`"${shown!.id}" has no picture either, so it cannot be shown over "${media.id}".`);
@@ -289,7 +301,12 @@ export class Editor {
     }
     const tall = height > width, w = tall ? 0.42 : 0.26;
     const place = rect(f.box) ?? { x: tall ? 0.06 : 0.71, y: tall ? 0.13 : 0.62, w, h: Math.min(0.32, w * width / height * (tall ? 1 : 0.75)) };
-    clip.layout = { type: "pip", rect: place, radius: 0.08, ...(crops.other && { primaryCrop: crops.other }), ...(crops.crop && { secondaryCrop: crops.crop }) };
+    if (type === "corner" && !f.box) {
+      // Out of the way of the captions and, in a tall picture, of the app's own buttons.
+      const size = tall ? 0.34 * width : 0.3 * height, low = this.t.captions.enabled && !["top", "upper"].includes(this.t.captions.position);
+      Object.assign(place, { w: size / width, h: size / height, x: tall ? 0.06 : 1 - size / width - 0.03, y: tall ? low ? 0.1 : 0.6 : 0.65 });
+    }
+    clip.layout = { type: "pip", rect: place, radius: type === "corner" ? 0.5 : 0.08, ...(type === "corner" && { border: 0.02 }), ...(crops.other && { primaryCrop: crops.other }), ...(crops.crop && { secondaryCrop: crops.crop }) };
     if (own) { clip.secondary = { volume: 0 }; return clip; }
     if (clip.trackVolumes) fail(`game_volume does not work for an inset over another file. Lower the game with second.volume.`);
     clip.secondary = { mediaId: media.id, in: clip.in, volume: clip.volume };
@@ -321,7 +338,8 @@ export class Editor {
     const l = c.layout, flip = inverted(c), form: ClipForm = { speed: c.speed, volume: flip ? c.secondary!.volume : c.volume, layout: l.type };
     if (c.trackVolumes) form.game_volume = Object.values(c.trackVolumes)[0];
     if ((l.type === "fill" || l.type === "fit") && l.focus !== "auto") form.focus = [l.focus.x, l.focus.y];
-    if (l.type === "fit" && l.amount) form.amount = l.amount;
+    if (l.type === "fit") { if (l.amount) form.amount = l.amount; form.background = l.background === "style" ? "style" : "blur"; }
+    if (inCorner(l)) form.layout = "corner";
     if (!twoPictures(c) && c.secondary?.mediaId) form.second = { media: c.secondary.mediaId, from: c.secondary.in ?? c.in, volume: c.secondary.volume };
     if (l.type === "split" || l.type === "pip") {
       const other = flip ? c.mediaId : c.secondary?.mediaId;
@@ -344,6 +362,7 @@ export class Editor {
       try { made = this.pieces(form, this.items.slice(0, index), n ? undefined : keep?.media); }
       catch (e) { throw new Error(`Clip ${n + 1} of ${forms.length}: ${(e as Error).message}`); }
       const id = keep && n === 0 ? keep.id : `c${this.nextGroup()}`;
+      if (f.transition === "none") this.cuts.add(id);
       this.items.splice(index, 0, ...made.map((clip, i): Item => ({ clip: { ...clip, id: made.length > 1 ? `${id}_${i + 1}` : id }, ...(keep && n === 0 && { replaces: keep.replaces }) })));
       if (scene) { if (keep && !n) this.dropPicture(keep.replaces); this.scenes.push({ clip: id, ...scene }); }
       index += made.length;
@@ -587,7 +606,7 @@ export class Editor {
         const { clip } = this.items[i]!, v = voiceOf(clip), old = this.lookOf(clip), length = v.out - v.in, media = getMedia(this.ctx.project, v.mediaId), start = voiceOf(this.items[at[0]!]!.clip).in;
         const layout = f.layout ?? (f.second && !old.second ? undefined : old.layout);
         // What only the old layout knows is left behind; what both share, such as crops and volumes, moves along.
-        for (const [k, ...fits] of [["focus", "fill", "medium", ...(f.layout ? [] : ["fit"])], ["amount", ...(f.layout ? [] : ["fit"])], ["ratio", "split"], ["box", "pip"], ["crop", "split", "pip"], ["second", "split", "pip", ...(media.kind === "audio" ? ["fill", "fit", "medium"] : [])]] as const) if (!(fits as readonly string[]).includes(layout ?? "split")) delete old[k];
+        for (const [k, ...fits] of [["focus", "fill", "medium", ...(f.layout ? [] : ["fit"])], ["amount", ...(f.layout ? [] : ["fit"])], ["ratio", "split"], ["background", "fit", "medium"], ["box", ...(f.layout && f.layout !== old.layout ? [] : ["pip", "corner"])], ["crop", "split", "pip", "corner"], ["second", "split", "pip", "corner", ...(media.kind === "audio" ? ["fill", "fit", "medium"] : [])]] as const) if (!(fits as readonly string[]).includes(layout ?? "split")) delete old[k];
         const same = !!old.second && (!f.second?.media || f.second.media === old.second.media), was = old.second?.from;
         if (!same) delete old.second; else delete old.second!.from;
         const second = old.second || f.second ? { ...old.second, ...f.second } : undefined, move = f.second?.from !== undefined || f.second?.sync !== undefined;
@@ -595,14 +614,20 @@ export class Editor {
         if (same && f.second?.sync && f.second.from === undefined && second!.media && this.lag(media, getMedia(this.ctx.project, second!.media)) === undefined) this.lags.set(pairOf(media.id, second!.media), (was ?? 0) - start);
         const next = this.look({ ...old, ...f, layout, second }, media, v.in, v.out, this.items.slice(0, i).map((x) => x.clip), start, same && !move ? was : undefined);
         const zoom = f.zoom === undefined ? clip.zoom : this.zoom(f.zoom, done / total, (done + length) / total);
-        const transition = f.transition === undefined ? clip.transitionIn : f.transition !== "none" && i === at[0] ? { type: f.transition, duration: f.transition === "flash" ? 0.2 : 0.35 } : undefined;
+        const transition = f.transition === undefined ? clip.transitionIn : f.transition !== "none" && i === at[0] ? comesIn(f.transition) : undefined;
+        if (f.transition === "none") this.cuts.add(clip.id);
         this.items[i]!.clip = { ...next, id: clip.id, ...(zoom && { zoom }), ...(transition && { transitionIn: transition }) };
         done += length;
       }
     }
   }
   async settings(f: z.infer<typeof SetEdit>) {
-    if (f.style) { await loadStyle(f.style); this.t.style = f.style; }
+    if (f.style) {
+      const [was, now] = [await loadStyle(this.t.style).catch(() => undefined), await loadStyle(f.style)], c = this.t.captions, usual = { ...this.info?.captions, ...was?.captions };
+      // The captions come along, unless somebody chose others.
+      if (this.info && c.preset === usual.preset && c.position === usual.position && c.maxWords === usual.maxWords) { const { preset, position, maxWords } = { ...this.info.captions, ...now.captions }; Object.assign(c, { preset, position, maxWords }); }
+      this.t.style = f.style; this.onStyle = now.backdrop.everywhere;
+    }
     if (f.format) { this.info = await loadFormat(f.format); this.t.format = { id: f.format, width: this.info.width, height: this.info.height, fps: this.info.fps }; }
     if (f.captions) await this.captions(f.captions);
     if (f.denoise !== undefined) this.t.audio.denoise = f.denoise;
@@ -618,6 +643,7 @@ export class Editor {
     }
     Object.assign(c, pick({ enabled: f.enabled, preset: f.preset, position: f.position, maxWords: f.max_words, hideFillers: f.hide_fillers }));
     const qualify = (ref: string) => { const w = findWords(this.ctx, ref, this.onlyVoice()); return w.words.slice(w.first, w.last + 1).map((x) => `${w.mediaId}:${x.id}`); };
+    for (const [key, tone] of Object.entries(f.colors ?? {})) for (const k of /^(?:[\w-]+:)?[pw]\d+$/.test(key) ? qualify(key) : key.split(/\s+/)) (c.tones ??= {})[k] = tone;
     if (f.emphasize) c.emphasize = f.emphasize.flatMap((e) => (/^(?:[\w-]+:)?[pw]\d+$/.test(e) ? qualify(e) : e.split(/\s+/)));
     for (const [key, text] of Object.entries(f.fix ?? {})) {
       if (/^(?:[\w-]+:)?w\d+$/.test(key)) { c.corrections[qualify(key)[0]!] = text; continue; }
@@ -656,6 +682,7 @@ export class Editor {
         // With nothing behind it the scene is the whole picture, so it belongs in the middle and not above a face.
         if (f.layer === PICTURE && scene.props.position?.options?.includes("middle") && f.props?.position === undefined && this.need(String(f.at)).every((i) => { const { clip } = this.items[i]!; return !clip.secondary && getMedia(project, clip.mediaId).kind === "audio"; })) f.props = { ...f.props, position: "middle" };
         resolveProps(scene, f.props ?? {});
+        if (scene.backdrop || this.onStyle && scene.tags.includes("full-screen")) this.cards.add(this.nextId("o"));
         o = { id: this.nextId("o"), type: "scene", scene: f.scene, props: f.props ?? {}, at: none, duration: f.seconds ?? scene.duration, layer: f.layer ?? 1 };
       } else {
         const m = getMedia(project, f.media!), from = f.from ?? 0;
@@ -762,8 +789,18 @@ export class Editor {
   }
 
   /** Checks and assembles the timeline. */
+  /** Between the presenter in full and the same one in the corner the picture moves, unless a cut was asked for. Pairs an edit had already stay as they are. */
+  private presenter() {
+    const had = new Set(this.base?.t.main.slice(1).map((c, i) => `${this.base!.t.main[i]!.id} ${c.id} ${this.base!.t.main[i]!.layout.type} ${c.layout.type}`)), full = (c: Clip) => c.layout.type === "fill" && !c.secondary;
+    this.items.slice(1).forEach((x, i) => {
+      const a = this.items[i]!.clip, b = x.clip;
+      if (b.transitionIn || this.cuts.has(b.id) || this.cuts.has(group(b.id)) || had.has(`${a.id} ${b.id} ${a.layout.type} ${b.layout.type}`) || voiceOf(a).mediaId !== voiceOf(b).mediaId) return;
+      if (full(a) && inCorner(b.layout) || inCorner(a.layout) && full(b)) this.moved.add(b.id), b.transitionIn = { type: "move", duration: round(Math.min(LASTS.move!, (a.out - a.in) / a.speed / 2, (b.out - b.in) / b.speed / 2)) };
+    });
+  }
   finish(): Timeline {
     if (!this.items.length) fail("The edit has no clips left.");
+    this.presenter();
     this.t.main = this.items.map((x) => x.clip);
     const { ctx, t } = this, spans = clipSpans(t), words = outputWords(t, ctx.transcripts), total = spans.at(-1)!.end;
     const lists = [["overlay", t.overlays], ["music", t.audio.music], ["sound", t.audio.sfx]] as [string, { id: string; at: Anchor }[]][];
@@ -801,6 +838,7 @@ export class Editor {
         } else if (o?.until && this.base) this.stretch(o, resolveAnchor(t, o.at, ctx.transcripts)!, now, words, true);
       } catch (e) { throw new Error(`${x.id} (${w.overlay ? w.overlay.type === "scene" ? w.overlay.scene : w.overlay.mediaId : music ? "music" : "sfx"}): ${(e as Error).message}`); }
     }
+    for (const s of spans) if (this.moved.has(s.clip.id) && t.overlays.some((o) => { const at = this.cards.has(o.id) ? resolveAnchor(t, o.at, ctx.transcripts) : undefined; return at !== undefined && at < s.start + 0.5 && at + o.duration > s.start; })) delete s.clip.transitionIn;
     if (this.base) for (const o of t.overlays) if (o.until && !this.waiting.some((w) => w.overlay === o)) { const start = resolveAnchor(t, o.at, ctx.transcripts); if (start !== undefined) this.stretch(o, start, now, words, false); }
     for (const o of t.overlays) if (o.type === "media") {
       const m = getMedia(ctx.project, o.mediaId), start = resolveAnchor(t, o.at, ctx.transcripts) ?? 0;
