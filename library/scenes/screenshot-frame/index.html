@@ -20,7 +20,7 @@
 <div class="stage"><div class="frame"></div><div class="caption"></div></div>
 <script>
   window.scene = {
-    async mount({ props, format, captions }) {
+    async mount({ props, format }) {
       const stage = document.querySelector(".stage"), frame = document.querySelector(".frame"), caption = document.querySelector(".caption"), full = innerWidth - 2 * Math.max(format.safe.left, format.safe.right);
       frame.classList.add(props.frame);
       if (props.caption) caption.textContent = props.caption; else caption.remove();
@@ -40,32 +40,19 @@
       }
       frame.append(picture);
 
+      const unit = Math.min(innerWidth, innerHeight) / 1080;
       const layout = (room, scale) => {
         if (props.caption) { caption.style.fontSize = ""; caption.style.maxWidth = ""; cutroom.fit(caption, { width: full, height: innerHeight * .09 }); }
         // Largest size that fits. Very tall pages are cropped at the bottom rather than shrunk to a sliver.
         const u = unit * scale, edge = (props.frame === "browser" ? 12 : 32) * u, bar = props.frame === "browser" ? 68 * u : 0;
-        const height = room * scale - edge - bar - (props.caption ? caption.offsetHeight + 20 * u : 0), shape = Math.max(ratio, props.frame === "phone" ? .46 : .8);
+        const height = room * scale - 4 * u - edge - bar - (props.caption ? caption.offsetHeight + 20 * u : 0), shape = Math.max(ratio, props.frame === "phone" ? .46 : .8);
         const w = Math.min(full * scale - edge, height * shape, 1500 * u);
         picture.style.width = `${w}px`; picture.style.height = `${w / shape}px`;
         // The picture decides the width, not a long address.
         frame.style.width = `${w + edge}px`;
       };
 
-      // Stay between the top of the safe area and the captions. On auto, find a clear place, smaller if need be.
-      const { safe } = format, unit = Math.min(innerWidth, innerHeight) / 1080;
-      const floor = captions && captions.y > .5 ? captions.y * innerHeight - 24 * unit : innerHeight - safe.bottom, room = floor - safe.top;
-      const size = (scale) => {
-        stage.style.setProperty("--u", `${unit * scale}px`); stage.style.width = "";
-        layout(room, scale);
-        stage.style.width = `${Math.ceil(stage.getBoundingClientRect().width)}px`;
-      };
-      if (props.position === "auto") {
-        // When it has to cover something anyway, it is worth more at full size.
-        for (const scale of [1, .8, .65, .5, 1]) { size(scale); if (cutroom.place(stage, { prefer: ["middle", "top", "bottom", "middle-left", "middle-right"] }).clear) break; }
-      } else {
-        size(1);
-        stage.style.top = `${{ top: safe.top, middle: safe.top + (room - stage.offsetHeight) / 2, bottom: floor - stage.offsetHeight }[props.position]}px`;
-      }
+      cutroom.arrange(stage, layout, { position: props.position, prefer: ["middle", "top", "bottom", "middle-left", "middle-right"], sizes: [1, .8, .65, .5, 1], most: 1 });
     },
   };
 </script>

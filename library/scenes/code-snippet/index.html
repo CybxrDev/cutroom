@@ -11,13 +11,14 @@
   .line { display: flex; padding: 0 calc(28 * var(--u)); border-left: calc(8 * var(--u)) solid transparent; animation: line calc(.2s * var(--pace)) var(--at) var(--ease) backwards; }
   .n { flex: none; width: 1.9em; color: var(--color-muted); }
   .text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
-  .whole { width: max-content; } .whole .text { white-space: pre; }
+  .single { width: max-content; } .single .text { white-space: pre; }
   .focus .line { opacity: .55; }
   .focus .lit { opacity: 1; border-left-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 20%, transparent); }
   .keyword { color: color-mix(in oklab, var(--color-accent) 72%, var(--color-text)); font-weight: 700; } .string { color: color-mix(in oklab, #5fd08a 80%, var(--color-text)); } .number { color: color-mix(in oklab, #6fb7ff 80%, var(--color-text)); } .comment, .output { color: var(--color-muted); }
   @keyframes in { from { clip-path: inset(0 0 100% 0); transform: translateY(calc(-30 * var(--u))); } to { clip-path: inset(0); } }
   @keyframes out { to { opacity: 0; transform: translateY(calc(-36 * var(--u))); } }
   @keyframes line { from { opacity: 0; transform: translateX(calc(-18 * var(--u))); } }
+  .whole .stage { width: calc(var(--w) - var(--safe-left) - var(--safe-right)); } .whole .window { width: 100%; } .whole .code { padding-block: calc(40 * var(--u)) calc(48 * var(--u)); line-height: 1.7; }
 </style>
 <div class="stage"><div class="window"><div class="title"><div class="dot"></div><span></span></div><div class="code"></div></div></div>
 <script>
@@ -37,7 +38,7 @@
   }
   let code, focusAt;
   window.scene = {
-    mount({ props, format, duration, captions }) {
+    mount({ props, format, duration, whole }) {
       const stage = document.querySelector(".stage"), title = document.querySelector(".title");
       code = document.querySelector(".code");
       if (props.title) title.querySelector("span").textContent = props.title; else title.remove();
@@ -55,29 +56,17 @@
       });
       focusAt = code.querySelector(".lit") ? .2 + lines.length * step + .35 : Infinity;
 
+      const { safe } = format, unit = Math.min(innerWidth, innerHeight) / 1080;
       const layout = (room) => {
         code.style.fontSize = "";
         // Shrink first so lines stay whole; below a readable size, wrap instead.
-        code.classList.add("whole");
-        cutroom.fit(code, { width: innerWidth - safe.left - safe.right - 6 * unit, min: 32 * unit });
-        code.classList.remove("whole");
+        code.classList.add("single");
+        cutroom.fit(code, { width: innerWidth - safe.left - safe.right - 6 * unit, min: (whole && innerHeight > innerWidth ? 44 : 32) * unit });
+        code.classList.remove("single");
         cutroom.fit(code, { height: room - (props.title ? title.offsetHeight : 0) - 6 * unit, width: Infinity });
       };
 
-      // Stay between the top of the safe area and the captions. On auto, find a clear place, smaller if need be.
-      const { safe } = format, unit = Math.min(innerWidth, innerHeight) / 1080;
-      const floor = captions && captions.y > .5 ? captions.y * innerHeight - 24 * unit : innerHeight - safe.bottom, room = floor - safe.top;
-      const size = (scale) => {
-        stage.style.setProperty("--u", `${unit * scale}px`); stage.style.width = "";
-        layout(room);
-        stage.style.width = `${Math.ceil(stage.getBoundingClientRect().width)}px`;
-      };
-      if (props.position === "auto") {
-        for (const scale of [1, .85, .72]) { size(scale); if (cutroom.place(stage, { prefer: ["top-left", "bottom-left", "top-right", "bottom-right"] }).clear) break; }
-      } else {
-        size(1);
-        stage.style.top = `${{ top: safe.top, middle: safe.top + (room - stage.offsetHeight) / 2, bottom: floor - stage.offsetHeight }[props.position]}px`;
-      }
+      cutroom.arrange(stage, layout, { position: props.position });
     },
     update(t) { code?.classList.toggle("focus", t >= focusAt); },
   };

@@ -1,7 +1,7 @@
 <style>
   .page { --side: max(var(--safe-left), var(--safe-right)); position: absolute; left: var(--side); right: var(--side); display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: .02em .36em;
     font: var(--weight-caption) var(--size)/1.12 var(--font-caption); letter-spacing: -.01em; animation: enter calc(.16s * var(--pace)) var(--ease) both; }
-  .top { top: var(--safe-top); } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
+  .top { top: var(--safe-top); } .upper { top: max(var(--upper), calc(var(--safe-top) + var(--size) * .6)); translate: 0 -50%; } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
   .word { color: var(--fill); -webkit-text-stroke: var(--stroke-width) var(--stroke); paint-order: stroke fill; text-shadow: 0 calc(6 * var(--u)) calc(14 * var(--u)) #0009;
     animation: hit calc(.22s * var(--pace)) var(--at) var(--ease) backwards; }
   .strong { font-size: 1.18em; line-height: .95; }
@@ -25,7 +25,8 @@
         page.append(el);
         return { el, start: w.start };
       });
-      cutroom.fit(page);
+      // Two lines at most: scenes keep that much room free.
+      cutroom.fit(page, { height: parseFloat(getComputedStyle(page).fontSize) * 2.6 });
     },
     // A word stays lit until the next one starts, so the highlight never blinks off between words.
     update(t) {

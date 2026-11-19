@@ -32,7 +32,7 @@
         s.each((t) => { who.group.visible = t >= at; });
       }
       const kicker = p.kicker && await s.card({ title: p.kicker, kind: "accent", width: Math.min(tall ? 1.5 : 1.9, .5 + p.kicker.length * .1) }, { at: [-box.width * .22, foot + box.height / 2 + .2, .15], face: 0, enter: "pop", from: landed });
-      s.shots([{ at: 0, on: title, size: "medium", yaw: -34, pitch: 2, air: 1.02, drift: "none" }, { at: 0.01, on: [title, stander, kicker].filter(Boolean), size: "full", yaw: -13, pitch: tall ? 13 : 4, air: tall ? .92 : 1.08, move: "ease", for: landed + .3 * pace, drift: "push", place: [(s.region.l + s.region.r) / 2, tall ? .45 : .5] }]);
+      s.shots([{ at: 0, on: title, size: "medium", yaw: -34, pitch: 2, air: 1.02, drift: "none" }, { at: 0.01, on: [title, stander, kicker].filter(Boolean), steady: true, size: "full", yaw: -13, pitch: tall ? 13 : 4, air: tall ? .92 : 1.08, move: "ease", for: landed + .3 * pace, drift: "push", place: [(s.region.l + s.region.r) / 2, tall ? .45 : .5] }]);
       const land = (t) => words.reduce((n, _, i) => { const a = t - (FIRST + FALL + i * STEP); return a > 0 ? n + Math.exp(-a * 11) * Math.sin(a * 46) : n; }, 0), y = title.parent.position.y; s.each((t) => { title.parent.position.y = y + land(t) * .014; });
     },
     update(t) { s.draw(t); },

@@ -12,6 +12,8 @@
   @keyframes cover { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0); } }
   @keyframes rise { from { opacity: 0; transform: translateY(calc(60 * var(--u))); } }
   @keyframes slot { from { opacity: 0; transform: translateX(calc(90 * var(--u))); } }
+  /* With nothing under it, the style's moving backdrop is the field. */
+  .whole { --mark: var(--color-accent); --on-mark: var(--color-onAccent) !important; } .whole .field { background: none; color: var(--color-text); }
 </style>
 <div class="field"><div class="words"><h1 class="title"></h1><div class="action"></div><div class="handle"></div></div></div>
 <script>

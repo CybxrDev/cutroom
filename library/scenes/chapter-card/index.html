@@ -17,6 +17,8 @@
   @keyframes uncover { from { clip-path: inset(0); } to { clip-path: inset(0 0 100% 0); } }
   @keyframes rise { from { opacity: 0; transform: translateY(calc(70 * var(--u))); } }
   @keyframes draw { from { transform: scaleX(0); } }
+  /* With nothing under it, the style's moving backdrop is the field. */
+  .whole { --mark: var(--color-accent); } .whole .field { background: none; color: var(--color-text); }
 </style>
 <div class="field"><div class="content"><div class="number"></div><div class="rule"></div><h1 class="title"></h1><p class="subtitle"></p></div></div>
 <script>

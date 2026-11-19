@@ -1,0 +1,9 @@
+{
+  "description": "One to three big rounded capitals that jump up from half their size and then hold still, coloured by what they mean: green for money and wins, red for losses and danger, blue for names. The look of narrated story shorts. Use it with position upper and maxWords 2 or 3. captions.tones sets a colour by hand.",
+  "tags": ["caption"],
+  "duration": 1.2,
+  "props": {
+    "words": { "type": "list", "default": [{ "text": "I", "start": 0, "end": 0.2 }, { "text": "lost", "start": 0.2, "end": 0.5, "tone": "bad" }, { "text": "$4,000", "start": 0.5, "end": 1, "tone": "good" }], "description": "Filled in by the caption track: text, start, end, emphasis, tone" },
+    "position": { "type": "choice", "options": ["top", "upper", "middle", "lower"], "default": "upper" }
+  }
+}

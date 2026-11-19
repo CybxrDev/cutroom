@@ -29,7 +29,7 @@
   let tap = Infinity;
   const $ = (s) => document.querySelector(s);
   window.scene = {
-    async mount({ props, format, duration, captions }) {
+    async mount({ props, format, duration }) {
       const card = $(".card"), stage = $(".stage");
       tap = Math.min(1.25, duration * .45);
       document.documentElement.style.setProperty("--tap", `${tap}s`);
@@ -46,23 +46,8 @@
         if (props.note) cutroom.fit($(".note"), { height: innerHeight * .08 });
       };
 
-      // Stay between the top of the safe area and the captions. On auto, find a clear place, smaller if need be.
-      const { safe } = format, unit = Math.min(innerWidth, innerHeight) / 1080;
-      const floor = captions && captions.y > .5 ? captions.y * innerHeight - 24 * unit : innerHeight - safe.bottom, room = floor - safe.top;
-      const size = (scale) => {
-        stage.style.setProperty("--u", `${unit * scale}px`); stage.style.width = "";
-        layout(room);
-        stage.style.width = `${Math.ceil(stage.getBoundingClientRect().width)}px`;
-      };
-      if (props.position === "auto") {
-        let clear = false;
-        for (const scale of [1, .85, .72]) { size(scale); clear = cutroom.place(stage, { prefer: ["bottom-left"] }).clear; if (clear) break; }
-        // Over a close-up, cover the forehead rather than the mouth.
-        if (!clear) cutroom.place(stage, { prefer: ["top-left"] });
-      } else {
-        size(1);
-        stage.style.top = `${{ top: safe.top, middle: safe.top + (room - stage.offsetHeight) / 2, bottom: floor - stage.offsetHeight }[props.position]}px`;
-      }
+      // Over a close-up it covers the forehead rather than the mouth.
+      cutroom.arrange(stage, layout, { position: props.position, prefer: ["bottom-left"], last: ["top-left"], most: 1.8 });
     },
     update(t) {
       const tapped = t >= tap + .04;

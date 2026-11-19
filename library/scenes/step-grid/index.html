@@ -1,0 +1,55 @@
+<style>
+  .grid { position: absolute; display: grid; transform-origin: 0 0; }
+  .tile { position: relative; border-radius: calc(var(--radius) * .7); background: linear-gradient(160deg, color-mix(in srgb, var(--color-text) 20%, transparent), color-mix(in srgb, var(--color-text) 7%, transparent)); border: calc(2.5 * var(--u)) solid color-mix(in srgb, var(--color-text) 30%, transparent); display: grid; align-content: space-between; padding: .16em .2em; font: var(--weight-heading) var(--tile)/1 var(--font-heading); color: color-mix(in srgb, var(--color-text) 62%, transparent);
+    animation: tile calc(.5s * var(--pace)) calc(var(--i) * .035s) var(--ease) backwards; }
+  .tile b { font-weight: inherit; letter-spacing: -.04em; } .tile small { font: 600 .26em/1.15 var(--font-body); letter-spacing: 0; overflow-wrap: anywhere; }
+  .done { color: color-mix(in srgb, var(--color-text) 40%, transparent); } .done small { text-decoration: line-through; text-decoration-thickness: 2px; }
+  .light { position: absolute; border-radius: calc(var(--radius) * .7); background: var(--color-plate, var(--color-text)); box-shadow: 0 0 calc(60 * var(--u)) color-mix(in srgb, var(--color-accent) 80%, transparent); animation: tile .3s backwards; }
+  .on { color: var(--color-onPlate, var(--color-bg)); border-color: transparent; background: none; }
+  .front { position: absolute; padding: .14em .42em .2em; border-radius: calc(var(--radius) * 1.1); background: var(--color-plate, var(--color-text)); color: var(--color-onPlate, var(--color-bg)); font: var(--weight-heading) calc(210 * var(--u))/1.14 var(--font-heading); letter-spacing: -.025em; text-align: center; text-wrap: balance; white-space: pre-line; opacity: 0; }
+  .front i { font-style: normal; margin-right: .3em; opacity: .55; }
+  @keyframes tile { from { opacity: 0; transform: translateY(calc(50 * var(--u))) scale(.9); filter: blur(calc(12 * var(--u))); } }
+</style>
+<div class="grid"></div><div class="front"></div>
+<script>
+  let draw;
+  const soft = (x) => { x = Math.min(1, Math.max(0, x)); return x < .5 ? 4 * x ** 3 : 1 - (2 - 2 * x) ** 3 / 2; };
+  window.scene = {
+    mount({ props, format, duration }) {
+      const grid = document.querySelector(".grid"), front = document.querySelector(".front"), names = props.steps.slice(0, 12).map(String), n = names.length, { safe } = format, W = innerWidth, H = innerHeight, tall = H > W;
+      const now = Math.min(n, Math.max(0, Math.round(props.current))), cols = tall ? (n > 8 ? 3 : 2) : n <= 4 ? n : n <= 6 ? 3 : n <= 10 && n % 5 === 0 ? 5 : n <= 8 ? 4 : 6, rows = Math.ceil(n / cols);
+      const w = W - safe.left - safe.right, h = (H - safe.top - safe.bottom) * (tall ? .92 : .84), gap = Math.min(W, H) * .022, size = Math.min((w - gap * (cols - 1)) / cols, (h - gap * (rows - 1)) / rows / (tall ? .92 : .8)), tw = Math.min((w - gap * (cols - 1)) / cols, size * 1.35), th = Math.min((h - gap * (rows - 1)) / rows, size * (tall ? 1.05 : .9));
+      const x0 = safe.left + (w - tw * cols - gap * (cols - 1)) / 2, y0 = safe.top + (H - safe.top - safe.bottom - th * rows - gap * (rows - 1)) / 2;
+      Object.assign(grid.style, { left: `${x0}px`, top: `${y0}px`, gap: `${gap}px`, gridTemplateColumns: `repeat(${cols}, ${tw}px)`, gridAutoRows: `${th}px` });
+      grid.style.setProperty("--tile", `${Math.min(th * .5, tw * .46)}px`);
+      const light = document.createElement("div"); light.className = "light"; Object.assign(light.style, { width: `${tw}px`, height: `${th}px` }); if (now) grid.append(light);
+      const tiles = names.map((name, i) => {
+        const tile = document.createElement("div"), number = document.createElement("b"), label = document.createElement("small");
+        tile.className = `tile${i < now - 1 ? " done" : ""}`; tile.style.setProperty("--i", i); number.textContent = i + 1; label.textContent = name; tile.append(number, label); grid.append(tile);
+        cutroom.fit(label, { width: tile.clientWidth, height: th * .34 });
+        return tile;
+      });
+      const at = (i) => [(i % cols) * (tw + gap), Math.floor(i / cols) * (th + gap)], a = at(Math.max(0, now - 2)), b = at(Math.max(0, now - 1));
+      if (now) { const i = document.createElement("i"); i.textContent = now; front.append(i, props.title || names[now - 1]); }
+      // On one line while that stays large, otherwise wrapped.
+      front.style.whiteSpace = "nowrap"; const wide = w / front.offsetWidth, em = parseFloat(getComputedStyle(front).fontSize);
+      const wrap = wide < (tall ? .85 : .5);
+      if (wide < 1 && !wrap) front.style.fontSize = `${em * wide}px`;
+      if (wrap) { front.style.whiteSpace = ""; front.style.maxWidth = `${w}px`; cutroom.fit(front, { width: w, height: h * .5 }); }
+      const cx = (safe.left + W - safe.right) / 2, cy = (safe.top + H - safe.bottom) / 2, fw = front.offsetWidth, fh = front.offsetHeight;
+      Object.assign(front.style, { left: `${cx - fw / 2}px`, top: `${cy - fh / 2}px`, maxWidth: "none", width: `${Math.ceil(fw) + 1}px` });
+      const go = Math.min(.45, duration * .18), there = go + (now > 1 ? .5 : .05), zoom = Math.min(there + .45, duration * .36);
+      draw = (t) => {
+        const p = soft((t - go) / .5), x = a[0] + (b[0] - a[0]) * p, y = a[1] + (b[1] - a[1]) * p;
+        light.style.left = `${x}px`; light.style.top = `${y}px`;
+        tiles.forEach((el, i) => el.classList.toggle("on", now > 0 && i === (p > .5 ? now - 1 : Math.max(0, now - 2))));
+        // The tile comes towards the viewer, and turns into its name.
+        const z = now ? soft((t - zoom) / .55) : 0, k = 1 + z * 2.1, tx = x0 + b[0] + tw / 2, ty = y0 + b[1] + th / 2;
+        grid.style.transform = `translate(${(cx - tx) * z - (b[0] + tw / 2) * (k - 1)}px,${(cy - ty) * z - (b[1] + th / 2) * (k - 1)}px) scale(${k})`;
+        grid.style.opacity = 1 - Math.min(1, z * 1.25); grid.style.filter = z ? `blur(${z * Math.min(W, H) * .012}px)` : "none";
+        const f = Math.min(1, Math.max(0, (z - .35) / .5)); front.style.opacity = f; front.style.transform = `scale(${.62 + .38 * soft(f)})`; front.style.filter = f < 1 ? `blur(${(1 - f) * Math.min(W, H) * .012}px)` : "none";
+      };
+    },
+    update(t) { draw?.(t); },
+  };
+</script>

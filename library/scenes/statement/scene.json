@@ -1,0 +1,12 @@
+{
+  "description": "One sentence as the whole picture, in very large type on the style's moving background. Words come in as they are spoken; the part in *asterisks* gets a coloured pill. The simplest strong picture for a claim, a result or an equation: \"1,000 coins = *$4*\". Up to about 12 words. An optional image, such as a logo, sits above it.",
+  "tags": ["title", "text", "full-screen"],
+  "duration": 3,
+  "captions": "hide",
+  "backdrop": true,
+  "props": {
+    "text": { "type": "text", "default": "Two hours beat *seven days*", "description": "Mark the words that matter with *asterisks*. A line break stays" },
+    "kicker": { "type": "text", "default": "", "description": "Small line above" },
+    "image": { "type": "image", "default": "", "description": "Media id of a picture or logo to show above the text" }
+  }
+}

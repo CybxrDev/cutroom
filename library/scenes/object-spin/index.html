@@ -27,7 +27,7 @@
         spinner.rotation.y = turn - .18; spinner.position.y = y + float * (1 + Math.sin(t * 2)) * k + (1 - k) * 1.1; if (!spinner.userData.size) spinner.userData.size = spinner.scale.x; spinner.scale.setScalar(spinner.userData.size * Math.max(.001, Math.min(1, t * 6 + .05)));
       });
       const x = wide && named ? .3 : .5;
-      s.shots([{ at: 0, on: V(0, base + .68, 0), radius: .98, size: "medium", yaw: 8, pitch: 9, air: wide || !named ? 1 : .96, place: [x, wide ? .5 : named ? .35 : .47], drift: "push" }]);
+      s.shots([{ at: 0, on: V(0, base + .68, 0), radius: wide || named ? .98 : .8, size: "medium", yaw: 8, pitch: 9, air: wide || !named ? 1 : .96, place: [x, wide ? .5 : named ? .35 : input.captions && input.captions.y < .4 ? .56 : .47], drift: "push" }]);
     },
     update(t) { s.draw(t); },
   };

@@ -16,6 +16,13 @@
   @keyframes up { 99% { visibility: visible; } to { transform: translateY(-110%); visibility: hidden; } }
   @keyframes arrive { from { transform: translateY(110%); } }
   @keyframes fill { from { transform: scaleX(0); } }
+  /* The whole picture: the number alone, as large as it goes. */
+  .whole .stage { width: calc(var(--w) - var(--safe-left) - var(--safe-right)); } .whole .card { width: 100%; } .whole .card { background: none; padding-inline: 0; color: var(--color-text); }
+  .whole .count { display: grid; width: 100%; grid-template-columns: auto 1fr; align-items: end; column-gap: .1em; font-size: calc(420 * var(--u)); line-height: .92; }
+  .whole .roll { min-width: max-content; }
+  .whole .unit { grid-column: 1 / -1; font-size: .3em; line-height: 1.1; color: var(--color-accent); } .whole .total { font-size: calc(70 * var(--u)); padding-bottom: .7em; }
+  .whole .note { font-size: calc(62 * var(--u)); }
+  .whole .track { height: calc(44 * var(--u)); }
 </style>
 <div class="stage"><div class="card">
   <div class="count"><span class="unit"></span><span class="roll"><span class="old"></span><span class="new"></span></span><span class="total"></span></div>
@@ -23,7 +30,7 @@
 </div></div>
 <script>
   window.scene = {
-    mount({ props, format, captions }) {
+    mount({ props, format }) {
       const $ = (s) => document.querySelector(s), stage = $(".stage"), value = Math.round(props.value), total = Math.max(0, Math.round(props.total));
       $(".unit").textContent = props.unit; $(".new").textContent = value;
       if (value > 0) $(".old").textContent = value - 1; else $(".old").remove();
@@ -46,20 +53,7 @@
         if (props.note) cutroom.fit($(".note"), { height: innerHeight * .12 });
       };
 
-      // Stay between the top of the safe area and the captions. On auto, find a clear place, smaller if need be.
-      const { safe } = format, unit = Math.min(innerWidth, innerHeight) / 1080;
-      const floor = captions && captions.y > .5 ? captions.y * innerHeight - 24 * unit : innerHeight - safe.bottom, room = floor - safe.top;
-      const size = (scale) => {
-        stage.style.setProperty("--u", `${unit * scale}px`); stage.style.width = "";
-        layout(room);
-        stage.style.width = `${Math.ceil(stage.getBoundingClientRect().width)}px`;
-      };
-      if (props.position === "auto") {
-        for (const scale of [1, .85, .72]) { size(scale); if (cutroom.place(stage, { prefer: ["top-left", "bottom-left", "top-right", "bottom-right"] }).clear) break; }
-      } else {
-        size(1);
-        stage.style.top = `${{ top: safe.top, middle: safe.top + (room - stage.offsetHeight) / 2, bottom: floor - stage.offsetHeight }[props.position]}px`;
-      }
+      cutroom.arrange(stage, layout, { position: props.position });
     },
   };
 </script>

@@ -42,10 +42,10 @@
         who.look([-away * .75, 1.35, 2.3], { at: p.imageAt + .1 }).look("camera", { at: p.imageAt + 1 });
       }
       if (p.flash) s.flash({ color: p.flash, for: .32, strength: p.flash.toLowerCase() === "#ffffff" ? .95 : .7 });
-      if (p.arrow) { const a = s.prop("arrow", { at: [away * -.46, 1.62, .3], size: .5 }), k0 = { ...a.position }; s.each((t) => { const k = s.pop(t - .35, .45), nudge = Math.abs(Math.sin(t * 5)) * .07; a.visible = t > .35; a.rotation.z = away * .8; a.scale.setScalar(Math.max(.001, .5 * k)); a.position.set(k0.x + away * -nudge, k0.y + nudge * .6 + (1 - k) * .5, k0.z); }); }
+      if (p.arrow) { const a = s.prop("arrow", { at: [away * (s.tall && p.shot === "close" ? -.4 : -.46), 1.62, .3], size: .5 }), k0 = { ...a.position }; s.each((t) => { const k = s.pop(t - .35, .45), nudge = Math.abs(Math.sin(t * 5)) * .07; a.visible = t > .35; a.rotation.z = away * .8; a.scale.setScalar(Math.max(.001, .5 * k)); a.position.set(k0.x + away * -nudge, k0.y + nudge * .6 + (1 - k) * .5, k0.z); }); }
       // Room for a raised arm and for the arrow, or a tall picture cuts them off.
-      const reach = [...(s.tall && p.shot !== "close" && beats.some((b) => ["wave", "point", "present"].includes(b.do)) ? [-.78] : []), ...(p.arrow ? [away * -.95] : [])].map((x) => new s.THREE.Vector3(x, 1.3, 0));
-      const shot = { on: reach.length ? [who, ...reach] : who, radius: .02, size: p.shot, ...(beats.some((b) => b.do === "celebrate" || b.do === "jump") ? { air: 1.28 } : {}), yaw, pitch: p.angle === "low" ? -5 : seated ? 2 : 7, drift: { whip: "push", still: "none" }[p.camera] ?? p.camera, ...(s.tall || p.angle === "front" || p.shot === "wide" ? {} : { place: [away < 0 ? .42 : .58, .5] }) };
+      const reach = [...(s.tall && p.shot !== "close" && beats.some((b) => ["wave", "point", "present"].includes(b.do)) ? [-.78] : []), ...(p.arrow ? [away * (s.tall ? -.72 : -.95)] : [])].map((x) => new s.THREE.Vector3(x, 1.3, 0));
+      const shot = { on: reach.length ? [who, ...reach] : who, radius: .02, size: p.shot, ...(beats.some((b) => b.do === "celebrate" || b.do === "jump") ? { air: 1.28 } : {}), yaw, pitch: p.angle === "low" ? -5 : seated ? 2 : 7, drift: { whip: "push", still: "none" }[p.camera] ?? p.camera, steady: p.camera === "still", seated, ...(s.tall || p.angle === "front" || p.shot === "wide" ? {} : { place: [away < 0 ? .42 : .58, .5] }) };
       const fall = beats.find((b) => b.do === "fall"), after = fall && input.duration > (fall.at ?? 0) + 1.3 ? [s.over(who, fall.at ?? 0, { yaw: away * -28 })] : [];
       s.shots([...(p.camera === "whip" ? [{ ...shot, at: -1 }, { ...shot, at: 0, move: "whip" }] : [{ ...shot, at: 0 }]), ...after]);
     },

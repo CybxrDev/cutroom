@@ -6,13 +6,13 @@
     async mount(input) {
       const p = input.props;
       s = await stage(input, { set: p.set, look: p.light === "auto" ? LIGHT[p.set] : p.light });
-      const cast = (n) => p[`${n}Model`] ? { modelFile: p[`${n}Model`] } : p[`${n}Skin`] ? { skinFile: p[`${n}Skin`] } : p[n], gap = s.tall ? .58 : .85;
+      const cast = (n) => p[`${n}Model`] ? { modelFile: p[`${n}Model`] } : p[`${n}Skin`] ? { skinFile: p[`${n}Skin`] } : p[n], gap = s.tall ? .46 : .85;
       const who = { left: await s.person(cast("left"), { at: [-gap, 0, .4], face: .62 }), right: await s.person(cast("right"), { at: [gap, 0, .4], face: -.62 }) };
       // Not quite at each other, but a little towards the viewer: faces in full profile say nothing.
       who.left.look([gap + .1, 1.4, 1.75]); who.right.look([-gap - .1, 1.4, 1.75]);
       const lines = s.lines(p.lines.map((l) => ({ ...l, who: l.who === "right" ? "right" : "left" }))), other = { left: "right", right: "left" };
       const bubbles = p.bubbles === "on" || p.bubbles === "auto" && !lines.some((l) => l.heard);
-      const shots = [{ at: 0, on: [who.left, who.right], size: "medium", yaw: 0, pitch: 6 }];
+      const shots = [{ at: 0, on: [who.left, who.right], size: "medium", yaw: 0, pitch: 6, steady: s.tall }];
       for (const [i, l] of lines.entries()) {
         const a = who[l.who], b = who[other[l.who]], until = lines[i + 1]?.start ?? Infinity, side = l.who === "left" ? 1 : -1;
         if (l.do) a.act(l.do, { at: l.start, for: Math.max(.9, l.end - l.start), target: b });
@@ -25,6 +25,8 @@
       }
       if (bubbles) shots[0] = { ...shots[0], size: "medium", air: s.tall ? 1 : 1.5, place: [(s.region.l + s.region.r) / 2, s.region.t + (s.region.b - s.region.t) * .64] };
       s.shots(shots);
+      // In a tall picture a shot of one leaves half a face of the other at the edge.
+      if (s.tall) s.each((t) => { const { on } = s.shotAt(t); for (const p of [who.left, who.right]) p.group.visible = Array.isArray(on) || on === p; });
     },
     update(t) { s.draw(t); },
   };

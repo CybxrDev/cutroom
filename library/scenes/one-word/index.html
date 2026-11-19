@@ -1,6 +1,6 @@
 <style>
   .page { --side: max(var(--safe-left), var(--safe-right)); position: absolute; left: var(--side); right: var(--side); display: grid; place-items: center; font: var(--weight-caption) var(--size)/1.05 var(--font-caption); letter-spacing: -.02em; }
-  .top { top: var(--safe-top); } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
+  .top { top: var(--safe-top); } .upper { top: max(var(--upper), calc(var(--safe-top) + var(--size) * .6)); translate: 0 -50%; } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
   .word { grid-area: 1 / 1; white-space: nowrap; color: var(--fill); -webkit-text-stroke: var(--stroke-width) var(--stroke); paint-order: stroke fill; animation: slam calc(.18s * var(--pace)) var(--at) var(--ease) backwards; }
   .strong { color: var(--active); }
   .word:not(.on) { visibility: hidden; }

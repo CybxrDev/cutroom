@@ -1,0 +1,56 @@
+<style>
+  .stage { position: absolute; width: calc(var(--w) - var(--safe-left) - var(--safe-right)); display: grid; justify-items: center; text-align: center; }
+  .picture { display: block; max-width: 62%; height: calc(300 * var(--u)); object-fit: contain; margin-bottom: calc(44 * var(--u)); border-radius: calc(var(--radius) * 1.4); animation: picture calc(.6s * var(--pace)) var(--pop) backwards; }
+  .kicker { margin-bottom: calc(26 * var(--u)); padding: calc(10 * var(--u)) calc(26 * var(--u)) calc(12 * var(--u)); border-radius: 99px; background: color-mix(in srgb, var(--color-text) 14%, transparent); font-size: calc(40 * var(--u)); line-height: 1.2; font-weight: 600; white-space: pre-line; animation: come calc(.5s * var(--pace)) var(--ease) backwards; }
+  .text { width: 100%; margin: 0; font: var(--weight-heading) calc(120 * var(--u))/1.16 var(--font-heading); letter-spacing: -.025em; text-wrap: balance; }
+  @media (max-aspect-ratio: 4/5) { .text { font-size: calc(150 * var(--u)); } }
+  .text > span { display: inline-block; animation: come calc(.46s * var(--pace)) var(--at) var(--ease) backwards; }
+  .mark { position: relative; z-index: 0; padding: 0 .18em .04em; margin: .03em -.04em; color: var(--color-onAccent); }
+  .fill { position: absolute; inset: 0; z-index: -1; border-radius: calc(var(--radius) * .7); background: var(--color-accent); transform-origin: left; animation: fill calc(.38s * var(--pace)) var(--ease) backwards; animation-delay: inherit; }
+  .guide { position: absolute; background: color-mix(in srgb, var(--color-text) 34%, transparent); } .guide.h { left: 0; height: 1px; width: var(--w); animation: across calc(.9s * var(--pace)) var(--ease) backwards; } .guide.v { top: 0; width: 1px; height: var(--h); animation: down calc(.9s * var(--pace)) var(--ease) backwards; }
+  .knot { position: absolute; width: calc(13 * var(--u)); height: calc(13 * var(--u)); translate: -50% -50%; background: var(--color-text); animation: knot .3s calc(.5s * var(--pace)) var(--pop) backwards; }
+  @keyframes come { from { opacity: 0; transform: translateX(calc(60 * var(--u))); filter: blur(calc(16 * var(--u))); } to { filter: blur(0); } }
+  @keyframes fill { from { transform: scaleX(0); } }
+  @keyframes picture { from { opacity: 0; transform: translateY(calc(80 * var(--u))) scale(.8); } }
+  @keyframes across { from { transform: scaleX(0); } } @keyframes down { from { transform: scaleY(0); } } @keyframes knot { from { transform: scale(0); } }
+</style>
+<div class="stage"></div>
+<script>
+  const make = (tag, cls, parent) => { const el = document.createElement(tag); el.className = cls; parent.append(el); return el; }, plain = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}$%]+/gu, "");
+  window.scene = {
+    async mount({ props, style, duration, speech = [] }) {
+      const stage = document.querySelector(".stage");
+      if (props.image) { const img = make("img", "picture", stage); img.src = props.image; await img.decode().catch(() => {}); }
+      if (props.kicker) make("div", "kicker", stage).textContent = props.kicker;
+      const text = make("h1", "text", stage), words = [];
+      for (const [i, part] of props.text.split("*").entries()) {
+        if (!part.trim()) { if (/\s/.test(part)) text.append(" "); continue; }
+        const lines = part.split("\n");
+        for (const [n, line] of lines.entries()) {
+          if (n) text.append(document.createElement("br"));
+          if (!line.trim()) continue;
+          // A marked part keeps together as one pill; the rest comes word by word.
+          const units = i % 2 ? [line.trim()] : line.split(/\s+/).filter(Boolean);
+          if (/^\s/.test(line)) text.append(" ");
+          for (const unit of units) { const el = make("span", i % 2 ? "mark" : "", text); el.append(unit); if (i % 2) make("i", "fill", el); words.push({ el, unit }); text.append(" "); }
+        }
+      }
+      // With the voice when it says these words, otherwise in quick steps.
+      let heard = 0, last = .02; const step = Math.min(.13, duration * .4 / Math.max(1, words.length));
+      for (const w of words) {
+        const first = plain(w.unit.split(/\s+/)[0]), k = first ? speech.findIndex((s, j) => j >= heard && j < heard + 6 && plain(s.text) === first) : -1;
+        w.at = k >= 0 ? Math.max(0, speech[k].start - .1) : last + step; if (k >= 0) heard = k + w.unit.split(/\s+/).length;
+        w.at = Math.min(Math.max(w.at, last), duration * .5); last = w.at; w.el.style.setProperty("--at", `${w.at}s`);
+        const fill = w.el.querySelector(".fill"); if (fill) fill.style.animationDelay = `${w.at + .16}s`;
+      }
+      cutroom.arrange(stage, (room) => { text.style.fontSize = ""; cutroom.fit(text, { height: room * .7 }); for (const m of text.querySelectorAll(".mark")) if (m.offsetWidth > stage.clientWidth) cutroom.fit(text, { width: stage.clientWidth * text.clientWidth / m.offsetWidth }); }, { most: 2.4 });
+      // The drawing-board lines of the blueprint look: they run through the edges of the pill, or of the text.
+      if (style.backdrop?.props.look !== "blueprint") return;
+      // Measured without the entrance, which has moved everything aside at this moment.
+      const el = text.querySelector(".mark") ?? text, left = stage.offsetLeft + el.offsetLeft, top = stage.offsetTop + el.offsetTop, b = { left, top, right: left + el.offsetWidth, bottom: top + el.offsetHeight };
+      for (const y of [b.top, b.bottom]) Object.assign(make("div", "guide h", document.body).style, { top: `${y}px` });
+      for (const x of [b.left, b.right]) { Object.assign(make("div", "guide v", document.body).style, { left: `${x}px` }); for (const y of [b.top, b.bottom]) Object.assign(make("div", "knot", document.body).style, { left: `${x}px`, top: `${y}px` }); }
+      document.body.append(stage);
+    },
+  };
+</script>

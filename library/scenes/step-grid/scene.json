@@ -1,0 +1,12 @@
+{
+  "description": "A grid of numbered tiles that shows where the video is: the light moves from the last tile to the current one, then that tile comes forward with its name. Full screen, on the style's moving background. Bring it back between sections of a tutorial or a list video, for 2 to 3 seconds, always with the same steps. Hides captions.",
+  "tags": ["progress", "steps", "chapter", "full-screen"],
+  "duration": 2.8,
+  "captions": "hide",
+  "backdrop": true,
+  "props": {
+    "steps": { "type": "list", "default": ["Setup", "Prototype", "Visuals", "Test", "Publish", "Sell"], "description": "Short names of all steps, in order, up to 12" },
+    "current": { "type": "number", "default": 2, "description": "The step that starts now, from 1. 0 shows the whole plan" },
+    "title": { "type": "text", "default": "", "description": "Shown when the tile comes forward. Default: the name of the step" }
+  }
+}

@@ -10,6 +10,16 @@ Everything here is a plain file. A file with the same id in `CUTROOM_HOME/librar
 
 The exact fields are the zod schemas in `src/scenes/library.ts`. Mistakes are reported with the file and field.
 
+## Looks
+
+Three looks were made for whole videos. Each has a style and a guide in `rules/` with the script shape, the scenes and example calls. The guide names its style, and `create_edit` uses it when no style is given.
+
+| Look | Style | Guide | What makes it |
+|---|---|---|---|
+| Narrated story in 9:16 | `story-short` | `story-short` | 3D characters large in the frame, `meaning-pop` captions in the upper middle, coloured by meaning, a new shot every two seconds |
+| Something explained in one 3D world | `block-world` | `3d-explainer` | `world-tour`, whips, labelled blocks, a near-black surround |
+| A person with a screen recording | `blueprint` | `clean-presenter` | blue moving backdrop, layout `corner` with the presenter's `move`, `statement` and `step-grid` cards |
+
 ## Write a scene
 
 `library/scenes/lower-third/scene.json`
@@ -62,6 +72,17 @@ Use it in a timeline: `{ "id": "me", "type": "scene", "scene": "lower-third", "a
 - **Prop types**: `text`, `number`, `boolean`, `color`, `choice` (with `options`), `list`, `image`, `any`. An `image` prop takes the id of an imported image and arrives as a ready URL. `skin` (a Minecraft-style skin PNG, imported like any image) and `model` (a file name) are for 3D scenes, see below.
 - **`speech`** in `mount`, when the page mentions it: the words spoken while the scene is up, `[{ text, start, end }]`, timed from the scene's start.
 - **Assets** in the scene folder, by relative path.
+
+- **`cutroom.arrange(element, layout, { position, prefer, sizes, last, most })`** is `fit` and `place` in one, and what most scenes should use. `layout(room, scale)` sets the content for a height of `room` pixels and is called once for each size tried. Over footage the block goes to a clear place; as the whole picture it grows until it fills the frame.
+- **`whole`** in `mount`, and the class `whole` on the page: nothing but the backdrop is under the scene, because the clip is only a voice. Write a second design for it under `.whole`: larger type, no card behind it, something that keeps the frame full. Exit animations do not play then, as the next picture replaces this one. The renderer adds a slow push.
+
+### Backdrops
+A style's `backdrop` is a looping full-frame scene, `backdrop` by default, whose prop `look` is one of `glow`, `blueprint`, `pixels`, `rays`, `paper`, `blobs`, `bench`, `night`. It is drawn once for each style and format and then reused. It appears
+- under every 2D scene that is the whole picture;
+- under scenes with `"backdrop": true` in `scene.json` (`statement`, `step-grid`), also over footage, fading in and out with them. With `"everywhere": true` in the style, all scenes with the tag `full-screen` do the same;
+- behind footage with layout `fit` or `medium` and `background: "style"`, which is the default in styles with `everywhere`.
+
+A backdrop of your own is a scene with `data-loop` on the root element that ends as it began.
 
 ### Rules
 - **Animate with CSS keyframes, WAAPI or `update(t)`.** The renderer moves animations to each frame's time. CSS transitions are off, `requestAnimationFrame` never fires, and `Date.now()`, `performance.now()` and `Math.random()` are replaced with repeatable versions.
@@ -120,7 +141,7 @@ Distances are in metres: people are about 1.8 tall, stand on y = 0 and face +z, 
 - **`s.person(name or look, { at, face, size, extra })`**. Cast: `kai`, `mia`, `rex`, `zoe`, `boss`, `dev`, `guard`, `nova`, `sam`, `bit`. Give `{ name: "kai", shirt: "#d33" }` to change clothes, `{ skinFile }` or `{ modelFile }` for your own. `extra: true` is for a crowd.
 - **On a person**, all chainable: `act(action, { at, for, target })`, `walk([x, 0, z], { at, for })`, `run`, `turn`, `look(target, { at })`, `feel(name, { at })`, `say(words)`, `hold(prop)`. Actions and feelings are listed in `src/scenes/three/people.js` and `face.js`; an action can also be your own function of time. Wrong names fail with the list of right ones.
 - **Things**: `s.prop(name, { at, face, size })`, `s.card({ text, title, author, image, kind }, { at, enter, from, until })`, `s.text(words, { size, color, side })`, `s.extrude(imageUrl)`, `s.bubble(text, person)`, `s.model(url, { at, height })`, `s.flash({ at, color })`. `s.each((t) => ...)` moves anything; it must depend only on `t`.
-- **`s.shots([{ at, on, size, yaw, pitch, move, drift }])`**. `on` is a person, card, object, point or a list. Sizes: `close`, `medium`, `full`, `wide`, and `fill` to start inside a card. Moves: `cut`, `ease`, `whip`, `pull`. Framing keeps faces clear of captions and platform buttons. `s.over(person, at)` is the shot for somebody who has fallen: from above, on the face.
+- **`s.shots([{ at, on, size, yaw, pitch, move, drift }])`**. `on` is a person, card, object, point or a list. Sizes: `close`, `medium`, `full`, `wide`, and `fill` to start inside a card. Moves: `cut`, `ease`, `whip`, `pull`. Framing keeps faces clear of captions and platform buttons. In 9:16 people fill the frame and only the face has to be clear. A shot that lasts longer than about two seconds gets a second view by itself; `steady: true` prevents that. `s.over(person, at)` is the shot for somebody who has fallen: from above, on the face.
 
 What makes a shot look made and not default: put the camera at an angle (`yaw` 10 to 25), let people look at each other or at the thing and not at the viewer all the time, give one clear action per line, change size between shots, and use the whip for a change of place only.
 
@@ -133,7 +154,7 @@ A 3D scene that covers the frame is captured as a high-quality JPEG of every fra
 - Only use characters you may use. Cutroom ships none from any game.
 
 ## Caption presets
-A caption preset is a scene with a `words` list prop, and usually `position` (`top`, `middle`, `lower`). It is mounted once for each group of words. Every word is `{ text, start, end, emphasis }`, in seconds from the start of the group, already on whole frames. Take the look from `style.caption`. Be fully visible on the first frame: a fade-in makes captions late. `scenes/bold-pop` is the reference.
+A caption preset is a scene with a `words` list prop, and usually `position` (`top`, `upper`, `middle`, `lower`; `--upper` is the line that upper captions are centred on). It is mounted once for each group of words. Every word is `{ text, start, end, emphasis, tone }`, in seconds from the start of the group, already on whole frames. `tone` is `good`, `bad` or `name`, or missing: set by hand in `captions.colors`, or found by itself in styles with `caption.meaning` (amounts and wins, losses and dangers, names; words are recognised in English only, amounts in any language). `caption.tones` holds the colours. Take the look from `style.caption`. A style can bring its own caption defaults in `captions` (`preset`, `position`, `maxWords`). Be fully visible on the first frame: a fade-in makes captions late. `scenes/bold-pop` is the reference.
 
 ## Check it
-`renderStill(projectId, timeline, t)` returns one finished frame. Look at the entrance, the hold and the exit, in 9:16 and 16:9, with a short and a long text.
+`renderStill(projectId, timeline, t)` returns one finished frame. Look at the entrance, the hold and the exit, in 9:16 and 16:9, with a short and a long text. `scripts/gallery.ts check` does this for every built-in scene, over footage and as the whole picture, with captions low and in the upper middle; `scripts/gallery.ts sheet <id> --whole --captions upper` draws it.

@@ -13,6 +13,8 @@
   @keyframes in { from { clip-path: inset(0 100% 0 0); transform: translateX(calc(-50 * var(--u))); } to { clip-path: inset(0); } }
   @keyframes land { 0% { opacity: 0; transform: scale(1.12); } 30% { opacity: 1; } 100% { transform: none; } }
   @keyframes leave { to { opacity: 0; transform: translateY(calc(40 * var(--u))); } }
+  /* The whole picture: two halves that share all the room there is. */
+  .whole .stage:not(.images) { grid-auto-rows: 1fr; } .whole .card { justify-content: center; } .whole .images .card { justify-content: flex-start; }
 </style>
 <div class="stage">
   <div class="card before"><div class="label"></div><div class="text"></div></div>
@@ -20,7 +22,7 @@
 </div>
 <script>
   window.scene = {
-    async mount({ props, format, duration, captions }) {
+    async mount({ props, format, duration, whole }) {
       const stage = document.querySelector(".stage"), wide = innerWidth / innerHeight >= 1.25, pictures = props.beforeImage || props.afterImage;
       stage.classList.toggle("images", Boolean(pictures));
       document.documentElement.style.setProperty("--reveal", `${Math.min(Math.max(0, props.revealAt), duration * .7)}s`);
@@ -35,29 +37,18 @@
       }
       const layout = (room) => {
         // Pictures take all the height there is, up to a comfortable shape.
-        if (pictures) stage.style.height = `${Math.min(room, stage.offsetWidth * (wide ? .42 : 1.5))}px`;
+        if (pictures) stage.style.height = `${Math.min(room, stage.offsetWidth * (wide ? (whole ? .5 : .42) : 1.5))}px`;
+        else stage.style.height = "";
         for (const el of document.querySelectorAll(".label")) { el.style.fontSize = ""; cutroom.fit(el, { height: innerHeight * .08 }); }
         // Both texts share one size, or the smaller one reads as less important.
         const texts = [...document.querySelectorAll(".text")];
         for (const el of texts) el.style.fontSize = "";
         const least = Math.min(...texts.map((el) => cutroom.fit(el, { height: innerHeight * (pictures ? .1 : wide ? .4 : .13) })));
         for (const el of texts) el.style.fontSize = `${least}px`;
+        if (whole && !pictures) stage.style.height = `${Math.max(stage.offsetHeight, room * (wide ? .72 : .84))}px`;
       };
 
-      // Stay between the top of the safe area and the captions. On auto, find a clear place, smaller if need be.
-      const { safe } = format, unit = Math.min(innerWidth, innerHeight) / 1080;
-      const floor = captions && captions.y > .5 ? captions.y * innerHeight - 24 * unit : innerHeight - safe.bottom, room = floor - safe.top;
-      const size = (scale) => {
-        stage.style.setProperty("--u", `${unit * scale}px`); stage.style.width = "";
-        layout(room);
-        stage.style.width = `${Math.ceil(stage.getBoundingClientRect().width)}px`;
-      };
-      if (props.position === "auto") {
-        for (const scale of [1, .85, .72]) { size(scale); if (cutroom.place(stage, { prefer: ["top-left", "bottom-left"] }).clear) break; }
-      } else {
-        size(1);
-        stage.style.top = `${{ top: safe.top, middle: safe.top + (room - stage.offsetHeight) / 2, bottom: floor - stage.offsetHeight }[props.position]}px`;
-      }
+      cutroom.arrange(stage, layout, { position: props.position, prefer: ["top-left", "bottom-left"], ...(pictures && { most: 1.2 }) });
     },
   };
 </script>

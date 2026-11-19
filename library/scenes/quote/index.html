@@ -12,6 +12,8 @@
   @keyframes uncover { from { clip-path: inset(0); } to { clip-path: inset(0 0 0 100%); } }
   @keyframes drop { from { opacity: 0; transform: translateY(calc(-50 * var(--u))); } }
   @keyframes word { from { opacity: 0; transform: translateY(calc(18 * var(--u))); } }
+  /* With nothing under it, the style's moving backdrop is the field. */
+  .whole { --mark: var(--color-accent); } .whole .field { background: none; color: var(--color-text); }
 </style>
 <div class="field">
   <svg class="mark" viewBox="0 0 120 92"><path d="M0 92V50C0 20 16 4 48 0v20c-14 3-21 11-21 24h21v48zM66 92V50c0-30 16-46 48-50v20c-14 3-21 11-21 24h21v48z"/></svg>

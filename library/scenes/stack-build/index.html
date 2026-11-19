@@ -1,6 +1,6 @@
 <style>
   .page { position: absolute; left: var(--safe-left); right: var(--safe-right); display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .3em; font: var(--weight-caption) var(--size)/1.08 var(--font-caption); letter-spacing: -.02em; }
-  .top { top: var(--safe-top); } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
+  .top { top: var(--safe-top); } .upper { top: max(var(--upper), calc(var(--safe-top) + var(--size) * .6)); translate: 0 -50%; } .middle { top: 50%; translate: 0 -50%; } .lower { bottom: calc(var(--safe-bottom) + 40 * var(--u)); }
   .word { color: var(--fill); -webkit-text-stroke: var(--stroke-width) var(--stroke); paint-order: stroke fill; animation: arrive calc(.2s * var(--pace)) var(--at) var(--ease) backwards; }
   .strong { flex-basis: 100%; font-size: 1.55em; line-height: 1; color: var(--active); }
   .word:not(.said) { visibility: hidden; }
