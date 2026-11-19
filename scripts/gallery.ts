@@ -1,7 +1,7 @@
 // Checks library items and draws contact sheets, through the same scene pages the renderer uses.
 //
 //   scripts/heavy.sh node scripts/gallery.ts check [ids] [--styles clean,hype] [--formats short,square,youtube] [--part 1/3]
-//   scripts/heavy.sh node scripts/gallery.ts sheet <ids> [--styles ...] [--formats ...] [--text long] [--bg gameplay] [--times 0,.1,.5,2] [--props JSON] [--speech words] [--zoom 4]
+//   scripts/heavy.sh node scripts/gallery.ts sheet <ids> [--styles ...] [--formats ...] [--text long] [--bg gameplay] [--times 0,.1,.5,2] [--props JSON] [--speech words] [--whole] [--captions upper] [--zoom 4]
 //   scripts/heavy.sh node scripts/gallery.ts grid  [ids] [--formats ...]        every scene in every style, one held frame each
 //
 // check prints one line per scene and exits 1 on failure. sheet and grid write JPEGs to --out and print their paths. sheet has
@@ -20,7 +20,7 @@ import { launch } from "../src/render/capture.ts";
 import type { Media, Rect } from "../src/core/schema.ts";
 import type { Scene } from "../src/scenes/index.ts";
 
-const { positionals, values: opt } = parseArgs({ allowPositionals: true, options: { styles: { type: "string" }, formats: { type: "string" }, text: { type: "string", default: "default" }, bg: { type: "string" }, times: { type: "string" }, props: { type: "string" }, part: { type: "string" }, speech: { type: "string" }, zoom: { type: "string", default: "1" }, out: { type: "string" } } });
+const { positionals, values: opt } = parseArgs({ allowPositionals: true, options: { whole: { type: "boolean" }, captions: { type: "string" }, styles: { type: "string" }, formats: { type: "string" }, text: { type: "string", default: "default" }, bg: { type: "string" }, times: { type: "string" }, props: { type: "string" }, part: { type: "string" }, speech: { type: "string" }, zoom: { type: "string", default: "1" }, out: { type: "string" } } });
 const [mode = "check", only] = positionals, list = (s?: string) => s?.split(",").filter(Boolean);
 const OUT = opt.out ?? join(tmpdir(), "cutroom-gallery");
 const ORIGIN = "http://scene.invalid", PAGES = 3;
@@ -110,13 +110,13 @@ const browser: Browser = await chromium.launch({ args: ["--force-color-profile=s
 /** 3D scenes are drawn as the renderer draws them, on the graphics chip. Started when the first one comes up. */
 let chip: Promise<Browser> | undefined;
 type Open = { page: Page; band: Rect | null;  duration: number; fps: number; width: number; height: number; warnings: string[]; errors: string[]; shoot(t: number, width: number): Promise<Buffer>; close(): Promise<void> };
-async function open(scene: Scene, styleId: string, formatId: string, given: Props, face: Rect | null = null): Promise<Open> {
+async function open(scene: Scene, styleId: string, formatId: string, given: Props, face: Rect | null = null, more: { whole?: boolean; captions?: "lower" | "upper" } = {}): Promise<Open> {
   const style = await loadStyle(styleId), info = await loadFormat(formatId), pics = await pictures(), errors: string[] = [];
   const format = sceneFormat({ width: info.width, height: info.height, fps: info.fps }, info);
   const props = resolveProps(scene, given);
   const { images } = await sceneFiles(scene, props, (id) => ({ kind: "image", path: pics[id] ?? id }) as Media);
   const spoken = props.words as { end: number }[] | undefined, duration = spoken ? Math.round((spoken.at(-1)!.end + .3) * 30) / 30 : scene.duration;
-  const band = scene.captions === "show" && !spoken ? captionBand(style, format, "lower") : null, input = sceneInput(style, format, props, duration, { face, captions: band, ...(scene.usesSpeech && { speech: opt.speech ? words(opt.speech) : [] }) }), html = await scenePage(scene, input);
+  const band = scene.captions === "show" && !spoken ? captionBand(style, format, more.captions ?? "lower") : null, input = sceneInput(style, format, props, duration, { face, captions: band, ...(more.whole && { whole: true }), ...(scene.usesSpeech && { speech: opt.speech ? words(opt.speech) : [] }) }), html = await scenePage(scene, input);
   // Half size is plenty for a contact sheet, and what a draft uses.
   const context = await (scene.stage ? await (chip ??= launch(true)) : browser).newContext({ ...(scene.stage && { deviceScaleFactor: .5 }), viewport: { width: format.width, height: format.height }, serviceWorkers: "block" });
   await context.route("**/*", async (route) => {
@@ -176,8 +176,8 @@ function inspect({ busy }: { busy: { name: string; x: number; y: number; w: numb
     for (const b of range.getClientRects()) {
       if (!b.width) continue;
       if (getComputedStyle(el).textOverflow === "ellipsis") break; // Shortened on purpose.
-      // Text boxes are taller than the letters, by an amount that depends on the font.
-      const slack = Math.max(0, (b.height - size * .9) / 2), r = { el, text, l: b.left, t: b.top + slack, r: b.right, b: b.bottom - slack };
+      // Text boxes are taller than the letters, by an amount that depends on the font. An entrance may show them smaller.
+      const now = (el as HTMLElement).offsetHeight ? Math.min(1, el.getBoundingClientRect().height / (el as HTMLElement).offsetHeight) : 1, slack = Math.max(0, (b.height - size * now * .9) / 2), r = { el, text, l: b.left, t: b.top + slack, r: b.right, b: b.bottom - slack };
       if (r.l < safe.l - 2 || r.r > safe.r + 2 || r.t < safe.t - 2 || r.b > safe.b + 2) found.add(`text outside the safe area: ${name}`);
       for (let e = el; e !== document.body && e; e = e.parentElement!) {
         const s = getComputedStyle(e);
@@ -199,7 +199,9 @@ function inspect({ busy }: { busy: { name: string; x: number; y: number; w: numb
     const b = el.getBoundingClientRect();
     for (const z of busy) if (Math.min(b.right, (z.x + z.w) * W) - Math.max(b.left, z.x * W) > 3 && Math.min(b.bottom, (z.y + z.h) * H) - Math.max(b.top, z.y * H) > 3) found.add(`covers the ${z.name}: .${el.className}`);
   }
-  return { problems: [...found], texts: seen.length };
+  for (const el of document.querySelectorAll("svg, img")) if (!hidden(el)) { const b = el.getBoundingClientRect(); seen.push({ el, text: "", l: b.left, t: b.top, r: b.right, b: b.bottom }); }
+  const reach = (a: "l" | "t", b: "r" | "b", all: number) => seen.length ? (Math.min(all, Math.max(...seen.map((s) => s[b]))) - Math.max(0, Math.min(...seen.map((s) => s[a])))) / all : 0;
+  return { problems: [...found], texts: seen.filter((s) => s.text).length, span: Math.max(reach("l", "r", W), reach("t", "b", H)) };
 }
 /** A face with clear space around it, which graphics that place themselves must respect. */
 const LARGE = /^(screenshot-frame|code-snippet|list-build)$/; // Too big to always fit beside a face.
@@ -209,7 +211,10 @@ async function checkScene(scene: Scene, styles: string[], formats: string[]) {
   let runs = 0, drawn = 0, total = 0;
   for (const formatId of formats) for (const styleId of styles) for (const [name, props] of Object.entries(cases(scene))) {
     const face = name === FACE_CASE ? SMALL_FACE : null;
-    const o = await open(scene, styleId, formatId, props, face), where = `${formatId}/${styleId}/${name}`, caption = Boolean(scene.props.words);
+    // Over footage, and as the whole picture of a narration, under captions in either place. Graphics that point at something are never that. Three styles, with the most different letters, are enough for it.
+    const alone = !scene.props.words && !scene.stage && scene.id !== "backdrop" && !/^(callout|meme-frame|lower-third|follow-prompt)$/.test(scene.id), ways: { whole?: boolean; captions?: "lower" | "upper" }[] = [{}, ...(face || styleId !== styles[0] && !/^(arcade|blueprint)$/.test(styleId) ? [] : alone ? [{ whole: true }, { whole: true, captions: "upper" as const }] : scene.stage && name === "default" ? [{ captions: "upper" as const }] : [])];
+    for (const way of ways) {
+    const o = await open(scene, styleId, formatId, props, face, way), where = `${formatId}/${styleId}/${name}${way.whole ? "/whole" : ""}${way.captions ? "/upper" : ""}`, caption = Boolean(scene.props.words);
     const add = (what: string) => problems.set(what, [...problems.get(what) ?? [], where]);
     try {
       runs++;
@@ -222,12 +227,13 @@ async function checkScene(scene: Scene, styles: string[], formats: string[]) {
         await o.page.evaluate((x) => (window as any).cutroom.seek(x), t);
         const r = await o.page.evaluate(inspect, { busy });
         r.problems.forEach(add);
+        if (way.whole && name !== "short" && r.span < (/phone/.test(name) ? .3 : .35)) add(`as the whole picture it fills only ${(r.span * 100).toFixed(0)}% of the frame`);
         if (caption && !r.texts) add(`nothing visible at ${t.toFixed(2)}s`);
       }
-      if (name !== "default" || styleId !== styles[0]) continue;
+      if (name !== "default" || styleId !== styles[0] || way.captions || way.whole) continue;
       const scan = await o.page.evaluate(([d, f]) => (window as any).cutroom.scan(0, Math.round(d! * f!), f), [o.duration, o.fps]) as { states: number[]; frames: number[] };
       drawn += scan.states.length; total += scan.frames.length;
-      if (!caption && !scene.stage && scan.states.length > scan.frames.length * .75) add("never comes to rest, so every frame has to be drawn");
+      if (!caption && !scene.stage && scene.id !== "backdrop" && scan.states.length > scan.frames.length * .75) add("never comes to rest, so every frame has to be drawn");
       // The same frames, visited in another order on a fresh page, must be identical.
       const times = [.1, .3, .7, 1.1, o.duration - .1];
       const again = await open(scene, styleId, formatId, props);
@@ -237,6 +243,7 @@ async function checkScene(scene: Scene, styles: string[], formats: string[]) {
         for (const t of [...times].reverse()) { const n = await difference(first.get(t)!, await again.shoot(t, 360)); if (n > 3) add(`frame at ${t.toFixed(2)}s depends on the frames drawn before it (${n} spots)`); }
       } finally { await again.close(); }
     } finally { await o.close(); }
+    }
   }
   return { problems, runs, drawn, total };
 }
@@ -273,14 +280,14 @@ async function checkFiles() {
   const scenes = await listLibrary("scenes"), known = new Set([...scenes, ...await listLibrary("styles"), ...await listLibrary("formats")]);
   for (const name of (await readdir(join(dir, "rules")).catch(() => [])).filter((n) => n.endsWith(".md"))) {
     const text = await readFile(join(dir, "rules", name), "utf8");
-    if (!/^---\ndescription: .+\n---\n/.test(text)) bad.push(`rule ${name} must start with a description block`);
+    if (!/^---\ndescription: .+\n(style: [\w-]+\n)?---\n/.test(text)) bad.push(`rule ${name} must start with a description block`);
     for (const [, id] of text.matchAll(/`([a-z]+(?:-[a-z]+)*)`/g)) if (!known.has(id!) && !TERMS.has(id!)) bad.push(`rule ${name} mentions unknown item ${id}`);
   }
   console.log(bad.length ? bad.map((b) => `FAIL ${b}`).join("\n") : "PASS styles, formats, rules, font licences");
   return bad.length;
 }
 /** Words rules may put in backticks that are not library items: timeline values and sound names. */
-const TERMS = new Set(["fill", "fit", "split", "pip", "blur", "fade", "slide", "wipe", "zoom", "flash", "push-in", "pull-out", "pan", "emphasize", "times", "smooth", "snap", "linear", "whoosh", "pop", "click", "riser", "impact", "ding", "duck", "denoise", "gameplay", "screen", "bar", "classic", "check", "cross", "spotlight", "arrow", "box", "circle", "middle", "top", "lower", "auto", "focus", "cut"]);
+const TERMS = new Set(["corner", "whip", "move", "current", "whoosh", "second", "transition", "shot", "action", "lower", "upper", "close", "medium", "full", "wide", "at", "box", "youtube", "short", "captions", "fill", "fit", "split", "pip", "blur", "fade", "slide", "wipe", "zoom", "flash", "push-in", "pull-out", "pan", "emphasize", "times", "smooth", "snap", "linear", "whoosh", "pop", "click", "riser", "impact", "ding", "duck", "denoise", "gameplay", "screen", "bar", "classic", "check", "cross", "spotlight", "arrow", "box", "circle", "middle", "top", "lower", "auto", "focus", "cut"]);
 
 // ---- Sheets
 
@@ -304,7 +311,7 @@ async function sheet(scenes: Scene[], styles: string[], formatId: string, name: 
   for (const [j, scene] of scenes.entries()) for (const [i, styleId] of styles.entries()) {
     const props = opt.props ? JSON.parse(opt.props) as Props : cases(scene)[name];
     if (!props) continue;
-    const cells: Cell[] = [], bgName = opt.bg ?? BACKGROUNDS[(i + j) % BACKGROUNDS.length]!, bg = await background(bgName, s.ratio), o = await open(scene, styleId, formatId, props, faceIn(bgName, s.ratio));
+    const cells: Cell[] = [], bgName = opt.bg ?? BACKGROUNDS[(i + j) % BACKGROUNDS.length]!, bg = await background(bgName, s.ratio), o = await open(scene, styleId, formatId, props, opt.whole ? null : faceIn(bgName, s.ratio), { ...(opt.whole && { whole: true }), ...(opt.captions && { captions: opt.captions as "upper" }) });
     for (const t of list(opt.times)?.map(Number) ?? DEFAULT_TIMES(o.duration)) cells.push({ png: await o.shoot(Math.round(t * o.fps) / o.fps, s.w), bg: bg[Math.min(bg.length - 1, Math.floor(t * BG_FPS))]!, label: `${t.toFixed(2)}s` });
     if (o.errors.length) console.log(`ERROR ${scene.id} ${o.errors[0]}`);
     await o.close();
