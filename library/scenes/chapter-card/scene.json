@@ -1,5 +1,5 @@
 {
-  "description": "Full-screen section divider with a large number, a title and an optional line under it. A solid field wipes over the footage and wipes away again. Use it between sections of long-form videos and devlogs, for 2 to 3 seconds; avoid it in shorts under a minute, where it stops the pace. Hides captions, so place it in a gap in the speech.",
+  "description": "Full-screen section divider with a large number, a title and an optional line under it. A solid field wipes over the footage and wipes away again. Use it between sections of long-form videos and devlogs, for 2 to 3 seconds; start it 0.35 seconds before the cut to its silent clip (\"c7-0.35\", until \"c7\"), and take that clip from just before the next line, with volume 0, so that no other shot flashes by; avoid it in shorts under a minute, where it stops the pace. Hides captions, so place it in a gap in the speech.",
   "tags": ["chapter", "section", "full-screen"],
   "duration": 2.6,
   "captions": "hide",
