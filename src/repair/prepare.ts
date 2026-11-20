@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { FFMPEG } from "../core/ffmpeg.ts";
@@ -48,12 +48,15 @@ async function find<S extends z.ZodType<{ file: string; from: number; to: number
   }
   return undefined;
 }
-/** Oldest pieces go first once a project's prepared pictures pass a few GB. */
-async function prune(root: string, keep: string) {
-  const files = await Promise.all((await readdir(root, { recursive: true, withFileTypes: true })).filter((e) => e.isFile() && !e.name.endsWith(".json"))
+/** Every piece is touched when it is made or found again, so what a render that still runs asked for, here or in another process, is younger than this. */
+const IN_USE_MS = 4 * 3600_000;
+/** Oldest pieces go first once a project's prepared pictures pass a few GB. Only files made here are ever removed, and none that a running render may need. */
+export async function prune(root: string) {
+  if (!(await lstat(root)).isDirectory()) return;
+  const files = await Promise.all((await readdir(root, { recursive: true, withFileTypes: true })).filter((e) => e.isFile() && /^[0-9a-f-]{36}(\.partial)?\.(mp4|mkv)$/.test(e.name))
     .map(async (e) => { const path = join(e.parentPath, e.name), s = await stat(path); return { path, size: s.size, at: s.mtimeMs }; }));
   let total = files.reduce((n, f) => n + f.size, 0);
-  for (const f of files.sort((a, b) => a.at - b.at)) { if (total <= MOST_BYTES) break; if (f.path !== keep) { await rm(f.path, { force: true }); total -= f.size; } }
+  for (const f of files.sort((a, b) => a.at - b.at)) { if (total <= MOST_BYTES || Date.now() - f.at < IN_USE_MS) break; await rm(f.path, { force: true }); total -= f.size; }
 }
 
 /** The stretch in whole source frames, with handles. `seek` sits a quarter frame early so rounding cannot skip the first one. */
@@ -97,7 +100,7 @@ export async function steadyPicture(projectId: string, media: Media, r: Range, o
       await rename(temporary, join(dir, `${id}.mp4`));
       const { matrices: _, ...numbers } = plan, info = { file: `${id}.mp4`, from: m.from, to: m.from + done / m.rate, fps: m.rate, ...numbers };
       await writeJson(join(dir, `${id}.json`), info);
-      await prune(join(dir, ".."), join(dir, info.file));
+      await prune(join(dir, ".."));
       return { ...info, file: join(dir, info.file) };
     } finally { await rm(temporary, { force: true }); await rm(todo, { force: true }); }
   });
@@ -121,7 +124,7 @@ export async function cutoutPeople(projectId: string, media: Media, r: Range, o:
       await rename(temporary, join(dir, `${id}.mkv`));
       const { frames: done, ...numbers } = made, info = { file: `${id}.mkv`, from: f.from, to: f.from + done / f.rate, fps: f.rate, ...numbers };
       await writeJson(join(dir, `${id}.json`), info);
-      await prune(join(dir, ".."), join(dir, info.file));
+      await prune(join(dir, ".."));
       return { ...info, file: join(dir, info.file) };
     } finally { await rm(temporary, { force: true }); }
   });

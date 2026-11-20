@@ -3,11 +3,13 @@ import { basename, extname, join } from "node:path";
 import { faceTrack } from "../analyze/index.ts";
 import type { FaceTrack } from "../analyze/types.ts";
 import { FFPROBE, SAFE_INPUT, ffmpeg, run } from "../core/ffmpeg.ts";
+import { hideIn } from "../core/masks.ts";
 import { renderCacheDir } from "../core/paths.ts";
 import type { Clip, Media, Note, Rect, Timeline, Transcript } from "../core/schema.ts";
 import { getMedia, getProject, getTranscript } from "../core/store.ts";
 import { clipSpans, outputWords, resolveAnchor } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
+import { checkCovered, coverBoth, coverTimes } from "../repair/index.ts";
 import { DUCK, VOICE_LUFS, measureLoudness } from "../render/audio.ts";
 import { renderStill } from "../render/index.ts";
 import { probeSource, trackGains } from "../render/probe.ts";
@@ -16,11 +18,13 @@ import { cameraAt, cameraPath } from "../render/reframe.ts";
 import { RATE, sfxFile } from "../render/sfx.ts";
 import { clipView, fitSize } from "../render/video.ts";
 import type { Chapter } from "./chapters.ts";
-import { coveredCopy, covers } from "./covered.ts";
+import { coveredCopy } from "./covered.ts";
 import { VERSION, add, decimal, document, fileUrl, frameLength, inOrder, nearest, node, over, pose, seconds, time, times, volume, write } from "./fcpxml.ts";
 import type { Node, Pose, Time } from "./fcpxml.ts";
 import { drawLayers, facesIn } from "./layers.ts";
 
+/** Containers that editors cannot read. */
+const FOREIGN = /matroska|webm|avi|ogg|flv|asf|flac/;
 type Facts = { frame?: Time; start: Time; frames: number; length: number; channels: number[]; rate: number; format: string; codec?: string; hdr?: string; tenBit?: boolean };
 /** Timecode of the first frame, counted in frames. Drop-frame timecode, written with a semicolon, skips numbers but no frames. */
 export function timecodeFrames(tc: string, fps: number): number {
@@ -89,8 +93,8 @@ type Item = { startFrame: number; endFrame: number; order: number; make: (lane: 
 
 /** Writes a Final Cut Pro XML file and the media it needs beyond the user's own footage, which is referred to where it is. */
 export async function handoff(projectId: string, t: Timeline, x: { transcripts: Map<string, Transcript>; title: string; name: string; dir: string; chapters?: Chapter[]; notes?: Note[]; faces?: typeof faceTrack | undefined; signal?: AbortSignal | undefined; report?: (f: number, stage?: string) => void }): Promise<Handoff> {
-  const project = await getProject(projectId), { transcripts, signal } = x, stop = signal ? { signal } : {}, { width: W, height: H, fps } = t.format, F = frameLength(fps), spans = clipSpans(t), total = spans.at(-1)!.endFrame, find = x.faces ?? faceTrack;
-  const lost = new Set<string>(["Captions are pictures: they can be moved, trimmed or deleted, but their words and look cannot be edited there. The .srt file has them as text."]), warnings: string[] = [], media = join(x.dir, "media"), at = (frames: number) => times(time(frames), F);
+  const unsure = await checkCovered(projectId, t), project = await getProject(projectId), { transcripts, signal } = x, stop = signal ? { signal } : {}, { width: W, height: H, fps } = t.format, F = frameLength(fps), spans = clipSpans(t), total = spans.at(-1)!.endFrame, find = x.faces ?? faceTrack;
+  const lost = new Set<string>(["Captions are pictures: they can be moved, trimmed or deleted, but their words and look cannot be edited there. The .srt file has them as text."]), warnings: string[] = [...unsure], bleeped = (s: string) => hideIn(s, t.audio.hidden), media = join(x.dir, "media"), at = (frames: number) => times(time(frames), F);
   await mkdir(media, { recursive: true });
   x.report?.(0, "Reading footage for the editor file");
 
@@ -122,7 +126,7 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
   const ownAsset = async (m: Media, needed = 0) => {
     const s = sources.get(m.id)!, key = s.loops ? `${m.id} loop` : m.id, ready = assets.get(key);
     if (ready) return ready;
-    const facts = await factsOf(m.path, signal), ext = extname(m.path).toLowerCase(), copy = (kind: string) => join(media, `${m.id}-${basename(m.name, extname(m.name)).replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 60)}-${++copies}.${kind}`), q = stop;
+    const facts = await factsOf(m.path, signal), ext = extname(m.path).toLowerCase(), copy = (kind: string) => join(media, `${m.id}-${bleeped(basename(m.name, extname(m.name))).replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 60)}-${++copies}.${kind}`), q = stop;
     const size = s.video ? { width: s.width, height: s.height } : {};
     if (m.kind === "image" && (!s.loops || ext === ".webp" && s.duration < 0.05)) {
       if ([".jpg", ".jpeg", ".png", ".heic", ".tif", ".tiff"].includes(ext)) return asset(key, m.path, m.name, { still: true, ...size });
@@ -130,7 +134,7 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
     }
     if (s.loops) { const out = copy("mov"); await ffmpeg(["-stream_loop", "-1", ...SAFE_INPUT, "-i", m.path, "-t", String(Math.max(needed, s.duration) + 1), "-an", "-vf", `fps=${F.d}/${F.n},scale='trunc(iw/2)*2':'trunc(ih/2)*2',format=yuva444p10le`, "-c:v", "prores_ks", "-profile:v", "4444", out], q); return asset(key, out, m.name, size); }
     const picture = s.video;
-    if (/matroska|webm|avi|ogg|flv|asf|flac/.test(facts.format)) {
+    if (FOREIGN.test(facts.format)) {
       const keep = picture && /^(h264|hevc|prores)$/.test(facts.codec ?? ""), out = copy(picture ? "mov" : "wav");
       if (picture && !keep && facts.length > 1200) { warnings.push(`"${m.name}" is a ${facts.codec} file that Final Cut Pro cannot read, and too long to convert here. DaVinci Resolve may open it.`); return asset(key, m.path, m.name, size); }
       x.report?.(0.05, `Making a copy of ${m.name} that editors can read`);
@@ -139,18 +143,19 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
     }
     return asset(key, m.path, m.name, size);
   };
-  const hidden = await covers(t, sources, (id) => getMedia(project, id), async (id) => (transcripts.get(id) ?? await getTranscript(projectId, id))?.words, signal), clean: { id: string; from: number; to: number; asset: Asset }[] = [];
-  if (hidden.size) lost.add("Bleeped and muted words cannot be brought back there: their clips use copies of the footage, in the media folder, whose sound is covered for good.");
+  const known = (id: string) => project.media.find((m) => m.id === id), hidden = coverBoth(t, await coverTimes(t, known, async (id) => (transcripts.get(id) ?? await getTranscript(projectId, id))?.words, signal), known, (id) => transcripts.get(id)?.words), clean: { id: string; from: number; to: number; asset: Asset }[] = [];
+  if (hidden.size) lost.add("Bleeped and muted words cannot be brought back there: their clips use copies of the footage, in the media folder, whose sound is covered for good.").add("A clip that plays your own file and not such a copy has the whole sound behind it. Lengthening it, or laying more of that file in the timeline, can bring a bleeped word back: listen again after such a change.");
   /** The file for one stretch of source time. Where a word must not be heard it is a copy without that word, picture included, so nothing in the editor leads to the original sound. */
   const assetFor = async (m: Media, from: number, to: number, needed = 0): Promise<Asset> => {
     const spans = hidden.get(m.id), src = sources.get(m.id)!, near = 0.1, spare = 1;
-    if (!spans?.some((s) => s.start < to + near && s.end > from - near)) return ownAsset(m, needed);
+    // A copy in another container would hold the whole sound, so there only the stretch that plays is copied, covered.
+    if (!spans?.some((s) => s.start < to + near && s.end > from - near) && !(spans?.length && FOREIGN.test((await factsOf(m.path, signal)).format))) return ownAsset(m, needed);
     const end = Math.min(src.duration, to), ready = clean.find((c) => c.id === m.id && c.from <= from && c.to >= end);
     if (ready) return ready.asset;
     x.report?.(0.08, `Covering words in ${m.name}`);
     const facts = await factsOf(m.path, signal), frame = facts.frame ?? F, begin = Math.max(0, from - spare), start = src.video ? Math.floor(begin / seconds(frame) + 1e-6) * seconds(frame) : begin, stopAt = Math.min(src.duration, to + spare);
     const out = join(media, `${m.id}-covered-${clean.length + 1}.${src.video || facts.channels.length > 1 ? "mov" : "wav"}`);
-    await coveredCopy(src, spans, { from: start, to: stopAt, channels: facts.channels, ...(src.video && { rate: `${frame.d}/${frame.n}`, frame: seconds(frame) }), tenBit: facts.tenBit, out, signal });
+    await coveredCopy(src, spans!, { from: start, to: stopAt, channels: facts.channels, ...(src.video && { rate: `${frame.d}/${frame.n}`, frame: seconds(frame) }), tenBit: facts.tenBit, out, signal });
     const made: Asset = { ...await asset(out, out, `${m.name} (words covered)`, src.video ? { width: src.width, height: src.height } : {}), offset: start };
     clean.push({ id: m.id, from: start, to: stopAt, asset: made });
     return made;
@@ -202,12 +207,14 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
 
   if (t.overlays.some((o) => o.behind)) lost.add("Titles and pictures that lie behind a person are in front of them in the file.");
   let backdropStill: string | undefined;
+  const frozen = new Map<number, Asset>();
   for (const [i, span] of spans.entries()) {
     const { clip } = span, frames = span.endFrame - span.startFrame, view = panels(sources, clip, W, H), own = sources.get(clip.mediaId)!, voiceOver = !own.video, name = getMedia(project, clip.mediaId).name, fromBlack = i === 0 && clip.transitionIn;
     const split = clip.layout.type === "split" || clip.layout.type === "pip", into = clip.transitionIn, long = into ? Math.max(1, Math.min(frames, Math.round(into.duration * fps))) : 0;
     const still = async (file: string, only: Clip) => { const { transitionIn: _, ...plain } = only; await renderStill(projectId, { ...t, main: [plain], overlays: [], captions: { ...t.captions, enabled: false }, audio: { ...t.audio, music: [], sfx: [] } }, (only.out - only.in) / only.speed / 2, { outFile: file, quality: "final", ...stop, ...(x.faces && { faces: x.faces }) }); return asset(file, file, "Background", { still: true, width: W, height: H }); };
     if (clip.freeze) {
       const held = await still(join(media, `frozen-${String(i + 1).padStart(3, "0")}.jpg`), clip);
+      frozen.set(i, held);
       spine.push({ span, local: time(0), inner: [], build: (inner, offset) => node("video", { ref: held.id, offset: write(offset), name: "Frozen picture", start: "0s", duration: write(at(frames)) }, inOrder(inner)) });
     } else if (view[0]) {
       const secondVolume = clip.secondary?.volume ?? 0, first = await picture(view[0], clip, span, { frames, name, sound: voiceOver ? secondVolume * otherGain : clip.volume * voiceGain, ...(fromBlack && into!.type === "fade" && { opacity: [[0, 0], [long, 1]] as [number, number][] }) });
@@ -230,7 +237,12 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
     if (into) {
       const before = spans[i - 1], old = before && panels(sources, before.clip, W, H);
       const more = old?.[0] && (old[0].src.kind === "image" || old[0].src.duration - (old[0].from + before!.clip.out - before!.clip.in) > long / fps * before!.clip.speed);
-      if (into.type === "fade" && before && old!.length === 1 && more && !old![0]!.whole) {
+      const held = frozen.get(i - 1);
+      if (into.type === "fade" && held) {
+        // The picture that stood still goes on standing still while it disappears.
+        const gone = pose([{ at: at(0), x: 0, y: 0, scale: 1, opacity: 1 }, { at: at(long), x: 0, y: 0, scale: 1, opacity: 0 }]);
+        items.push({ startFrame: span.startFrame, endFrame: span.startFrame + long, order: -1e6, make: (lane, offset) => node("video", { ref: held.id, lane, offset: write(offset), name: "Frozen picture (fade)", start: "0s", duration: write(at(long)) }, inOrder(gone)) });
+      } else if (into.type === "fade" && before && old!.length === 1 && more && !old![0]!.whole) {
         // The clip before goes on for the length of the fade, above the new one, and disappears.
         const tail = await picture(old![0]!, before.clip, before, { frames: long, after: true, name: `${getMedia(project, before.clip.mediaId).name} (fade)`, opacity: [[0, 1], [long, 0]] });
         items.push({ startFrame: span.startFrame, endFrame: span.startFrame + long, order: -1e6, make: (lane, offset) => tail.make({ lane, offset: write(offset) }) });
@@ -307,7 +319,8 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
   const clips = spine.map((s, i) => s.build([...s.inner, ...markers[i]!], at(s.span.startFrame)));
   const root = node("fcpxml", { version: VERSION }, [node("resources", {}, resources), node("event", { name: `Cutroom ${x.title}` }, [node("project", { name: x.title }, [node("sequence", { format: sequenceFormat, duration: write(at(total)), tcStart: "0s", tcFormat: "NDF", audioLayout: "stereo", audioRate: "48k" }, [node("spine", {}, clips)])])])]);
   const file = join(x.dir, `${x.name}.fcpxml`);
-  await writeFile(file, document(root));
+  const hush = (n: Node): Node => ({ ...n, attrs: { ...n.attrs, ...(typeof n.attrs.name === "string" && n.tag !== "param" && { name: bleeped(n.attrs.name) }), ...(/marker$/.test(n.tag) && { value: bleeped(String(n.attrs.value)) }) }, children: n.children.map(hush) });
+  await writeFile(file, document(t.audio.hidden ? hush(root) : root), { flag: "wx" });
   x.report?.(1, "Editor file ready");
   lost.add("Sound at cuts has no short fades, and clips start on whole frames, up to half a frame from where Cutroom cuts.");
   return { file, lost: [...lost], warnings };

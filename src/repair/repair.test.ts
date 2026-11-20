@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -11,6 +11,7 @@ import {
   readCube, screenFilter, snapCuts, steadyPicture, suggestFix, suggestMatch,
 } from "./index.ts";
 import { sampleCube, skinAngle } from "./colour.ts";
+import { prune } from "./prepare.ts";
 import type { Move } from "./steady.ts";
 
 let dir = "";
@@ -194,4 +195,14 @@ test("a green screen is found and removed, the subject is kept, and an ordinary 
   const other = await media(plain);
   assert.equal((await findScreen(other, other.path, { start: 0, end: 1 })).screen, undefined);
   assert.throws(() => screenFilter({ colour: "red:x", similarity: 0.1, blend: 0.1 }), /colour like/);
+});
+
+// ---------- cache ----------
+
+test("a full cache loses old pieces, and nothing that a running render needs or that Cutroom did not make", async () => {
+  const root = join(dir, "cache"), put = async (name: string, hours: number) => { const f = join(root, "steady-1", name); await mkdir(join(root, "steady-1"), { recursive: true }); await writeFile(f, ""); await truncate(f, 3e9); const t = new Date(Date.now() - hours * 3600_000); await utimes(f, t, t); }, piece = (n: number) => `0000000${n}-0000-4000-8000-000000000000.mp4`;
+  await put("holiday.mp4", 99); for (const [n, hours] of [[1, 90], [2, 80], [3, 1], [4, 0.5], [5, 0]] as const) await put(piece(n), hours);
+  await prune(root); assert.deepEqual((await readdir(join(root, "steady-1"))).sort(), [piece(3), piece(4), piece(5), "holiday.mp4"]);
+  await put(piece(6), 90); await symlink(root, join(dir, "cache-link")); await prune(join(dir, "cache-link")); assert.equal((await readdir(join(root, "steady-1"))).length, 5);
+  await rm(root, { recursive: true });
 });

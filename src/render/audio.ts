@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import { open, readFile, rm, writeFile } from "node:fs/promises";
+import { open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { SAFE_INPUT, ffmpeg } from "../core/ffmpeg.ts";
@@ -9,7 +9,8 @@ import type { Span } from "../core/time.ts";
 import { num, safeFilter } from "./filter.ts";
 import { trackGains } from "./probe.ts";
 import type { Source } from "./probe.ts";
-import { coverSound, maskSpans } from "../repair/index.ts";
+import { coverBoth, coverFile, coverSound, coverTimes } from "../repair/index.ts";
+import type { Cover } from "../repair/index.ts";
 import { RATE, SFX, sfxFile } from "./sfx.ts";
 import type { Layer } from "./video.ts";
 
@@ -52,23 +53,9 @@ const continues = (c: AudioContext, a?: Span, b?: Span) => {
   return x.length === y.length && x.every((v, i) => v.id === y[i]!.id && v.volume === y[i]!.volume && JSON.stringify(v.tracks) === JSON.stringify(y[i]!.tracks) && Math.abs(v.from + length - y[i]!.from) < 0.002);
 };
 
-type Masked = { mediaId: string; sound: "bleep" | "mute"; start: number; end: number };
-/** Where the words that must not be heard are, in source time. */
-async function maskedSpans(c: AudioContext): Promise<Masked[]> {
-  const out: Masked[] = [];
-  for (const ms of Map.groupBy(c.timeline.audio.masks ?? [], (m) => `${m.sound} ${m.mediaId}`).values()) {
-    const { mediaId, sound } = ms[0]!, src = c.sources.get(mediaId), words = c.transcripts.get(mediaId)?.words;
-    if (!src?.audio) continue;
-    // A word that must not be heard is never let through quietly.
-    if (!words) throw new Error(`Words of "${mediaId}" are to be covered, but it has no transcript to find them in. Import the file again, or remove the mask.`);
-    out.push(...(await maskSpans(c.media.get(mediaId)!, words, ms.map((m) => m.word), c.signal ? { signal: c.signal } : {})).map((s) => ({ mediaId, sound, start: s.start, end: s.end })));
-  }
-  return out;
-}
-
 type Piece = { file: string; lead: number; length: number; tail: number };
 /** One clip's sound: exactly as long as its picture, plus a faded lead and tail for its neighbours to overlap. In samples. */
-async function clipAudio(c: AudioContext, i: number, speaker: string | undefined, masks: Masked[]): Promise<Piece> {
+async function clipAudio(c: AudioContext, i: number, speaker: string | undefined, covers: Map<string, Cover[]>): Promise<Piece> {
   const span = c.spans[i]!, { clip } = span, { denoise } = c.timeline.audio, first = i === 0, last = i === c.spans.length - 1;
   const length = samples(span.end) - samples(span.start), file = join(c.dir, `a${i}.f32`), heard = voices(c, span).filter((v) => c.sources.get(v.id)!.audio);
   const inputs: string[] = [], chains: string[] = [], mix: string[] = [];
@@ -98,10 +85,13 @@ async function clipAudio(c: AudioContext, i: number, speaker: string | undefined
   chains.push(`${mix.join("")}${mix.length > 1 ? `amix=inputs=${mix.length}:normalize=0,` : ""}${["apad", `atrim=end_sample=${whole}`, ...fades].join(",")}[out]`);
   await ffmpeg([...inputs, "-filter_complex", safeFilter(chains.join(";")), "-map", "[out]", ...RAW, file], { signal: c.signal });
   // Covered in the finished piece, so nothing of the word is left in any track, lead or tail.
-  const hidden = heard.flatMap((v) => masks.filter((m) => m.mediaId === v.id).map((m) => ({ sound: m.sound, start: before / RATE + (m.start - v.from) / clip.speed, end: before / RATE + (m.end - v.from) / clip.speed }))).filter((m) => m.end > 0 && m.start < whole / RATE);
+  const hidden = heard.flatMap((v) => (covers.get(v.id) ?? []).map((m) => ({ sound: m.sound, start: before / RATE + (m.start - v.from) / clip.speed, end: before / RATE + (m.end - v.from) / clip.speed }))).filter((m) => m.end > 0 && m.start < whole / RATE);
   if (hidden.length) {
     const raw = await readFile(file), data = new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length));
-    for (const m of hidden) coverSound(data, 2, RATE, [m], m.sound);
+    const bleeps = hidden.filter((m) => m.sound === "bleep"), mutes = hidden.filter((m) => m.sound === "mute");
+    // The same word in the clip's other recording is under the same bleep, which it makes as long as both need.
+    for (const m of mutes) { const b = bleeps.find((x) => (m.start + m.end) / 2 > x.start && (m.start + m.end) / 2 < x.end); if (b) { b.start = Math.min(b.start, m.start); b.end = Math.max(b.end, m.end); } else coverSound(data, 2, RATE, [m], "mute"); }
+    for (const b of bleeps) coverSound(data, 2, RATE, [b], "bleep");
     await writeFile(file, new Uint8Array(data.buffer));
   }
   return { file, lead: before, length, tail: after };
@@ -160,14 +150,26 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
   const voice = join(dir, "voice.f32");
   const words = outputWords(t, c.transcripts), speaker = new Map(words.map((w) => [w.clipId, w.mediaId]));
   let next = 0;
-  const pieces: Piece[] = [], masks = await maskedSpans(c);
-  await Promise.all([0, 1, 2].map(async () => { for (let i; (i = next++) < c.spans.length;) pieces[i] = await clipAudio(c, i, speaker.get(c.spans[i]!.clip.id), masks); }));
+  const pieces: Piece[] = [], known = (id: string) => c.media.get(id), said = (id: string) => c.transcripts.get(id)?.words, covers = coverBoth(t, await coverTimes(t, known, async (id) => said(id), signal), known, said);
+  await Promise.all([0, 1, 2].map(async () => { for (let i; (i = next++) < c.spans.length;) pieces[i] = await clipAudio(c, i, speaker.get(c.spans[i]!.clip.id), covers); }));
   await joinPieces(pieces, voice);
 
   type Item = { args: string[]; at: number; filters: string[]; duck?: boolean; src?: Source };
   const items: Item[] = [];
-  /** Footage laid over the edit, or used as music or a sound, falls silent where its covered words are. A little wider, because the filter acts in steps of 21ms. */
-  const covered = (id: string, from: number) => masks.filter((m) => m.mediaId === id).map((m) => `volume=0:enable='between(mod(t+${n6(from)},${n6(c.sources.get(id)!.duration)}),${n6(m.start - 0.025)},${n6(m.end + 0.025)})'`);
+  /**
+   * Footage laid over the edit, or used as music or a sound. Its covered words are taken out before it is placed or repeated, so that no repeat brings
+   * one back, however long its sound is compared with its picture.
+   */
+  const laid = async (id: string, from: number, length: number, again = false): Promise<Pick<Item, "args" | "src">> => {
+    const src = c.sources.get(id)!, spans = covers.get(id), part = ["-ss", String(from), "-t", String(length)], loop = again ? ["-stream_loop", "-1"] : [];
+    if (!spans?.length) return { src, args: [...loop, ...part, ...SAFE_INPUT, "-i", src.soundPath] };
+    const file = join(dir, `laid${++files}.f32`), make = (range: string[]) => ffmpeg([...range, ...SAFE_INPUT, "-i", src.soundPath, "-filter_complex", safeFilter(`${soundOf(0, src)},aresample=${RATE}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo[out]`), "-map", "[out]", ...RAW, file], { signal });
+    const whole = again && await make(part).then(() => stat(file)).then((s) => s.size / 8 / RATE < length - 0.05);
+    if (!again) await make(part); else if (whole) await make([]);
+    await coverFile(file, 2, RATE, whole ? spans : spans.map((s) => ({ ...s, start: s.start - from, end: s.end - from })));
+    return { args: [...(whole ? [...loop, ...part] : []), ...read(file)] };
+  };
+  let files = 0;
   const place = (label: string, at: Parameters<typeof resolveAnchor>[1]) => {
     const s = resolveAnchor(t, at, c.transcripts);
     if (s === undefined) c.warnings.push(`${label} was left out: the clip or word it is attached to is no longer in the edit.`);
@@ -180,20 +182,20 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
     const src = c.sources.get(m.mediaId)!;
     if (!src.audio) { c.warnings.push(`Music "${m.id}" was left out: "${m.mediaId}" has no sound.`); continue; }
     const length = Math.min(m.duration ?? Infinity, total - at), fade = Math.min(m.fade, length / 2);
-    items.push({ at, src, duck: m.duck, args: ["-stream_loop", "-1", "-ss", String(m.in), "-t", String(length + 0.5), ...SAFE_INPUT, "-i", src.soundPath], filters: [`atrim=end=${length}`, ...covered(m.mediaId, m.in), ...(fade ? [`afade=t=in:d=${fade}`, `afade=t=out:st=${length - fade}:d=${fade}`] : []), `volume=${m.volume}`] });
+    items.push({ at, duck: m.duck, ...await laid(m.mediaId, m.in, length + 0.5, true), filters: [`atrim=end=${length}`, ...(fade ? [`afade=t=in:d=${fade}`, `afade=t=out:st=${length - fade}:d=${fade}`] : []), `volume=${m.volume}`] });
   }
   for (const s of t.audio.sfx) {
     const at = place(`Sound "${s.id}"`, s.at);
     if (at === undefined) continue;
     const built = await sfxFile(s.sound, join(c.cacheDir, "sfx")), src = c.sources.get(s.sound);
     if (built) items.push({ at, args: ["-f", "f32le", "-ar", String(RATE), "-ac", "1", "-i", built], filters: ["pan=stereo|c0=c0|c1=c0", `volume=${s.volume}`] });
-    else if (src?.audio) items.push({ at, src, args: [...SAFE_INPUT, "-i", src.soundPath], filters: [...covered(s.sound, 0), `volume=${s.volume}`] });
+    else if (src?.audio) items.push({ at, ...await laid(s.sound, 0, total - at + 0.5), filters: [`volume=${s.volume}`] });
     else throw new Error(`Sound "${s.sound}" does not exist. Use ${SFX.join(", ")} or the id of an imported audio file.`);
   }
   for (const l of c.layers) {
     if (l.kind !== "media" || !l.overlay.volume || !c.sources.get(l.overlay.mediaId)!.audio) continue;
     const length = Math.min((l.endFrame - l.startFrame) / t.format.fps, total);
-    items.push({ at: l.startFrame / t.format.fps, src: c.sources.get(l.overlay.mediaId)!, args: ["-ss", String(l.overlay.in), "-t", String(length), ...SAFE_INPUT, "-i", c.sources.get(l.overlay.mediaId)!.soundPath], filters: [...covered(l.overlay.mediaId, l.overlay.in), `afade=t=in:d=${FADE}`, `afade=t=out:st=${Math.max(0, length - 0.05)}:d=0.05`, `volume=${l.overlay.volume}`] });
+    items.push({ at: l.startFrame / t.format.fps, ...await laid(l.overlay.mediaId, l.overlay.in, length), filters: [`afade=t=in:d=${FADE}`, `afade=t=out:st=${Math.max(0, length - 0.05)}:d=0.05`, `volume=${l.overlay.volume}`] });
   }
 
   let bus = voice;

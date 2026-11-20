@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
+import { hideIn } from "../core/masks.ts";
 import { home, outputDir, projectDir } from "../core/paths.ts";
 import type { Note, Output, Project, Timeline, Transcript, Version } from "../core/schema.ts";
 import { publishedDir } from "../publish/files.ts";
@@ -94,7 +95,7 @@ export async function versionView(projectId: string, outputId: string, n: number
     if (start === undefined || start >= duration) { dropped.push(label); return []; }
     return [{ id, label, kind, start, end: Math.min(duration, start + length) }];
   };
-  const overlays = t.overlays.flatMap((o) => lane(o.type, o.id, o.type === "scene" ? sceneLabel(o.scene, o.props) : name(o.mediaId), resolveAnchor(t, o.at, map), o.duration));
+  const overlays = t.overlays.flatMap((o) => lane(o.type, o.id, o.type === "scene" ? hideIn(sceneLabel(o.scene, o.props), t.audio.hidden) : name(o.mediaId), resolveAnchor(t, o.at, map), o.duration));
   const audio = [
     ...t.audio.music.flatMap((m) => lane("music", m.id, name(m.mediaId), resolveAnchor(t, m.at, map), m.duration ?? duration)),
     ...t.audio.sfx.flatMap((s) => lane("sfx", s.id, s.sound, resolveAnchor(t, s.at, map), 0.4)),

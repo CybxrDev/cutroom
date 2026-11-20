@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { faceTrack } from "../analyze/index.ts";
 import type { FaceTrack } from "../analyze/types.ts";
 import { ffmpeg } from "../core/ffmpeg.ts";
+import { hideInProps } from "../core/masks.ts";
 import { renderCacheDir } from "../core/paths.ts";
 import type { Timeline, Transcript } from "../core/schema.ts";
 import { getMedia, getProject } from "../core/store.ts";
@@ -14,7 +15,7 @@ import type { CaptureRequest } from "../render/capture.ts";
 import type { Source } from "../render/probe.ts";
 import { clipView, faceBox, rational } from "../render/video.ts";
 import type { Layer, VideoContext } from "../render/video.ts";
-import { captionBand, captionPages, loadFormat, loadScene, loadStyle, resolveProps, sceneFiles, sceneFormat, sceneInput } from "../scenes/index.ts";
+import { captionBand, captionPages, loadFormat, loadScene, loadStyle, resolveProps, sceneFiles, sceneFormat, sceneInput, speechDuring } from "../scenes/index.ts";
 import type { Scene, Surroundings } from "../scenes/index.ts";
 
 /** One picture with transparency, in output frames. order: what lies above has the higher number. */
@@ -85,10 +86,8 @@ export async function drawLayers(projectId: string, t: Timeline, x: { spans: Spa
   const words = scenes.some((s) => s.scene.usesSpeech) ? outputWords(t, transcripts) : [], requests: CaptureRequest[] = [], parts = new Map<Placed, number[]>();
   for (const s of scenes) {
     const face = s.scene.usesFace ? faceBox(context, spans, s.startFrame, s.endFrame) : undefined, captioned = s.layer !== CAPTIONS && pages.some(([a, b]) => a < s.endFrame && b > s.startFrame);
-    const from = s.startFrame / format.fps, to = s.endFrame / format.fps, at = (v: number) => Math.round((v - from) * 1000) / 1000;
-    const speech = words.filter((w) => w.end > from && w.start < to).map((w) => ({ text: w.text.trim(), start: Math.max(0, at(w.start)), end: Math.min(at(to), at(w.end)) }));
-    const around: Surroundings | undefined = s.scene.usesFace || s.scene.usesSpeech || s.whole ? { face: face ?? null, captions: captioned ? captionBand(style, size, t.captions.position) : null, ...(s.scene.usesSpeech && { speech }), ...(s.whole && { whole: true }) } : undefined;
-    const props = resolveProps(s.scene, s.given), { images, key: imageKey } = await sceneFiles(s.scene, props, (id) => getMedia(project, id)), length = s.endFrame - s.startFrame;
+    const around: Surroundings | undefined = s.scene.usesFace || s.scene.usesSpeech || s.whole ? { face: face ?? null, captions: captioned ? captionBand(style, size, t.captions.position) : null, ...(s.scene.usesSpeech && { speech: speechDuring(t, words, s.startFrame, s.endFrame) }), ...(s.whole && { whole: true }) } : undefined;
+    const props = resolveProps(s.scene, hideInProps(s.given, s.scene.props, t.audio.hidden)), { images, key: imageKey } = await sceneFiles(s.scene, props, (id) => getMedia(project, id)), length = s.endFrame - s.startFrame;
     const input = sceneInput(style, size, props, Math.round(length / format.fps * 1000) / 1000, around), mine: number[] = [];
     for (let f = 0; f < length; f += CHUNK) { mine.push(requests.length); requests.push({ scene: s.scene, style, input, images, imageKey, scale: 1, from: f, to: Math.min(length, f + CHUNK) }); }
     parts.set(s, mine);

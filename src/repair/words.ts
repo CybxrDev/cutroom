@@ -1,3 +1,4 @@
+import { open } from "node:fs/promises";
 import type { Media, Word } from "../core/schema.ts";
 import { FFMPEG, run, SAFE_INPUT } from "../core/ffmpeg.ts";
 
@@ -62,9 +63,18 @@ export function coverSound(data: Float32Array, channels: number, rate: number, s
     }
   }
 }
-
-/** The word as captions show it: the first letter, then stars; punctuation stays. */
-export function maskText(text: string): string {
-  const m = /^([^\p{L}\p{N}]*)([\p{L}\p{N}])(.*?)([^\p{L}\p{N}]*)$/su.exec(text.trim());
-  return m ? `${m[1]}${m[2]}${"*".repeat(Math.min(6, Math.max(2, [...m[3]!].length)))}${m[4]}` : "***";
+/** The same in a file of raw 32-bit samples, however long it is. */
+export async function coverFile(file: string, channels: number, rate: number, spans: { start: number; end: number; sound: MaskSound }[]): Promise<void> {
+  const f = await open(file, "r+");
+  try {
+    const count = Math.floor((await f.stat()).size / 4 / channels);
+    for (const s of spans) {
+      const a = Math.max(0, Math.round(s.start * rate)), b = Math.min(count, Math.round(s.end * rate));
+      if (b <= a) continue;
+      const data = new Float32Array((b - a) * channels), bytes = new Uint8Array(data.buffer), at = a * channels * 4;
+      await f.read(bytes, 0, bytes.length, at);
+      coverSound(data, channels, rate, [{ start: 0, end: (b - a) / rate }], s.sound);
+      await f.write(bytes, 0, bytes.length, at);
+    }
+  } finally { await f.close(); }
 }

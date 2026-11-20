@@ -1,24 +1,9 @@
 // Copies of footage in which chosen words cannot be heard, for an editor that would otherwise play the original sound.
-import { open, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { SAFE_INPUT, ffmpeg } from "../core/ffmpeg.ts";
-import type { Media, Timeline, Transcript } from "../core/schema.ts";
 import type { Source } from "../render/probe.ts";
-import { coverSound, maskSpans } from "../repair/index.ts";
-import type { MaskSound } from "../repair/words.ts";
-
-export type Cover = { start: number; end: number; sound: MaskSound };
-/** Where words must not be heard, by media, in source time. */
-export async function covers(t: Timeline, sources: Map<string, Source>, media: (id: string) => Media, words: (id: string) => Promise<Transcript["words"] | undefined>, signal?: AbortSignal): Promise<Map<string, Cover[]>> {
-  const out = new Map<string, Cover[]>();
-  for (const ms of Map.groupBy(t.audio.masks ?? [], (m) => `${m.sound} ${m.mediaId}`).values()) {
-    const { mediaId, sound } = ms[0]!;
-    if (!sources.get(mediaId)?.audio) continue;
-    const said = await words(mediaId);
-    if (!said) throw new Error(`Words of "${mediaId}" are to be covered, but it has no transcript to find them in. Import the file again, or remove the mask.`);
-    out.set(mediaId, [...out.get(mediaId) ?? [], ...(await maskSpans(media(mediaId), said, ms.map((m) => m.word), signal ? { signal } : {})).map((s) => ({ start: s.start, end: s.end, sound }))]);
-  }
-  return out;
-}
+import { coverFile } from "../repair/index.ts";
+import type { Cover } from "../repair/index.ts";
 
 const RATE = 48_000;
 /**
@@ -31,17 +16,7 @@ export async function coveredCopy(src: Source, spans: Cover[], o: { from: number
     for (const [i, n] of o.channels.entries()) {
       const input = src.tracks.usable.includes(i) ? ["-ss", o.from.toFixed(6), "-t", (length + 0.1).toFixed(6), ...SAFE_INPUT, "-i", src.soundPath, "-map", `0:a:${i}`] : ["-f", "lavfi", "-i", `anullsrc=r=${RATE}:cl=${n === 1 ? "mono" : "stereo"}`];
       await ffmpeg([...input, "-af", `aresample=${RATE}:async=1:first_pts=0,apad,atrim=end_sample=${count}`, "-ac", String(n), "-ar", String(RATE), "-f", "f32le", raw[i]!], stop);
-      const f = await open(raw[i]!, "r+");
-      try {
-        for (const s of spans) {
-          const a = Math.max(0, Math.round((s.start - o.from) * RATE)), b = Math.min(count, Math.round((s.end - o.from) * RATE));
-          if (b <= a) continue;
-          const data = new Float32Array((b - a) * n), bytes = new Uint8Array(data.buffer), at = a * n * 4;
-          await f.read(bytes, 0, bytes.length, at);
-          coverSound(data, n, RATE, [{ start: 0, end: (b - a) / RATE }], s.sound);
-          await f.write(bytes, 0, bytes.length, at);
-        }
-      } finally { await f.close(); }
+      await coverFile(raw[i]!, n, RATE, spans.map((s) => ({ ...s, start: s.start - o.from, end: s.end - o.from })));
     }
     const sound = raw.flatMap((r, i) => ["-f", "f32le", "-ar", String(RATE), "-ac", String(o.channels[i]), "-i", r]), first = o.rate ? 1 : 0;
     // Starting a third of a frame early makes sure that the frame at `from` is the first one, whatever the rounding in the file.

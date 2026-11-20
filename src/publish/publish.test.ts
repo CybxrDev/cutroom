@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { FFMPEG, FFPROBE, ffmpeg, run } from "../core/ffmpeg.ts";
@@ -93,8 +93,14 @@ test("files stay in the project, have safe names and never replace what the user
   assert.ok(two.endsWith("a 2.txt")); assert.equal(await readFile(one, "utf8"), "the user's words");
   assert.equal(await again.text("a.txt", "fourth"), two);
   await assert.rejects(again.text("../b.txt", "x"), /outside|Internal/);
-  await rename(f.dir, `${f.dir}-old`); symlinkSync(scratch, f.dir);
+  // The record of what was written is exchanged for a link while the server runs: its target is neither read nor written.
+  const victim = join(scratch, "victim.txt"), record = join(f.dir, ".cutroom.json"); await writeFile(victim, JSON.stringify({ "a 2.txt": "x" }));
+  await rm(record); symlinkSync(victim, record); await again.text("c.txt", "one"); assert.match(await readFile(victim, "utf8"), /^\{"a 2\.txt":"x"\}$/);
+  await rm(record); symlinkSync(victim, record); await (await Folder.open(id, "out", 1)).text("d.txt", "one"); assert.match(await readFile(victim, "utf8"), /^\{"a 2\.txt":"x"\}$/); assert.ok(lstatSync(record).isFile());
+  await rename(f.dir, `${f.dir}-old`); const other = join(scratch, "elsewhere"); await mkdir(other); symlinkSync(other, f.dir);
   await assert.rejects(Folder.open(id, "out", 1), /not an ordinary folder/);
+  for (const write of [() => again.text("e.txt", "x"), () => again.folder("editor"), () => again.tidy([])]) await assert.rejects(write(), /not an ordinary folder/);
+  assert.deepEqual(await readdir(other), []);
 });
 
 test("frame lengths and timecodes are exact", () => {
@@ -172,7 +178,7 @@ test("a covered word cannot be heard in any sound that the FCPXML points to", as
   await ffmpeg(["-f", "lavfi", "-i", "sine=440:d=6", "-c:a", "aac", voice]);
   const id = await makeProject("Swearing", { m1: { path: talk, duration: 10, width: 640, height: 360, fps: 30 }, v: { path: voice, kind: "audio", duration: 6 } });
   await saveWords(id, "m1", [["you", 2.5, 2.8], ["damn", 3, 3.4], ["bug", 3.6, 3.9], ["again", 6, 6.3], ["fine", 8.2, 8.5]]); await saveWords(id, "v", [["oh", 0.5, 0.8], ["hell", 1, 1.4]]);
-  const t = Timeline.parse({ schema: 1, format: { width: size[0], height: size[1], fps: 30 }, captions: { enabled: false }, main: [
+  const t = Timeline.parse({ schema: 1, format: { width: size[0], height: size[1], fps: 30 }, captions: { enabled: false, corrections: { "m1:w1": "d***", "m1:w3": "a****", "v:w1": "h***" } }, main: [
     { id: "c1", mediaId: "m1", in: 2.23, out: 4, zoom: { from: 1, to: 1.3, ease: "linear" } }, { id: "c2", mediaId: "m1", in: 2.4, out: 4.4, speed: 2 }, { id: "c3", mediaId: "m1", in: 5, out: 5.95 },
     // The clip before fades out over the start of this one, and its next word is the one to cover.
     { id: "c4", mediaId: "m1", in: 2.9, out: 3.9, layout: { type: "split", ratio: 0.5 }, transitionIn: { type: "fade", duration: 0.5 } }, { id: "c5", mediaId: "v", in: 0.2, out: 2 }, { id: "c6", mediaId: "m1", in: 8, out: 9 },

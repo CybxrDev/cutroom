@@ -13,9 +13,12 @@ import { getSpelling } from "../voice/index.ts";
 import { ClipForm, MusicForm, OverlayForm, SetEdit, SfxForm } from "./forms.ts";
 import { fromRepair, keepLook, repaired, repairOn, REPAIRS, setRepair, toRepair } from "./repair.ts";
 import { findBeats, findScreen, maskText, snapCuts } from "../repair/index.ts";
+import { fits, footageUsed, letters, readable, shownBy, tokens, uncovered, usesOf } from "../core/masks.ts";
+import type { Written } from "../core/masks.ts";
+import { weight } from "../analyze/text.ts";
 import type { CaptionsForm, Operation } from "./forms.ts";
 import { recordedTogether } from "./session.ts";
-import { oneLine, plural } from "./text.ts";
+import { cut, oneLine, plural } from "./text.ts";
 
 type When = number | string;
 export type Context = { project: Project; transcripts: Map<string, Transcript>; /** Media whose file changed after it was transcribed. */ outdated?: string[]; /** How the user's script spells the words of a recording, by "media:word". */ spelling?: Map<string, string>; /** Where new shots start in each recording with speech, in source seconds. */ shots?: Map<string, number[]> };
@@ -153,6 +156,7 @@ export class Editor {
       this.base = { t: base, words: outputWords(base, ctx.transcripts), spans: clipSpans(base) };
       this.items = base.main.map((clip) => ({ clip: structuredClone(clip), base: clip.id }));
       this.learnLags(base.main);
+      this.checkMasks();
     }
   }
   private say(note: string) { if (!this.notes.includes(note)) this.notes.push(note); }
@@ -648,28 +652,95 @@ export class Editor {
     snapped.forEach((s, i) => { const x = this.items[i]!; if (!free(x.clip, i)) return; on[s.on]++; if (Math.abs(s.length - (x.clip.out - x.clip.in) / x.clip.speed) > 0.001) moved++; x.clip = { ...x.clip, out: Math.round((x.clip.in + s.length * x.clip.speed) * 1e6) / 1e6 }; });
     this.say(`Cuts set to ${media.id}${beats.bpm ? `, ${beats.bpm} beats a minute` : ""}: ${[on.drop && plural(on.drop, "drop"), on.bar && `${plural(on.bar, "bar")}`, on.beat && plural(on.beat, "beat"), on.none && `${on.none} left where ${on.none > 1 ? "they were" : "it was"}, with no beat in reach`].filter(Boolean).join(", ")}. ${plural(moved, "clip")} changed length.${beats.steady === "yes" ? "" : ` ${beats.note}`} Later changes of length move the cuts off the beat: run beat again last.`);
   }
-  /** Words nobody should hear. By id one use, by spelling every use in the footage. */
-  private mask(f: { words: string[]; sound?: "bleep" | "mute" | "none" | undefined }) {
-    const c = this.t.captions, sound = f.sound ?? "bleep", masks = new Map((this.t.audio.masks ?? []).map((m) => [`${m.mediaId}:${m.word}`, m])), all = [...this.ctx.transcripts.values()], done = new Set<string>();
-    const put = (mediaId: string, w: Word) => {
-      const key = `${mediaId}:${w.id}`;
-      done.add(key);
-      if (sound === "none") { if (masks.delete(key)) { const s = this.ctx.spelling?.get(key); if (s === undefined) delete c.corrections[key]; else c.corrections[key] = s; } return; }
-      if (!masks.has(key) && c.corrections[key] !== "") c.corrections[key] = maskText(c.corrections[key] ?? w.text);
-      masks.set(key, { mediaId, word: w.id, sound });
-    };
-    const spelled = new Set<string>();
-    for (const ref of f.words) {
-      if (/^(?:[\w-]+:)?[pw]\d+$/.test(ref)) { const w = findWords(this.ctx, ref, this.speakerOf(ref)); for (const x of w.words.slice(w.first, w.last + 1)) { put(w.mediaId, x); if (ref.includes("w")) spelled.add(plain(x.text)); } continue; }
-      const parts = ref.split(/\s+/).map(plain).filter(Boolean);
-      let hits = 0;
-      for (const t of all) t.words.forEach((_, i) => { if (parts.length && parts.every((p, k) => plain(t.words[i + k]?.text ?? "") === p)) { hits++; parts.forEach((_, k) => put(t.mediaId, t.words[i + k]!)); } });
-      if (!hits) fail(`"${ref}" is not in the transcript. It may be written in another way there: read it, and mask by word id.`);
+  /** How the user's script spells the words of a recording. */
+  private script(mediaId: string): Written { return (id) => this.ctx.spelling?.get(`${mediaId}:${id}`); }
+  /** Every place where a text is said, whether the recognizer, a caption fix or the script spells it that way. */
+  private saidAt(text: string) { return [...this.ctx.transcripts.values()].flatMap((tr) => usesOf(tr.words, text, [shownBy(this.t, tr.mediaId), this.script(tr.mediaId)]).map((use) => ({ tr, use, keys: use.map((i) => `${tr.mediaId}:${tr.words[i]!.id}`) }))); }
+  private isMasked(key: string) { return !!this.t.audio.masks?.some((m) => `${m.mediaId}:${m.word}` === key); }
+  private coverWord({ mediaId, words }: Transcript, i: number, sound: "bleep" | "mute") {
+    const w = words[i]!, key = `${mediaId}:${w.id}`, c = this.t.captions.corrections, masks = this.t.audio.masks ??= [], old = masks.find((m) => m.mediaId === mediaId && m.word === w.id);
+    if (old) return void (old.sound = sound);
+    if (c[key] !== "") c[key] = maskText(c[key] ?? w.text);
+    masks.push({ mediaId, word: w.id, sound, text: w.text });
+  }
+  private uncoverWord(tr: Transcript, i: number) {
+    const { audio, captions: { corrections: c } } = this.t, key = (k: number) => `${tr.mediaId}:${tr.words[k]!.id}`, reset = (k: number) => { const s = this.script(tr.mediaId)(tr.words[k]!.id); if (s === undefined) delete c[key(k)]; else c[key(k)] = s; };
+    if (!this.isMasked(key(i))) return;
+    audio.masks = audio.masks!.filter((m) => m.mediaId !== tr.mediaId || m.word !== tr.words[i]!.id);
+    // A fix that wrote two words as one starred the word before as well.
+    for (let k = i; k > 0 && c[key(k)] === "" && !this.isMasked(key(k - 1));) if (c[key(--k)]?.includes("*")) { reset(k); break; }
+    reset(i);
+  }
+  /** Covers what the hidden texts still leave open, such as footage or a reworded line that came later. Returns the words it covered. */
+  private cover(): string[] {
+    const found: string[] = [], { corrections } = this.t.captions;
+    if (!this.t.audio.masks && !this.t.audio.hidden) return found;
+    for (const tr of this.ctx.transcripts.values()) {
+      for (const { hidden, use } of uncovered(this.t, tr, this.script(tr.mediaId))) for (const i of use) { const key = `${tr.mediaId}:${tr.words[i]!.id}`; if (!this.isMasked(key)) { this.coverWord(tr, i, hidden.sound); found.push(key); } }
+      for (const i of readable(this.t, tr, this.script(tr.mediaId))) { const key = `${tr.mediaId}:${tr.words[i]!.id}`; corrections[key] = maskText(corrections[key] ?? tr.words[i]!.text); }
     }
-    if (masks.size) this.t.audio.masks = [...masks.values()]; else delete this.t.audio.masks;
-    const said = this.now().words, more = said.filter((w) => spelled.has(plain(w.text)) && !masks.has(`${w.mediaId}:${w.id}`));
-    if (sound !== "none" && more.length) this.say(`Also said and not masked: ${more.slice(0, 10).map((w) => `${w.id} "${w.text}"`).join(", ")}. To mask every use, give the word itself.`);
-    if (sound !== "none") this.say(`${plural(said.filter((w) => done.has(`${w.mediaId}:${w.id}`)).length, "word")} of this edit masked in sound and captions. Titles and other graphics that show the word are not changed. Listen once before posting: only words the transcript has can be found.`);
+    return found;
+  }
+  /** Words that were masked in a transcript that has been replaced since. They must all be found again, or the user must say what became of them. */
+  private unsure = new Map<string, string[]>();
+  private checkMasks() {
+    const { audio, captions: { corrections: c } } = this.t;
+    for (const [id, ms] of Map.groupBy(audio.masks ?? [], (m) => m.mediaId)) {
+      const tr = this.ctx.transcripts.get(id), byId = new Map(tr?.words.map((w) => [w.id, w]));
+      if (!tr) continue;
+      if (ms.every((m) => fits(this.t, m, byId.get(m.word)))) { for (const m of ms) m.text ??= byId.get(m.word)!.text; continue; }
+      // One wrong word means that all ids of this recording are others now.
+      this.unsure.set(id, ms.map((m) => m.text ?? "?"));
+      audio.masks = audio.masks!.filter((m) => m.mediaId !== id);
+      for (const h of audio.hidden ?? []) if (h.kept) h.kept = h.kept.filter((k) => !k.startsWith(`${id}:`));
+      for (const [k, shown] of Object.entries(c)) if (k.startsWith(`${id}:`) && shown.includes("*")) { const s = this.ctx.spelling?.get(k); if (s === undefined) delete c[k]; else c[k] = s; }
+    }
+  }
+  /** Words nobody should hear or read. By spelling every use, now and later. By id that use and every one added later, but not the others that are in the edit now. */
+  private mask(f: { words: string[]; sound?: "bleep" | "mute" | "none" | undefined }) {
+    const { audio } = this.t, off = f.sound === "none", sound = f.sound === "mute" ? "mute" : "bleep", done = new Set<string>(), asked = new Set<string>(), playing = new Set(this.now().words.map((w) => `${w.mediaId}:${w.id}`));
+    /** Small words such as "it" are hidden where they were pointed at, not wherever they are said. */
+    const telling = (text: string) => text.split(/\s+/).some((x) => tokens(x).length && weight(x.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, "")) >= 1);
+    const hide = (text: string, kept: string[] = []) => { const h = { text, sound, ...(kept.length && { kept }) } as const, list = audio.hidden ??= [], i = list.findIndex((x) => letters(x.text) === letters(text)); if (i < 0) list.push(h); else list[i] = h; };
+    const open = (uses: { tr: Transcript; use: number[] }[]) => {
+      for (const { tr, use } of uses) for (const i of use) this.uncoverWord(tr, i);
+      audio.hidden = audio.hidden?.flatMap((h) => {
+        const all = this.saidAt(h.text), free = all.filter((u) => u.keys.some((k) => done.has(k)));
+        return !free.length ? [h] : all.some((u) => !free.includes(u) && u.keys.every((k) => this.isMasked(k))) ? [{ ...h, kept: [...new Set([...h.kept ?? [], ...free.flatMap((u) => u.keys)])] }] : [];
+      });
+    };
+    for (const ref of f.words) {
+      if (/^(?:[\w-]+:)?[pw]\d+$/.test(ref)) {
+        const { mediaId, words, first, last } = findWords(this.ctx, ref, this.speakerOf(ref)), tr = this.ctx.transcripts.get(mediaId)!, use = words.slice(first, last + 1).map((_, k) => first + k);
+        const text = use.map((i) => { const { id, text } = words[i]!, shown = this.t.captions.corrections[`${mediaId}:${id}`] ?? this.script(mediaId)(id) ?? text; return shown.includes("*") ? text : shown; }).filter(Boolean).join(" ");
+        this.unsure.delete(mediaId);
+        for (const i of use) done.add(`${mediaId}:${words[i]!.id}`);
+        if (off) { open([{ tr, use }]); continue; }
+        for (const i of use) this.coverWord(tr, i, sound);
+        if (use.length <= 3) for (const k of tokens(text)) if (telling(k)) asked.add(k);
+        const known = audio.hidden?.find((h) => letters(h.text) === letters(text));
+        if (!letters(text) || !telling(text) || known && !known.kept) continue;
+        const others = this.saidAt(text).filter((u) => u.keys.some((k) => playing.has(k)) && !u.keys.every((k) => this.isMasked(k)));
+        hide(text, [...new Set([...known?.kept?.filter((k) => !done.has(k)) ?? [], ...others.flatMap((u) => u.keys)])]);
+        continue;
+      }
+      const uses = this.saidAt(ref), want = letters(ref); let known = !!audio.hidden?.some((h) => letters(h.text) === want);
+      for (const [id, texts] of this.unsure) { const rest = texts.filter((x) => !letters(x) || !want.includes(letters(x))); known ||= rest.length < texts.length; if (rest.length) this.unsure.set(id, rest); else this.unsure.delete(id); }
+      if (!uses.length && !(off && known)) fail(`"${ref}" is not in the transcript. It may be written in another way there: read it, and mask by word id.`);
+      for (const u of uses) for (const k of u.keys) done.add(k);
+      if (off) { audio.hidden = audio.hidden?.filter((h) => letters(h.text) !== want); open(uses); continue; }
+      for (const k of tokens(ref)) asked.add(k);
+      hide(ref.trim());
+      for (const { tr, use } of uses) for (const i of use) this.coverWord(tr, i, sound);
+    }
+    this.cover();
+    if (!audio.masks?.length) delete audio.masks;
+    if (!audio.hidden?.length) delete audio.hidden;
+    if (off) return;
+    const said = this.now().words, forms = (w: OutputWord) => [w.text, this.t.captions.corrections[`${w.mediaId}:${w.id}`], this.script(w.mediaId)(w.id)].flatMap((x) => x && !x.includes("*") ? tokens(x) : []);
+    const more = said.filter((w) => !this.isMasked(`${w.mediaId}:${w.id}`) && forms(w).some((x) => [...asked].some((a) => x === a || a.length > 3 && x.includes(a))));
+    if (more.length) this.say(`Also said and not masked: ${more.slice(0, 10).map((w) => `${w.id} "${w.text}"`).join(", ")}. To mask every use, give the word itself.`);
+    this.say(`${plural(said.filter((w) => done.has(`${w.mediaId}:${w.id}`)).length, "word")} of this edit masked in sound and captions.${audio.hidden?.some((h) => !h.kept) ? ` ${audio.hidden.filter((h) => !h.kept).slice(0, 5).map((h) => `"${cut(oneLine(h.text), 60)}"`).join(", ")} will also be starred in titles, graphics and published text, and masked in footage added later.` : " Titles and other graphics that show the word are not changed."} Listen once before posting: only words the transcript has can be found.`);
   }
   private needAny(id: string) {
     const at = this.find(id), other = [...this.t.overlays, ...this.t.audio.music, ...this.t.audio.sfx].map((x) => x.id);
@@ -985,6 +1056,13 @@ export class Editor {
     // The script's own spelling, unless someone chose another for this edit. A revision leaves words alone that the edit had already.
     const had = new Set(this.base?.words.map((w) => `${w.mediaId}:${w.id}`));
     for (const w of words) { const key = `${w.mediaId}:${w.id}`, s = ctx.spelling?.get(key); if (s !== undefined && !had.has(key)) t.captions.corrections[key] ??= s; }
+    const added = new Set(this.cover()), fresh = words.filter((w) => added.has(`${w.mediaId}:${w.id}`));
+    if (fresh.length) this.say(`Masked as well, because the word is hidden in this edit: ${fresh.slice(0, 10).map((w) => `${w.id} "${w.text}"`).join(", ")}.`);
+    for (const [id, texts] of this.unsure) {
+      if (!footageUsed(t).has(id)) continue;
+      const now = (t.audio.masks ?? []).filter((m) => m.mediaId === id), lost = [...Map.groupBy(texts, letters)].filter(([k, xs]) => now.filter((m) => letters(m.text ?? "") === k).length < xs.length).map(([, xs]) => `"${xs[0]}"`);
+      if (lost.length) fail(`${id} was transcribed again since words in it were masked, and ${lost.slice(0, 5).join(", ")} cannot be found as often as before, so it could be heard. Read its transcript, then mask those words as they are written there or by id: {"op":"set","set":{"mask":{"words":[...]}}}. If they are not said any more, mask them with sound "none".`);
+    }
     const made = parse(Timeline, t, "edit") as Timeline;
     if (this.base && JSON.stringify(made) === JSON.stringify(parse(Timeline, this.base.t, "edit"))) fail("Together the operations leave the edit exactly as it was.");
     return made;

@@ -79,12 +79,12 @@ async function projectText(p: Project): Promise<string> {
   const outputs = await Promise.all(p.outputs.map(async (o) => { const v = o.versions.at(-1), open = await openNotes(p, o); return `${o.id}: "${oneLine(o.title, 80)}", latest v${v?.n ?? "none"}${v?.render ? ` (${v.render.quality} rendered)` : ""}${open ? `, ${plural(open, "open review note")}` : ""}`; }));
   return [`Project ${p.id}`, material("project", [`Title: "${oneLine(p.title, 100)}"`, ...(lines.length ? ["Media:", ...lines] : []), ...(outputs.length ? ["Edits:", ...outputs] : [])]), !lines.length && "No media yet. Add footage with import_media.", await rulesText(p)].filter(Boolean).join("\n\n");
 }
-/** Edits whose graphics, sounds or captions refer to words of these media. */
+/** Edits whose graphics, sounds, captions or bleeps refer to words of these media. */
 async function anchored(p: Project, ids: Set<string>): Promise<string[]> {
   const out: string[] = [];
   for (const o of p.outputs) {
-    const n = o.versions.at(-1)?.n, t = n && await getTimeline(p.id, o.id, n), mine = (key: string) => ids.has(key.split(":")[0]!);
-    if (t && ([...t.overlays, ...t.audio.music, ...t.audio.sfx].some((x) => ("word" in x.at && ids.has(x.at.mediaId)) || ("until" in x && !!x.until && ids.has(x.until.mediaId))) || Object.keys(t.captions.corrections).some(mine) || t.captions.emphasize.some((e) => e.includes(":") && mine(e)))) out.push(o.id);
+    const n = o.versions.at(-1)?.n, t = n && await getTimeline(p.id, o.id, n), mine = (key: string) => ids.has(key.split(":")[0]!), bleeps = t ? t.audio.masks?.filter((m) => ids.has(m.mediaId)).length ?? 0 : 0;
+    if (t && ([...t.overlays, ...t.audio.music, ...t.audio.sfx].some((x) => ("word" in x.at && ids.has(x.at.mediaId)) || ("until" in x && !!x.until && ids.has(x.until.mediaId))) || Object.keys(t.captions.corrections).some(mine) || t.captions.emphasize.some((e) => e.includes(":") && mine(e)) || bleeps)) out.push(`${o.id}${bleeps ? ` (${plural(bleeps, "bleeped word")})` : ""}`);
   }
   return out;
 }
@@ -147,7 +147,7 @@ export const TOOLS: Tool[] = [
         const used = (a.model || isOutdated(p.id, m.id)) && !a.replace_transcript ? await anchored(p, new Set([m.id])) : [];
         if (used.length) held.push(`${m.id}: ${isOutdated(p.id, m.id) ? "its file changed, so its transcript is out of date" : "it already has a transcript"}, but edits are tied to those words: ${used.join(", ")}`); else todo.push(m);
       }
-      const kept = held.length > 0 && `Not transcribed again:\n${held.join("\n")}\nA new transcript numbers its words afresh, so graphics, caption fixes and highlights in these edits would move or vanish. The old transcript stays in use. If the user accepts that, call again with replace_transcript: true.`;
+      const kept = held.length > 0 && `Not transcribed again:\n${held.join("\n")}\nA new transcript numbers its words afresh, so graphics, caption fixes, highlights and bleeps in these edits would move or vanish. An edit with bleeped words will not render until they are masked again. The old transcript stays in use. If the user accepts that, call again with replace_transcript: true.`;
       const list = `Imported into ${p.id}:\n${material("project", await Promise.all(added.map((m) => mediaLine(p, m))))}`;
       if (!todo.length) return held.length ? { ...text(list, problems, kept), isError: true } : text(list, problems, added.some((m) => ["music", "sfx", "broll"].includes(m.role)) ? "Ready to use. Files with this role are not analyzed." : "Ready to use. Nothing left to analyze.");
       const total = todo.reduce((n, m) => n + m.duration, 0);
@@ -327,7 +327,7 @@ For several versions or lengths, create several edits. To change an edit, use re
 {"op":"add","overlays":[...],"music":[...],"sfx":[...]}
 {"op":"freeze","at":"w88","seconds":2} holds the picture there, silent, for a label or comment
 {"op":"beat"} puts cuts between clips without speech on the beat of the music, best as the last operation. ids limits it
-{"op":"set","set":{"mask":{"words":["damn","w41"],"sound":"bleep"}}} bleeps or mutes words, also in captions. "none" undoes it
+{"op":"set","set":{"mask":{"words":["damn","w41"],"sound":"bleep"}}} bleeps or mutes a word wherever it is said, shown or added later; by id, that use and later ones. "none" undoes it
 {"op":"set","set":{"style":"...","format":"...","captions":{"position":"middle"},"denoise":true,"loudness":-14}}
 When the user left review notes, answer each one you dealt with in answers, saying in a sentence what you did.`,
     input: z.strictObject({

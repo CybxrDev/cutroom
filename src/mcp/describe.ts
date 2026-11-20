@@ -53,6 +53,7 @@ export function describe(ctx: Context, t: Timeline): string {
     ...t.audio.music.map((m) => extra(m, `music ${m.mediaId} ${name(m.mediaId)}, volume ${m.volume}`)),
     ...t.audio.sfx.map((s) => extra(s, `sfx ${s.sound}`)),
     ...(t.audio.masks?.length ? [`Masked words: ${t.audio.masks.map((m) => `${m.mediaId}:${m.word} ${m.sound}`).join(", ")}`] : []),
+    ...(t.audio.hidden?.length ? [`Hidden wherever it is said or shown: ${t.audio.hidden.map((h) => `"${h.text}"${h.kept ? ` except ${h.kept.join(", ")}` : ""}`).join(", ")}`] : []),
   ];
   const c = t.captions;
   return [

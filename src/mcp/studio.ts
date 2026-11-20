@@ -1,5 +1,5 @@
 /** Renders, and the review app that shows them. */
-import { rm, stat } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { getJob } from "../core/jobs.ts";
 import type { Job, JobContext } from "../core/jobs.ts";
@@ -12,6 +12,7 @@ import { shareRender, sharedRender } from "../studio/renders.ts";
 import type { RenderTarget } from "../studio/renders.ts";
 import type { RenderRequest, Studio } from "../studio/server.ts";
 import { ensureStudio } from "../studio/service.ts";
+import { renderFile } from "../studio/view.ts";
 import { heavy, start, text } from "./work.ts";
 import { material, oneLine, sec } from "./text.ts";
 
@@ -21,8 +22,9 @@ export const studioLink = (target: Parameters<Studio["link"]>[0]) => ensureStudi
 const running = new Map<string, string>();
 /** The final render of a version, if it has one. */
 export async function finalRender({ projectId, outputId, version }: RenderTarget): Promise<string | undefined> {
-  const r = getOutput(await getProject(projectId), outputId).versions.find((x) => x.n === version)?.render, file = r && join(outputDir(projectId, outputId), r.file);
-  return r?.quality === "final" && await stat(file!).catch(() => undefined) ? file : undefined;
+  const v = getOutput(await getProject(projectId), outputId).versions.find((x) => x.n === version);
+  // project.json may come from someone else: what it names must be a video inside the project.
+  return v?.render?.quality === "final" ? (await renderFile(projectId, outputId, v))?.path : undefined;
 }
 /** Renders inside a job and notes the result in the project. Each quality has its own file, so a draft cannot overwrite a final render whatever the order of jobs, here or in another process. */
 export async function renderVersion({ projectId, outputId, version }: RenderTarget, timeline: Timeline, quality: "draft" | "final", c: JobContext) {
@@ -62,7 +64,7 @@ const follow = (target: RenderTarget, quality: "draft" | "final") => start("rend
     if (s.status === "failed") throw new Error(s.error ?? "it stopped without a reason");
     c.report(s.progress, s.stage || "In another Cutroom process");
   }
-  const { projectId, outputId, version } = target, r = getOutput(await getProject(projectId), outputId).versions.find((x) => x.n === version)?.render;
-  if (r?.quality !== quality) throw new Error("the process that was rendering it ended. Call render again.");
-  return text(`Rendered ${outputId} v${version} (${quality}): ${join(outputDir(projectId, outputId), r.file)}`, await studioLink(target));
+  const { projectId, outputId, version } = target, v = getOutput(await getProject(projectId), outputId).versions.find((x) => x.n === version), file = v?.render?.quality === quality ? await renderFile(projectId, outputId, v) : undefined;
+  if (!file) throw new Error("the process that was rendering it ended. Call render again.");
+  return text(`Rendered ${outputId} v${version} (${quality}): ${file.path}`, await studioLink(target));
 });

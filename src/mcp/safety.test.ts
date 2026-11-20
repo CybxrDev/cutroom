@@ -233,3 +233,14 @@ test("the transcript says at the start whether the speech can fill the wished le
   assert.match(await good("read_transcript", { project: p, target: 45 }), /cannot fill 45\.0s without repeating.*Tell the user now/);
   assert.match(await good("read_transcript", { project: p, target: 5 }), /Enough to choose from/);
 });
+test("a project from someone else cannot name a file elsewhere as its video", async () => {
+  const { p } = await project(); await edit(p); const { finalRender } = await import("./studio.ts"), folder = outputDir(p, "e"), name = (file: string) => store.updateProject(p, (x) => { store.getOutput(x, "e").versions[0]!.render = { file, quality: "final" }; });
+  await copyFile(at("brief.mp4"), at("private.mp4")); await mkdir(folder, { recursive: true }); const target = { projectId: p, outputId: "e", version: 1 };
+  await name("../../../../private.mp4"); assert.equal(await finalRender(target).catch(() => undefined), undefined);
+  await symlink(at("private.mp4"), join(folder, "link.mp4")); await name("link.mp4"); assert.equal(await finalRender(target).catch(() => undefined), undefined);
+  await copyFile(at("brief.mp4"), join(folder, "v001.mp4")); await name("v001.mp4"); assert.match((await finalRender(target))!, /v001\.mp4$/);
+});
+test("replacing a transcript names the bleeps that go with it, and the edit is refused until they are set again", async () => {
+  const { p, a } = await project(); await edit(p); await good("revise_edit", { project: p, operations: [{ op: "set", set: { mask: { words: ["bug"] } } }] });
+  await copyFile(at("game.mp4"), a); await refused("import_media", { project: p, paths: [a] }, /e \(\d+ bleeped words?\)[\s\S]*bleeps in these edits[\s\S]*will not render until they are masked again/);
+});

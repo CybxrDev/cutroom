@@ -1,5 +1,6 @@
 import type { Timeline, Transcript } from "../core/schema.ts";
 import { outputDuration, outputWords } from "../core/time.ts";
+import type { OutputWord } from "../core/time.ts";
 
 /** Times are seconds from the start of the page. */
 export type CaptionWord = { text: string; start: number; end: number; emphasis: boolean; tone?: Tone };
@@ -25,6 +26,12 @@ function toneOf(words: { text: string }[], i: number, english: boolean): Tone | 
 }
 const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
+export type Speech = { text: string; start: number; end: number };
+/** What is said while a scene is up, spelled as the captions spell it, on whole milliseconds from its start. `words` are those of the whole edit. */
+export function speechDuring(t: Timeline, words: OutputWord[], startFrame: number, endFrame: number): Speech[] {
+  const from = startFrame / t.format.fps, to = endFrame / t.format.fps, at = (s: number) => Math.round((s - from) * 1000) / 1000;
+  return words.filter((w) => w.end > from && w.start < to).map((w) => ({ text: (t.captions.corrections[`${w.mediaId}:${w.id}`] ?? w.text).trim(), start: Math.max(0, at(w.start)), end: at(w.end) }));
+}
 /** Groups the spoken words that survive the cut into short on-screen pages. */
 export function captionPages(t: Timeline, transcripts: Map<string, Transcript>, meaning = false): CaptionPage[] {
   const c = t.captions;

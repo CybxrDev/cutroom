@@ -137,7 +137,11 @@ export const Audio = z.object({
   music: z.array(z.object({ id, mediaId: id, at: Anchor, in: seconds.default(0), duration: z.number().gt(0).optional(), volume: z.number().min(0).max(2).default(0.25), duck: z.boolean().default(true), fade: seconds.default(1) })).default([]),
   sfx: z.array(z.object({ id, sound: z.string(), at: Anchor, volume: z.number().min(0).max(4).default(0.6) })).default([]),
   /** Spoken words that are not heard. Their captions are changed through corrections. */
-  masks: z.array(z.object({ mediaId: id, word: z.string(), sound: z.enum(["bleep", "mute"]).default("bleep") })).optional(),
+  masks: z.array(z.object({ mediaId: id, word: z.string(), sound: z.enum(["bleep", "mute"]).default("bleep"),
+    /** The word as it was transcribed when it was masked. Another word at this id means that the transcript is another one. */
+    text: z.string().optional() })).optional(),
+  /** Texts that must not be heard or read anywhere, also in footage added later. kept: words, as mediaId:wordId, that the user chose to leave. */
+  hidden: z.array(z.object({ text: z.string().min(1), sound: z.enum(["bleep", "mute"]).default("bleep"), kept: z.array(z.string()).optional() })).optional(),
 });
 
 export const Timeline = z.object({

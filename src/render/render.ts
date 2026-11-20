@@ -4,14 +4,16 @@ import { basename, dirname, join, resolve } from "node:path";
 import { faceTrack, getProxy } from "../analyze/index.ts";
 import type { FaceTrack } from "../analyze/types.ts";
 import { FFPROBE, ffmpeg, run } from "../core/ffmpeg.ts";
+import { hideInProps } from "../core/masks.ts";
 import { renderCacheDir } from "../core/paths.ts";
 import type { Rect, Timeline, Transcript } from "../core/schema.ts";
 import { Timeline as TimelineSchema } from "../core/schema.ts";
 import { getMedia, getProject, getTranscript } from "../core/store.ts";
 import { clipSpans, outputWords, resolveAnchor } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
-import { captionBand, captionPages, hashOf, loadFormat, loadScene, loadStyle, resolveProps, sceneFiles, sceneFormat, sceneInput } from "../scenes/index.ts";
+import { captionBand, captionPages, hashOf, loadFormat, loadScene, loadStyle, resolveProps, sceneFiles, sceneFormat, sceneInput, speechDuring } from "../scenes/index.ts";
 import type { Scene, Surroundings } from "../scenes/index.ts";
+import { checkCovered } from "../repair/index.ts";
 import { renderAudio } from "./audio.ts";
 import { WARNINGS, backdropCache, captureAll, startsWith } from "./capture.ts";
 import type { CaptureRequest } from "./capture.ts";
@@ -35,6 +37,7 @@ const SEGMENTS_AT_ONCE = { draft: 3, final: 2 };
 /** Everything the picture and sound passes need. `only` limits graphics to one output frame. */
 async function prepare(projectId: string, input: Timeline, o: RenderOptions & { scale: number; only?: number; /** Hears about slow repairs of the footage. */ fixing?: (f: number, stage: string) => void }) {
   const timeline = TimelineSchema.parse(input), { format } = timeline, { signal, scale } = o, warnings: string[] = [];
+  warnings.push(...await checkCovered(projectId, timeline));
   const project = await getProject(projectId), spans = clipSpans(timeline), totalFrames = spans.at(-1)!.endFrame;
   const cacheDir = renderCacheDir(projectId);
   const style = await loadStyle(timeline.style);
@@ -72,7 +75,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
   type Placed = { scene: Scene; given: Record<string, unknown>; startFrame: number; endFrame: number; layer: number; behind?: boolean | undefined; whole?: boolean; field?: boolean };
   const scenes: Placed[] = [], pages: [number, number][] = [];
   const addScene = async ({ scene, given, startFrame, endFrame, layer, behind = false, whole = false, field = false }: Placed, around?: Surroundings) => {
-    const props = resolveProps(scene, given), { images, key: imageKey } = await sceneFiles(scene, props, (id) => getMedia(project, id));
+    const props = resolveProps(scene, hideInProps(given, scene.props, timeline.audio.hidden)), { images, key: imageKey } = await sceneFiles(scene, props, (id) => getMedia(project, id));
     const length = endFrame - startFrame, inputFor = sceneInput(style, sceneSize, props, Math.round(length / format.fps * 1000) / 1000, around);
     for (let from = 0; from < length; from += CHUNK_FRAMES) {
       let a = from, b = Math.min(length, from + CHUNK_FRAMES);
@@ -160,14 +163,12 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
   const fixes = asked ? await prepareFixes(project, near, sources, { behind: under.map((x) => ({ start: x.startFrame / format.fps, end: x.endFrame / format.fps })), fine: scale === 1, ...(o.only !== undefined && { at: o.only / format.fps }), signal, report: o.fixing, warnings }) : undefined;
 
   const words = scenes.some((x) => x.scene.usesSpeech) ? outputWords(timeline, transcripts) : [];
-  /** What is said while a scene is up, on whole milliseconds from its start. */
-  const spokenIn = (x: Placed) => { const from = x.startFrame / format.fps, to = x.endFrame / format.fps, at = (t: number) => Math.round((t - from) * 1000) / 1000; return words.filter((w) => w.end > from && w.start < to).map((w) => ({ text: (timeline.captions.corrections[`${w.mediaId}:${w.id}`] ?? w.text).trim(), start: Math.max(0, at(w.start)), end: at(w.end) })); };
   const context: VideoContext = { timeline, width: format.width * scale, height: format.height * scale, fps: rational(format.fps), rate: format.fps, ...(fixes && { fixes }), background: `0x${style.colors.bg.slice(1)}`, sources, faces, layers };
   for (const x of scenes) {
     const face = x.scene.usesFace && shown(x.startFrame, x.endFrame) ? faceBox(context, spans, x.startFrame, x.endFrame) : undefined;
     if (x.behind && x.scene.id === "back-word" && face && face.w > 0.5) warnings.push("The person fills most of the frame, so the word behind them can hardly be read. Use a wider shot, or put the title in front.");
     const captioned = x.layer !== CAPTION_LAYER && pages.some(([a, b]) => a < x.endFrame && b > x.startFrame);
-    const around = x.scene.usesFace || x.scene.usesSpeech || x.whole ? { face: face ?? null, captions: captioned ? captionBand(style, sceneSize, timeline.captions.position) : null, ...(x.scene.usesSpeech && { speech: spokenIn(x) }), ...(x.whole && { whole: true }) } : undefined;
+    const around = x.scene.usesFace || x.scene.usesSpeech || x.whole ? { face: face ?? null, captions: captioned ? captionBand(style, sceneSize, timeline.captions.position) : null, ...(x.scene.usesSpeech && { speech: speechDuring(timeline, words, x.startFrame, x.endFrame) }), ...(x.whole && { whole: true }) } : undefined;
     await addScene(x, around);
   }
   // The backdrop is drawn once as a loop, so it costs the same for a short and a long video, and nothing the next time.
