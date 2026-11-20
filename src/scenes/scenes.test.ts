@@ -10,7 +10,7 @@ process.env.CUTROOM_HOME = dir;
 const { listLibrary, loadFormat, loadScene, loadStyle, resolveProps, sceneFormat, sceneInput } = await import("./index.ts"), { sceneAsset, scenePage } = await import("./page.ts");
 
 /** Text that is one line by nature: names of files and buttons, numbers and their units. */
-const ONE_LINE = new Set(["big-number.prefix", "big-number.suffix", "chapter-card.number", "code-snippet.title", "day-counter.unit", "end-card.slotLabel", "follow-prompt.handle", "follow-prompt.action", "follow-prompt.done", "screenshot-frame.address", "title-pop.kicker"]);
+const ONE_LINE = new Set(["devlog-title.episode", "big-number.prefix", "big-number.suffix", "chapter-card.number", "code-snippet.title", "day-counter.unit", "end-card.slotLabel", "follow-prompt.handle", "follow-prompt.action", "follow-prompt.done", "screenshot-frame.address", "title-pop.kicker"]);
 test("a line break in a text prop starts a new line in every scene", async () => {
   const browser = await chromium.launch(), format = await loadFormat("short"), style = await loadStyle("clean"), wrong: string[] = [];
   let tried = 0;

@@ -1,0 +1,39 @@
+{
+  "id": "devlog-title",
+  "description": "Devlog series title: a DEVLOG tag with the episode number, the game name in large type, and an optional line for what this episode is about. Use it once per devlog, at the start or when the game is first named. Set episode every time; left empty, only the word DEVLOG shows.",
+  "tags": [
+    "title",
+    "devlog",
+    "series"
+  ],
+  "duration": 2.8,
+  "props": {
+    "game": {
+      "type": "text",
+      "default": "Your Game",
+      "description": "Name of the game"
+    },
+    "episode": {
+      "type": "text",
+      "default": "",
+      "description": "Episode number, such as 2. Empty hides it"
+    },
+    "subtitle": {
+      "type": "text",
+      "default": "",
+      "description": "Optional: this episode in two to five words"
+    },
+    "position": {
+      "type": "choice",
+      "default": "auto",
+      "description": "auto keeps clear of the face and the captions",
+      "options": [
+        "auto",
+        "top",
+        "middle",
+        "bottom"
+      ]
+    }
+  },
+  "captions": "show"
+}

@@ -1,0 +1,41 @@
+<style>
+  .card { --side: max(var(--safe-left), var(--safe-right)); position: absolute; left: var(--side); right: var(--side); display: grid; justify-items: center; text-align: center;
+    animation: leave calc(.3s * var(--pace)) calc(var(--duration) - .3s * var(--pace)) var(--ease) both; }
+  .top { top: var(--safe-top); } .middle { top: 50%; translate: 0 -50%; } .bottom { bottom: var(--safe-bottom); }
+  .tag { display: flex; align-items: stretch; margin-bottom: calc(22 * var(--u)); border-radius: var(--radius); overflow: hidden; font: var(--weight-heading) calc(44 * var(--u))/1 var(--font-heading);
+    animation: open calc(.4s * var(--pace)) var(--ease) both; }
+  .word, .episode { padding: calc(16 * var(--u)) calc(26 * var(--u)); }
+  .word { background: #111; color: #fff; letter-spacing: .12em; }
+  .episode { background: var(--color-accent); color: var(--color-onAccent); }
+  .game { width: 100%; margin: 0; font: var(--weight-heading) calc(124 * var(--u))/1.02 var(--font-heading); letter-spacing: -.03em; text-wrap: balance; text-transform: uppercase; color: #fff;
+    -webkit-text-stroke: calc(12 * var(--u)) #111; paint-order: stroke fill; text-shadow: 0 calc(6 * var(--u)) calc(28 * var(--u)) #000a; }
+  .game span { display: inline-block; animation: rise calc(.45s * var(--pace)) calc((.15s + var(--i) * .09s) * var(--pace)) var(--ease) both; }
+  .bar { width: calc(320 * var(--u)); height: calc(12 * var(--u)); margin-top: calc(26 * var(--u)); background: var(--color-accent); animation: draw calc(.45s * var(--pace)) calc(.4s * var(--pace)) var(--ease) both; }
+  .subtitle { margin-top: calc(22 * var(--u)); padding: calc(12 * var(--u)) calc(24 * var(--u)); border-radius: var(--radius); background: #111d; color: #fff; white-space: pre-line; font-size: calc(42 * var(--u)); font-weight: 700; text-wrap: balance;
+    animation: rise calc(.4s * var(--pace)) calc(.55s * var(--pace)) var(--ease) both; }
+  .whole .card { width: calc(var(--w) - var(--safe-left) - var(--safe-right)); }
+  @keyframes open { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+  @keyframes rise { from { opacity: 0; transform: translateY(50%); } }
+  @keyframes draw { from { transform: scaleX(0); } }
+  @keyframes leave { to { opacity: 0; transform: translateY(calc(-40 * var(--u))); } }
+</style>
+<div class="card"><div class="tag"><div class="word">DEVLOG</div><div class="episode"></div></div><h1 class="game"></h1><div class="bar"></div><div class="subtitle"></div></div>
+<script>
+  window.scene = {
+    mount({ props, whole }) {
+      const card = document.querySelector(".card");
+      card.classList.add(props.position === "auto" ? "top" : props.position);
+      const episode = document.querySelector(".episode"), subtitle = document.querySelector(".subtitle"), game = document.querySelector(".game");
+      const number = String(props.episode ?? "").trim().replace(/^#/, "");
+      if (number) episode.textContent = "#" + number; else episode.remove();
+      if (props.subtitle) subtitle.textContent = props.subtitle; else subtitle.remove();
+      cutroom.words(game, props.game).forEach((span, i) => span.style.setProperty("--i", i));
+      if (whole) return cutroom.arrange(card, (room) => { game.style.fontSize = ""; cutroom.fit(game, { height: room * .55 }); }, { most: 2.2 });
+      const height = cutroom.fit(game, { height: innerHeight * .3 }) && game.offsetHeight;
+      if (props.position === "auto") for (const size of [1, .8, .62]) {
+        cutroom.fit(game, { height: height * size });
+        if (cutroom.place(card).clear) break;
+      }
+    },
+  };
+</script>
