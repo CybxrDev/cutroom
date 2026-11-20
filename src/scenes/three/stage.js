@@ -72,7 +72,8 @@ void main(){
 const LOOKS = {
   day: { sky: ["#3f8fe0", "#cfeaff"], ground: "#8b9a7a", sun: ["#fff0d6", 3.3, [-.62, 1, .7]], rim: ["#bfe0ff", 1.6], fill: 1.15, exposure: 1, fog: .010, vignette: .18 },
   warm: { sky: ["#7f9fd6", "#ffe3c4"], ground: "#8f7a72", sun: ["#ffe2bd", 3.2, [-.8, .85, .8]], rim: ["#ffb27d", 2], fill: 1.05, exposure: 1, fog: .014, vignette: .28 },
-  night: { sky: ["#070b1c", "#1f2c57"], ground: "#1a2340", sun: ["#c4d4ff", 2.7, [.6, 1, .8]], rim: ["#5f8cff", 3], fill: .95, exposure: 1.1, fog: .016, vignette: .35 },
+  // The key light is warm even at night: blue light on brown skin only makes it grey. The rim and the sky carry the blue.
+  night: { sky: ["#070b1c", "#1f2c57"], ground: "#1a2340", sun: ["#ffeedd", 3.9, [.6, 1, .8]], rim: ["#5f8cff", 3.4], fill: 1.2, exposure: 1.1, fog: .016, vignette: .35 },
   stage: { sky: ["#07080c", "#10131b"], ground: "#2a2c33", sun: ["#fff1da", 3.9, [-.5, 1.15, .75]], rim: ["#7fa8ff", 2.6], fill: .75, exposure: 1.18, fog: .008, vignette: .3 },
   studio: { sky: ["#ffffff", "#ffffff"], ground: "#ffffff", sun: ["#fff6ea", 2.6, [-.6, 1, .8]], rim: ["#ffffff", 1.6], fill: 1.25, exposure: 1, fog: 0, vignette: .22 },
   neon: { sky: ["#0a0618", "#2b1050"], ground: "#241040", sun: ["#ffd9f5", 2.4, [-.6, .9, .7]], rim: ["#22e0ff", 5], fill: .7, exposure: 1.05, fog: .014, vignette: .35 },

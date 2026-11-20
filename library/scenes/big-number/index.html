@@ -4,12 +4,12 @@
   .card { width: fit-content; max-width: 100%; overflow: hidden; border-radius: var(--radius); background: var(--color-plate, var(--color-surface)); color: var(--color-onPlate, var(--color-text));
     animation: in calc(.34s * var(--pace)) var(--ease) backwards, out var(--out) calc(var(--duration) - var(--out) - .04s) cubic-bezier(.6, 0, .9, .4) forwards; }
   .number { padding: calc(20 * var(--u)) calc(44 * var(--u)) calc(16 * var(--u)); font: var(--weight-heading) calc(236 * var(--u))/1.02 var(--font-heading); letter-spacing: -.03em; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .value { display: inline-block; transform-origin: 0 80%; animation: land calc(.34s * var(--pace)) var(--land) var(--pop) backwards; }
+  .value { display: inline-block; transform-origin: 50% 80%; animation: land calc(.34s * var(--pace)) var(--land) var(--pop) backwards; }
   .label { white-space: pre-line; padding: calc(16 * var(--u)) calc(46 * var(--u)) calc(20 * var(--u)); background: var(--color-accent); color: var(--color-onAccent); font-size: calc(46 * var(--u)); line-height: 1.2; font-weight: max(600, var(--weight-body)); text-wrap: balance;
     animation: label calc(.4s * var(--pace)) calc(.14s * var(--pace)) var(--ease) backwards; }
   @keyframes in { from { clip-path: inset(100% 0 0 0); transform: translateY(calc(50 * var(--u))); } to { clip-path: inset(0); } }
   @keyframes out { to { opacity: 0; transform: translateY(calc(36 * var(--u))); } }
-  @keyframes land { from { transform: scale(1.07); } }
+  @keyframes land { from { transform: scale(1.04); } }
   @keyframes label { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
   /* The whole picture: the number stands inside a dial that fills as it counts. */
   .whole .stage { width: calc(var(--w) - var(--safe-left) - var(--safe-right)); }
@@ -37,7 +37,9 @@
         if (whole) stage.style.width = `${Math.min(innerWidth - safe.left - safe.right, room * .84)}px`;
         for (const el of [number, label]) el.removeAttribute("style");
         // Size for the widest number, then hold that width so the card does not twitch while counting.
-        value.textContent = show(Math.abs(props.from) > Math.abs(props.value) ? props.from : props.value);
+        // Not every font has digits of one width, so the widest digit stands for all of them.
+        const longest = show(Math.abs(props.from) > Math.abs(props.value) ? props.from : props.value), wide = (d) => { value.textContent = longest.replace(/\d/g, d); return value.offsetWidth; };
+        value.textContent = longest.replace(/\d/g, [..."0123456789"].reduce((a, b) => (wide(b) > wide(a) ? b : a)));
         label.style.display = "none";
         cutroom.fit(number, { width: whole ? stage.clientWidth : innerWidth - safe.left - safe.right });
         number.style.width = `${Math.ceil(number.getBoundingClientRect().width)}px`;
