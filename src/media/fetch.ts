@@ -10,13 +10,14 @@ import { getProject, readJson, updateProject, writeJson } from "../core/store.ts
 import { HttpError, download, guardedProxy, parseUrl, publicAddress } from "./net.ts";
 import { hash } from "./preview.ts";
 import { enlargement, findItem, isSound, refOf, shape } from "./search.ts";
+import { incompetechTrack } from "./incompetech.ts";
 import { clean, decodeEntities } from "./text.ts";
-import type { StockResult, Variant } from "./types.ts";
+import type { Item, StockResult, Variant } from "./types.ts";
 import { verifyMedia } from "./verify.ts";
 
 /** The licence record saved beside every downloaded file as <file>.json. */
 export const Sidecar = z.object({
-  source: z.string(), title: z.string(), author: z.string().optional(), license: z.string(), licenseUrl: z.string().optional(), creditRequired: z.boolean(),
+  source: z.string(), title: z.string(), author: z.string().optional(), license: z.string(), licenseUrl: z.string().optional(), creditRequired: z.boolean(), credit: z.string().optional(),
   pageUrl: z.string(), downloadedAt: z.string(), notes: z.array(z.string()).optional(),
 });
 export type Sidecar = z.infer<typeof Sidecar>;
@@ -72,6 +73,8 @@ export function chooseVariants(all: Variant[], target: { width: number; height: 
   return [...usable.filter(covers).sort((a, b) => area(a) - area(b)), ...usable.filter((v) => !covers(v)).sort((a, b) => area(b) - area(a))];
 }
 
+const licenceRecord = (item: Item): Omit<Sidecar, "downloadedAt"> => ({ source: item.source, title: item.title, ...(item.author && { author: item.author }), license: item.license, ...(item.licenseUrl && { licenseUrl: item.licenseUrl }), creditRequired: item.creditRequired, ...(item.credit && { credit: item.credit }), pageUrl: item.pageUrl, ...(item.notes && { notes: item.notes }) });
+
 /** Takes a ref from searchStock, or the result itself. Only the ref is trusted: address and licence come from what the source answered. */
 export async function fetchStock(projectId: string, result: string | Pick<StockResult, "ref">, o: FetchStockOptions = {}): Promise<Fetched> {
   const item = await findItem(typeof result === "string" ? result : result.ref);
@@ -102,7 +105,7 @@ export async function fetchStock(projectId: string, result: string | Pick<StockR
     const large = enlargement(used, target);
     return {
       file, warnings: !heard && large > 1.5 && item.kind !== "meme" && item.kind !== "gif" ? [`Only ${used.width}x${used.height}: it is enlarged ${large.toFixed(1)}x when it fills ${target.width}x${target.height}, and will look soft. Use it smaller, or choose another.`] : [],
-      sidecar: { source: item.source, title: item.title, ...(item.author && { author: item.author }), license: item.license, ...(item.licenseUrl && { licenseUrl: item.licenseUrl }), creditRequired: item.creditRequired, pageUrl: item.pageUrl, ...(item.notes && { notes: item.notes }) },
+      sidecar: licenceRecord(item),
     };
   });
 }
@@ -180,7 +183,9 @@ export async function fetchUrl(projectId: string, raw: string, o: FetchUrlOption
   const url = parseUrl(raw.trim()), ranged = o.start !== undefined || o.end !== undefined;
   const range = ranged ? { start: o.start ?? 0, ...(o.end !== undefined && { end: o.end }) } : undefined;
   if (range && !(Number.isFinite(range.start) && range.start >= 0 && (range.end === undefined || (Number.isFinite(range.end) && range.end > range.start)))) throw new Error("start and end are seconds, and end must be after start.");
-  return adopt(projectId, `${url.href} ${range ? `${range.start}-${range.end ?? ""}` : ""}`, o.role ?? "broll", async (dir) => {
+  // Someone who types the address of a known track gets its licence and credit like someone who searched for it.
+  const track = await incompetechTrack(url, o.signal).catch(() => undefined);
+  return adopt(projectId, track && !range ? refOf(track) : `${track ? `${refOf(track)} ` : ""}${url.href} ${range ? `${range.start}-${range.end ?? ""}` : ""}`, o.role ?? (track ? "music" : "broll"), async (dir) => {
     const unknown = (title: string, source = url.hostname) => ({ source, title: title || "Untitled", license: "unknown", creditRequired: true, pageUrl: url.href, notes: ["Nobody has confirmed that this may be reused. Check with the owner before publishing."] });
     const site = async () => {
       const { file, info } = await fromSite(url.href, dir, range, o.signal), stated = clean(info.license, 100);
@@ -197,6 +202,7 @@ export async function fetchUrl(projectId: string, raw: string, o: FetchUrlOption
       try { return await site(); } catch (s) { throw s instanceof Unsupported ? e : s; }
     }
     if (got.html === undefined) {
+      if (track) return { file: await cut(), warnings: [], sidecar: licenceRecord(track) };
       let name = "";
       try { name = decodeURIComponent(new URL(got.url).pathname.split("/").at(-1) ?? "").replace(/\.\w{2,5}$/, "").replace(/[_-]+/g, " "); } catch { /* badly encoded name */ }
       return { file: await cut(), warnings: [], sidecar: unknown(clean(name)) };

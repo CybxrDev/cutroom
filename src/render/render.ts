@@ -5,7 +5,7 @@ import { faceTrack, getProxy } from "../analyze/index.ts";
 import type { FaceTrack } from "../analyze/types.ts";
 import { FFPROBE, ffmpeg, run } from "../core/ffmpeg.ts";
 import { renderCacheDir } from "../core/paths.ts";
-import type { Timeline, Transcript } from "../core/schema.ts";
+import type { Rect, Timeline, Transcript } from "../core/schema.ts";
 import { Timeline as TimelineSchema } from "../core/schema.ts";
 import { getMedia, getProject, getTranscript } from "../core/store.ts";
 import { clipSpans, outputWords, resolveAnchor } from "../core/time.ts";
@@ -304,7 +304,7 @@ export async function renderTimeline(projectId: string, input: Timeline, outFile
 }
 
 /** One finished frame as a JPEG, without rendering the video. Returns the time actually shown. */
-export async function renderStill(projectId: string, input: Timeline, t: number, o: { outFile?: string; signal?: AbortSignal; faces?: FaceLookup; quality?: "draft" | "final" } = {}): Promise<{ file: string; time: number; warnings: string[] }> {
+export async function renderStill(projectId: string, input: Timeline, t: number, o: { outFile?: string; signal?: AbortSignal; faces?: FaceLookup; quality?: "draft" | "final" } = {}): Promise<{ file: string; time: number; warnings: string[]; /** Heads of characters in the scene that is the picture, largest first, in shares of the frame. */ heads: Rect[] }> {
   const { fps } = input.format, last = clipSpans(input).at(-1)!.endFrame - 1, frame = Math.min(last, Math.max(0, Math.floor(t * fps + 1e-6)));
   const p = await prepare(projectId, input, { ...o, scale: o.quality === "final" ? 1 : draftScale(input.format), only: frame });
   await p.drawGraphics();
@@ -318,5 +318,6 @@ export async function renderStill(projectId: string, input: Timeline, t: number,
     const filter = `${g.filter};[out]trim=start_frame=${whole.from ? frame - whole.startFrame : 0},scale=out_range=pc:out_color_matrix=bt601,format=yuvj420p[still]`;
     await ffmpeg([...g.inputs.map((a) => a.replace(/^LIST(\d+)$/, (_, i) => lists[+i]!)), "-filter_complex", filter, "-map", "[still]", "-frames:v", "1", "-update", "1", "-q:v", "3", out], { signal: o.signal, ...p.cwd });
   } finally { await Promise.all(lists.map((f) => rm(f, { force: true }))); }
-  return { file: out, time: frame / fps, warnings: [...new Set(p.warnings)] };
+  const heads = p.layers.flatMap((l) => l.kind === "scene" && l.layer <= PICTURE_LAYER ? l.captured.heads ?? [] : []);
+  return { file: out, time: frame / fps, warnings: [...new Set(p.warnings)], heads };
 }

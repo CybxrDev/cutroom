@@ -12,9 +12,10 @@ import { sniff, verifyMedia } from "./verify.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "cutroom-net-"));
 const file = (n: string) => join(dir, n);
-let port = 0, hits: string[] = [], headers: http.IncomingHttpHeaders = {};
+let posted = "", port = 0, hits: string[] = [], headers: http.IncomingHttpHeaders = {};
 const server = http.createServer((req, res) => {
   hits.push(req.url!); headers = req.headers;
+  if (req.url === "/form") { posted = `${req.method} `; req.on("data", (b) => { posted += b; }).on("end", () => res.end("{}")); return; }
   const to = (location: string) => res.writeHead(302, { location }).end();
   switch (req.url!.split("?")[0]) {
     case "/ok": return res.writeHead(200, { "content-type": "image/png" }).end("data");
@@ -54,6 +55,13 @@ test("redirects are checked at every step", async () => {
   await assert.rejects(download(`${base}/metadata`, file("x")), /169\.254\.169\.254.*private or local/);
   await assert.rejects(download(`${base}/file`, file("x")), /Only http and https/);
   await assert.rejects(download(`${base}/loop`, file("x")), /too many times/);
+});
+test("a form is sent as a POST, and never passed on to another address", async () => {
+  const form = { client_secret: "S3CRET&x" };
+  await getJson(`http://start.test:${port}/form`, { form });
+  assert.deepEqual([posted, headers["content-type"]], ["POST client_secret=S3CRET%26x", "application/x-www-form-urlencoded"]);
+  hits = []; await assert.rejects(getJson(`http://start.test:${port}/elsewhere`, { form }), (e: Error) => /another address/.test(e.message) && !/S3CRET/.test(e.message));
+  assert.deepEqual(hits, ["/elsewhere"]);
 });
 test("DNS rebinding cannot change the address: the checked answer is the one connected to", async () => {
   let asked = 0;

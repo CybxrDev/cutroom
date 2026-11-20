@@ -11,7 +11,7 @@ export function clean(value: unknown, max = 120): string {
 export const decodeEntities = decode;
 
 const NOISE = new Set("a an the of at in on to for with and or from by my me is it this that some someone something meme memes reaction reactions gif gifs video videos clip clips footage photo photos picture pictures image images stock broll roll b shot template funny".split(" "));
-const words = (s: string) => s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+export const words = (s: string): string[] => s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
 /** The words that say what is wanted, without filler such as "stock footage of". */
 export const terms = (query: string): string[] => {
   const all = [...new Set(words(query))], useful = all.filter((w) => !NOISE.has(w));

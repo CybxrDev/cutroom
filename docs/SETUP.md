@@ -94,10 +94,26 @@ Never point a tunnel or proxy at Cutroom without a token. Cutroom refuses reques
 | `CUTROOM_HOME` | Projects folder. Default `~/Movies/Cutroom` |
 | `CUTROOM_TOKEN` | Bearer token for `cutroom http`, at least 16 characters |
 | `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `GIPHY_API_KEY` | Optional stock sources, in `.env` |
+| `OPENVERSE_CLIENT_ID`, `OPENVERSE_CLIENT_SECRET` | Optional, in `.env`: more searches a day on Openverse, see below |
 
 ## Your own music and sounds
 
-Put files in `library/music` and `library/sounds` in your projects folder. Every project can use them, and the assistant is told to prefer them. It can also search Openverse for free music and sounds; only licences that allow use in videos that earn money are offered, and the credit line comes with the video. Openverse allows few searches a day without an account.
+Put files in `library/music` and `library/sounds` in your projects folder. Every project can use them, and the assistant is told to prefer them. It can also search for free music and sounds, without any key:
+
+- [Incompetech](https://incompetech.com/music/royalty-free/music.html), over 1,400 tracks by Kevin MacLeod under CC BY 4.0, by mood, tempo, style and instrument
+- [Wikimedia Commons](https://commons.wikimedia.org), music and sounds under free licences
+- [Openverse](https://openverse.org), asked only when the others have too little, because it allows about ten searches a day without an account
+
+Only licences that allow use in videos that earn money are offered. The credit line is added to the description when you publish; most tracks require it, so keep it there. Some platforms may still claim music automatically; Incompetech explains [what to do on YouTube](https://incompetech.com/music/royalty-free/youtube-contentid.html).
+
+For more Openverse searches, register for free yourself, with a name for your use, a short description and your email address, then confirm the email:
+
+```sh
+curl -X POST https://api.openverse.org/v1/auth_tokens/register/ -H 'content-type: application/json' \
+  -d '{"name": "a name nobody else has", "description": "searches for my own videos", "email": "you@example.com"}'
+```
+
+Put the `client_id` and `client_secret` from the answer in `.env`. They are shown only once.
 
 ## Ready to post, or on to another editor
 

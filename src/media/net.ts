@@ -34,7 +34,7 @@ export const hooks = {
   /** Lets a test reach its own server at exactly one address and port. */
   allow: (_address: string, _port: number): boolean => false,
   /** Answers API requests from fixtures instead of the network. */
-  json: undefined as undefined | ((url: URL, headers: Record<string, string>) => unknown),
+  json: undefined as undefined | ((url: URL, headers: Record<string, string>, form?: Record<string, string>) => unknown),
 };
 
 const refuse = (host: string) => new Error(`Refused to connect to "${host}": it is a private or local network address. Only public web addresses can be fetched.`);
@@ -68,7 +68,11 @@ export class HttpError extends Error {
     this.status = status; this.retryAfter = retryAfter;
   }
 }
-export type FetchOptions = { headers?: Record<string, string>; timeoutMs?: number; maxBytes?: number; signal?: AbortSignal };
+export type FetchOptions = {
+  headers?: Record<string, string>;
+  /** Sent as a POST. A redirect is then refused, so that what is in it stays with the site it is for. */
+  form?: Record<string, string>;
+  timeoutMs?: number; maxBytes?: number; signal?: AbortSignal };
 type Response = { url: URL; type: string; headers: http.IncomingHttpHeaders; body: http.IncomingMessage };
 
 const MAX_REDIRECTS = 6;
@@ -76,20 +80,23 @@ const tooBig = (max: number) => new Error(`The file is larger than the ${Math.ro
 
 /** Error messages name only the host: query strings may hold API keys. */
 async function open(raw: string, o: FetchOptions, signal: AbortSignal): Promise<Response> {
-  let url = parseUrl(raw), headers = o.headers ?? {};
+  const body = o.form && new URLSearchParams(o.form).toString();
+  let url = parseUrl(raw), headers: Record<string, string> = { ...o.headers, ...(body !== undefined && { "content-type": "application/x-www-form-urlencoded", "content-length": String(Buffer.byteLength(body)) }) };
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const address = await publicAddress(url.hostname, Number(url.port) || (url.protocol === "https:" ? 443 : 80));
     signal.throwIfAborted();
     const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
-      const req = (url.protocol === "https:" ? https : http).get(url, {
-        agent: false, signal, lookup: pinned(address), headers: { "user-agent": USER_AGENT, accept: "*/*", ...headers },
+      const req = (url.protocol === "https:" ? https : http).request(url, {
+        method: body === undefined ? "GET" : "POST", agent: false, signal, lookup: pinned(address), headers: { "user-agent": USER_AGENT, accept: "*/*", ...headers },
       }, resolve);
       req.on("error", reject);
+      req.end(body);
     }).catch((e: Error) => { throw signal.aborted ? e : new Error(`Could not reach ${url.hostname}: ${(e as NodeJS.ErrnoException).code ?? e.message}.`); });
     res.on("error", () => {});
     const status = res.statusCode ?? 0;
     if (status >= 300 && status < 400 && res.headers.location) {
       res.destroy();
+      if (body !== undefined) throw new Error(`${url.hostname} sent the request on to another address, which is refused.`);
       const next = parseUrl(res.headers.location, url.href);
       if (next.origin !== url.origin) headers = {}; // credentials stay with the site they are for
       url = next;
@@ -127,7 +134,7 @@ async function readText(res: Response, max: number, truncate = false): Promise<s
 
 export const getJson = async (url: string, o: FetchOptions = {}): Promise<{ data: unknown; headers: http.IncomingHttpHeaders }> =>
   timed(o, 12_000, parseUrl(url).hostname, async (signal) => {
-    if (hooks.json) return { data: await hooks.json(new URL(url), o.headers ?? {}), headers: {} };
+    if (hooks.json) return { data: await hooks.json(new URL(url), o.headers ?? {}, o.form), headers: {} };
     const res = await open(url, o, signal), text = await readText(res, o.maxBytes ?? 8e6);
     try { return { data: JSON.parse(text) as unknown, headers: res.headers }; } catch { throw new Error(`${res.url.hostname} sent an answer that is not JSON.`); }
   });

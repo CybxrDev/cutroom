@@ -61,7 +61,9 @@ const CHECKS: [string, () => Promise<Omit<Check, "name">>][] = [
   ["yt-dlp", async () => { try { return { state: "ok", detail: (await version("yt-dlp", ["--version"])).trim() }; } catch { return { state: "optional", detail: "not installed: links to video sites will not work", fix: "brew install yt-dlp" }; } }],
   ["Stock media keys", async () => {
     const off = ["PEXELS_API_KEY", "PIXABAY_API_KEY", "GIPHY_API_KEY"].filter((k) => !process.env[k]);
-    return off.length ? { state: "optional", detail: `${off.join(", ")} not set: fewer stock videos and GIFs`, fix: `Get free keys and put them in ${join(REPO, ".env")}` } : { state: "ok", detail: "all set" };
+    // One without the other does nothing, which is easy to miss.
+    const id = !!process.env.OPENVERSE_CLIENT_ID, secret = !!process.env.OPENVERSE_CLIENT_SECRET, more = id && secret ? "" : id || secret ? `${id ? "OPENVERSE_CLIENT_SECRET" : "OPENVERSE_CLIENT_ID"} is missing, so Openverse is searched without an account` : "OPENVERSE_CLIENT_ID and OPENVERSE_CLIENT_SECRET not set: about ten Openverse searches a day";
+    return off.length || more ? { state: "optional", detail: [off.length && `${off.join(", ")} not set: fewer stock videos and GIFs`, more].filter(Boolean).join("; "), fix: `Get free keys and put them in ${join(REPO, ".env")}` } : { state: "ok", detail: "all set" };
   }],
 ];
 export const doctor = (): Promise<Check[]> => Promise.all(CHECKS.map(async ([name, check]) => ({ name, ...await check().catch((e): Omit<Check, "name"> => ({ state: "problem", detail: first(e) })) })));

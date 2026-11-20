@@ -26,7 +26,7 @@ export async function credits(projectId: string, t: Timeline): Promise<Credits> 
     const open = /^(CC|GFDL)/i.test(a.license) && a.creditRequired, link = open ? side?.licenseUrl : undefined;
     const credit: Credit = {
       mediaId: m.id, license: a.license, ...(a.url && { url: a.url }),
-      text: `"${side?.title ?? m.name}"${a.author ? ` by ${a.author}` : ""}, ${a.source === "giphy" ? "Powered by GIPHY" : a.source}${a.url ? ` (${a.url})` : ""}, ${a.license === "unknown" ? "licence unknown" : a.license}${link ? ` (${link})` : ""}${open ? ", edited" : ""}`,
+      text: side?.credit ?? `"${side?.title ?? m.name}"${a.author ? ` by ${a.author}` : ""}, ${a.source === "giphy" ? "Powered by GIPHY" : a.source}${a.url ? ` (${a.url})` : ""}, ${a.license === "unknown" ? "licence unknown" : a.license}${link ? ` (${link})` : ""}${open ? ", edited" : ""}`,
     };
     (/^(unknown|not licensed)/i.test(a.license) ? out.unlicensed : a.creditRequired ? out.required : out.optional).push(credit);
   }

@@ -9,7 +9,7 @@ import type { Transcript } from "../core/schema.ts";
 import { createOutput, getTranscript } from "../core/store.ts";
 import { clipSpans, outputDuration } from "../core/time.ts";
 import { flashBeep, project as makeProject, transcript as saveWords } from "../render/fixtures.ts";
-import { renderTimeline } from "../render/index.ts";
+import { renderStill, renderTimeline } from "../render/index.ts";
 import { chapterText, chapters } from "./chapters.ts";
 import { frameLength, seconds, write } from "./fcpxml.ts";
 import { Folder, safeName } from "./files.ts";
@@ -17,7 +17,7 @@ import { handoff, timecodeFrames } from "./handoff.ts";
 import { publish } from "./index.ts";
 import { all, difference, frame, parse, sec, timeline, videoFrame } from "./play.ts";
 import { subtitleCues, toSrt, toVtt } from "./subtitles.ts";
-import { MAX_BYTES } from "./thumbnails.ts";
+import { MAX_BYTES, editFrame } from "./thumbnails.ts";
 
 const scratch = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "cutroom-publish-"));
 const footage = join(scratch, "Ünïcode vidéo 日本 #1 & 100%"), noFaces = async (_: string, mediaId: string) => ({ mediaId, step: 0.2, samples: [], cuts: [] });
@@ -219,4 +219,20 @@ test("publish makes one folder with everything, twice without harm", async () =>
   assert.deepEqual((await readdir(one.dir)).filter((f) => /srt|vtt/.test(f)).sort(), ["My first video.en.vtt", "New name.en.srt", "New name.en.vtt"]);
   await assert.rejects(publish(id, outputId, version, { faces: noFaces, thumbnails: [{ frame: "nope", text: "x" }] }), /Known media/);
   await assert.rejects(publish(id, outputId, version, { faces: noFaces, thumbnails: [{ frame: "../x", text: "x" }] }), /does not name a frame/);
+});
+
+test("a video made only of scenes offers its own frames, without captions, and takes them back at full size", async () => {
+  const voice = join(footage, "erzählt.wav"); await ffmpeg(["-f", "lavfi", "-i", "sine=300:d=4", voice]);
+  const id = await makeProject("Scenes only", { m1: { path: voice, kind: "audio", duration: 4 } }); await saveWords(id, "m1", [["Nobody", 0.2, 0.6], ["came.", 0.7, 3.6]]);
+  const scene = (id: string, at: number, props: object) => ({ id, type: "scene", scene: "character-scene", at: { t: at }, duration: 2, layer: 0, props: { shot: "medium", talk: false, ...props } });
+  const t = Timeline.parse({ schema: 1, format: { width: 1080, height: 1920, fps: 30 }, captions: { enabled: true, position: "middle" }, main: [{ id: "c1", mediaId: "m1", in: 0, out: 4 }], overlays: [scene("o1", 0, { set: "studio" }), scene("o2", 2, { set: "island", character: "zoe" }), { id: "o3", type: "scene", scene: "hook-blocks", at: { t: 0 }, duration: 4, layer: 3, props: { text: "Laid over" } }] }), { outputId, version } = await createOutput(id, "Scenes", t, "");
+  const one = await publish(id, outputId, version, { faces: noFaces }), at = one.candidates.map((c) => c.t);
+  assert.ok(one.look.candidates && at.length >= 4 && at.some((x) => x < 2) && at.some((x) => x > 2), `${at}`); assert.ok(one.candidates.every((c) => /^edit@[\d.]+$/.test(c.ref) && c.face && c.face.h > 0.1 && !c.picture));
+  // The same as an edit that never had captions or a title over the scenes.
+  const clean = join(scratch, "clean.jpg"), given = join(scratch, "given.jpg"), px = async (f: string) => (await run(FFMPEG, ["-v", "error", "-i", f, "-vf", "scale=54:96,format=gray", "-f", "rawvideo", "-"])).stdout;
+  await renderStill(id, { ...t, captions: { ...t.captions, enabled: false }, overlays: t.overlays.slice(0, 2) }, at[0]!, { outFile: clean, quality: "final" }); const face = await editFrame(id, t, at[0]!, given);
+  const [a, b] = [await px(clean), await px(given)]; assert.ok(a.every((v, i) => Math.abs(v - b[i]!) < 4)); assert.ok(face);
+  const size = await run(FFPROBE, ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", given]); assert.equal(String(size.stdout).trim(), "1080,1920");
+  const two = await publish(id, outputId, version, { faces: noFaces, thumbnails: [{ frame: one.candidates[0]!.ref, text: "Nobody came", design: "giant" }] }); assert.deepEqual([two.made.length, two.made[0]!.width, two.made[0]!.height], [1, 1080, 1920]);
+  await assert.rejects(publish(id, outputId, version, { faces: noFaces, thumbnails: [{ frame: "edit@9", text: "x" }] }), /only 4\.0s/);
 });

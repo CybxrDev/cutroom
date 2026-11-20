@@ -5,13 +5,14 @@ import { lstat, mkdir, open, readFile, rename, rm, utimes, writeFile } from "nod
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { home } from "../core/paths.ts";
+import { Rect } from "../core/schema.ts";
 import { RUNTIME_SOURCE, hashOf, sceneAsset, scenePage } from "../scenes/index.ts";
 import type { Scene, SceneInput, Style } from "../scenes/index.ts";
 
 /** Local frames [from, to) of one scene instance. */
 export type CaptureRequest = { scene: Scene; style: Style; input: SceneInput; images: Record<string, string>; imageKey: string; scale: number; from: number; to: number; /** A backdrop: every frame differs and fills the picture. */ loop?: boolean };
 /** runs: consecutive frames sharing one picture; file is undefined when nothing is visible. Position and size are output pixels. */
-export type Captured = { dir: string; x: number; y: number; w: number; h: number; runs: { file?: string; frames: number }[]; warnings: Warning[] };
+export type Captured = { dir: string; x: number; y: number; w: number; h: number; runs: { file?: string; frames: number }[]; warnings: Warning[]; /** Where the characters of a 3D scene have their heads, in shares of the frame, largest first. Known for single frames only. */ heads?: Rect[] | undefined };
 
 type Warning = "frame" | "image";
 /** Names given to captured pictures. */
@@ -23,6 +24,7 @@ const Manifest = z.object({
   x: pixels, y: pixels, w: pixels.gt(0), h: pixels.gt(0),
   runs: z.array(z.object({ file: z.string().regex(PICTURE).optional(), frames: z.number().int().min(1).max(100_000) })).max(1000),
   warnings: z.array(z.enum(["frame", "image"])).max(2),
+  heads: z.array(Rect).max(20).optional(),
 });
 /** True for a real file, not a link, that carries the signature of its type at `at`. */
 export async function startsWith(file: string, signature: string, at = 0): Promise<boolean> {
@@ -133,6 +135,11 @@ async function shoot(page: Page, cdp: CDPSession, t: number, clip: { x: number; 
   return Buffer.from((await cdp.send("Page.captureScreenshot", { ...(opaque ? JPEG : { format: "png" }), optimizeForSpeed: true, clip })).data, "base64");
 }
 
+const Heads = z.array(z.object({ l: z.number(), r: z.number(), t: z.number(), b: z.number(), behind: z.boolean() })).max(20);
+/** Only heads that are whole in the picture. */
+const headsIn = (said: unknown): Rect[] => (Heads.safeParse(said).data ?? []).filter((h) => !h.behind && h.l >= 0 && h.t >= 0 && h.r <= 1 && h.b <= 1 && h.r - h.l > 0.03 && h.b > h.t)
+  .map((h) => ({ x: h.l, y: h.t, w: h.r - h.l, h: h.b - h.t })).sort((a, b) => b.w * b.h - a.w * a.h);
+
 async function captureOne(browser: Browser, r: CaptureRequest, dir: string, onFrame: () => void): Promise<Captured> {
   const { page, cdp, name, close } = await openScene(browser, r);
   try {
@@ -158,7 +165,8 @@ async function captureOne(browser: Browser, r: CaptureRequest, dir: string, onFr
       if (i === last) runs.at(-1)!.frames++; else runs.push({ file: files[i], frames: 1 });
       last = i;
     }
-    return { dir, x: x * r.scale, y: y * r.scale, w: w * r.scale, h: h * r.scale, runs, warnings: scan.warnings };
+    const heads = r.scene.stage && r.to - r.from === 1 ? await withTimeout(page.evaluate((at) => (window as any).stageReport?.(at)?.heads, r.from / fps), name).then(headsIn, () => []) : [];
+    return { ...(heads.length && { heads }), dir, x: x * r.scale, y: y * r.scale, w: w * r.scale, h: h * r.scale, runs, warnings: scan.warnings };
   } finally { await close().catch(() => {}); }
 }
 
@@ -168,7 +176,7 @@ export async function captureAll(requests: CaptureRequest[], cacheDir: string, o
   const total = requests.reduce((n, r) => n + r.to - r.from, 0) || 1;
   let done = 0, drawn = 0;
   for (const [index, r] of requests.entries()) {
-    const dir = join(r.loop ? backdropCache() : cacheDir, hashOf(RUNTIME_SOURCE, r.scene.hash, JSON.stringify(r.input), r.imageKey, `${r.scale} ${r.from} ${r.to}`));
+    const dir = join(r.loop ? backdropCache() : cacheDir, hashOf(RUNTIME_SOURCE, r.scene.hash, JSON.stringify(r.input), r.imageKey, `${r.scale} ${r.from} ${r.to}`, r.scene.stage && r.to - r.from === 1 ? "heads" : ""));
     const saved = await readCaptured(dir, r.to - r.from);
     if (saved) { captured[index] = saved; const now = new Date(); await utimes(dir, now, now); done += r.to - r.from; } else todo.push({ index, r, dir });
   }

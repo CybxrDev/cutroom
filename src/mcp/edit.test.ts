@@ -327,3 +327,14 @@ test("a voice with nothing to see gets a guide for scenes", async () => {
   assert.deepEqual([(await guideFor({ ...voice, title: "Robux" }))?.id, (await guideFor({ ...voice, title: "How servers work" }))?.id, (await guideFor({ ...voice, title: "Robux" }, true))?.id], ["story-short", "3d-explainer", "3d-explainer"]);
   assert.equal((await guideFor({ ...voice, title: "Robux" }))?.style, "story-short");
 });
+test("a bare word id is enough when only one recording of the edit can mean it", async () => {
+  const short = { ...speech("m7"), mediaId: "m7" }; short.words = short.words.slice(0, 8); short.phrases = short.phrases.slice(0, 1);
+  const project = testProject(), two = { project: { ...project, media: [...project.media, { ...project.media.find((m) => m.id === "m1")!, id: "m7" }] }, transcripts: new Map([["m1", speech("m1")], ["m7", short]]) };
+  const build = async (clips: ClipForm[], ...ops: Operation[]) => { const e = new Editor(two, blank, undefined, { punch_cuts: false }); e.insertClips(0, clips); const t = e.finish(), r = new Editor(two, t, undefined, { punch_cuts: false }, t); for (const op of ops) await r.apply(op); return r.finish(); };
+  const fix = (id: string): Operation => ({ op: "set", set: { captions: { fix: { [id]: "Fixed" } } } });
+  // m7 has no w38. Both have w5, but only m1 says it here. When both do, the question stays.
+  assert.deepEqual((await build([{ from: "m1:p4", to: "m1:p5" }, { from: "m7:w0", to: "m7:w2" }], fix("w38"))).captions.corrections, { "m1:w38": "Fixed" });
+  assert.deepEqual((await build([{ from: "m1:w5", to: "m1:w6" }, { from: "m7:w0", to: "m7:w2" }], fix("w5"))).captions.corrections, { "m1:w5": "Fixed" });
+  await assert.rejects(build([{ from: "m1:w0", to: "m1:w2" }, { from: "m7:w0", to: "m7:w2" }], fix("w1")), /Which media is "w1" in/);
+  assert.equal((await build([{ from: "m1:w5", to: "m1:w6" }, { from: "m7:w0", to: "m7:w2" }], { op: "add", sfx: [{ sound: "ding", at: "w6" }] })).audio.sfx.length, 1);
+});

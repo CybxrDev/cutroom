@@ -4,7 +4,7 @@ import { z } from "zod";
 import { readJson, writeJson } from "../core/store.ts";
 import { HttpError } from "./net.ts";
 import { cacheDir, hash, inPairs, loadPreview } from "./preview.ts";
-import { SOURCES } from "./sources.ts";
+import { SOURCES, openverseKeys } from "./sources.ts";
 import type { SourceQuery } from "./sources.ts";
 import { coverage, terms } from "./text.ts";
 import type { Item, Orientation, SearchOptions, SearchResponse, SourceName, StockKind, StockResult } from "./types.ts";
@@ -39,9 +39,9 @@ const TARGETS = { portrait: { width: 1080, height: 1920 }, landscape: { width: 1
 export const enlargement = (i: { width: number; height: number }, t: { width: number; height: number }) => Math.max(t.width / i.width, t.height / i.height);
 
 function score(i: Item, index: number, wanted: string[], orientation?: Orientation) {
-  const title = coverage(wanted, i.title), all = coverage(wanted, `${i.title} ${i.tags}`);
+  const title = coverage(wanted, i.title), all = i.fit ?? coverage(wanted, `${i.title} ${i.tags}`);
   // Nobody sees it, and moods are often named only in text the source keeps to itself, so its own order counts most.
-  if (isSound(i.kind)) return 0.5 / (1 + index / 10) + 0.2 * all + 0.1 * title - (i.creditRequired ? 0.05 : 0) - (/\bSA\b/.test(i.license) ? 0.1 : 0);
+  if (isSound(i.kind)) return 0.5 / (1 + index / 10) + 0.2 * all + 0.1 * title + 0.15 * (i.quality ?? 0) - ((i.duration ?? 0) > 600 ? 0.2 : 0) - (i.creditRequired ? 0.05 : 0) - (/\bSA\b/.test(i.license) ? 0.1 : 0);
   // These two match any mention anywhere in a file's page, so unrelated results are common.
   if ((i.source === "wikimedia" || i.source === "openverse") && all < 1 && (title === 0 || all < 0.5)) return undefined;
   const target = TARGETS[orientation ?? shape(i.width, i.height)], ratio = i.width / i.height;
@@ -54,21 +54,26 @@ function score(i: Item, index: number, wanted: string[], orientation?: Orientati
 const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}]+/gu, " ").trim();
 /** Best first, without the same picture twice or one author's series filling the list, and with every requested kind represented. */
 export function rank(lists: Item[][], query: string, o: Pick<SearchOptions, "orientation" | "minDuration"> & { limit: number }): StockResult[] {
-  const wanted = terms(query);
-  const scored = lists.flatMap((list) => list.map((item, i) => ({ item, s: score(item, i, wanted, o.orientation) })))
+  const wanted = terms(query), original = lists.some((l) => l.some((i) => i.source === "incompetech"));
+  // Copies of his tracks elsewhere lack the mood, the tempo and his wording of the credit.
+  const copy = (i: Item) => original && i.source !== "incompetech" && isSound(i.kind) && /kevin macleod|incompetech/i.test(`${i.author} ${i.title} ${i.tags}`);
+  const scored = lists.flatMap((list) => list.filter((i) => !copy(i)).map((item, i) => ({ item, s: score(item, i, wanted, o.orientation) })))
     .filter((x): x is { item: Item; s: number } => x.s !== undefined && (!["video", "music"].includes(x.item.kind) || (x.item.duration ?? 0) >= (o.minDuration ?? 0)))
     .sort((a, b) => b.s - a.s);
-  const seen = new Set<string>(), authors = new Map<string, number>(), byKind = new Map<StockKind, Item[]>();
+  const seen = new Set<string>(), authors = new Map<string, number>(), byKind = new Map<StockKind, Item[]>(), more: Item[] = [];
   for (const { item } of scored) {
-    const by = item.author ? plain(item.author) : "", keys = [refOf(item), item.pageUrl.toLowerCase().replace(/^https?:|\/$/g, ""), `${plain(item.title)}|${by || `${item.width}x${item.height}`}`];
-    if (keys.some((k) => seen.has(k)) || (by && (authors.get(by) ?? 0) >= 3)) continue;
+    const by = item.author ? plain(item.author) : "", keys = [refOf(item), item.pageUrl.toLowerCase().replace(/^https?:|\/$/g, ""), `${isSound(item.kind) ? item.title.toLowerCase().replace(/ *\(isrc \w+\)/, "") : plain(item.title)}|${by || `${item.width}x${item.height}`}`];
+    if (keys.some((k) => seen.has(k))) continue;
+    if ((by && (authors.get(by) ?? 0) >= (item.source === "incompetech" ? Math.max(5, Math.ceil(o.limit * 0.6)) : 3))) { if (item.source === "incompetech") more.push(item); continue; }
     keys.forEach((k) => seen.add(k));
     if (by) authors.set(by, (authors.get(by) ?? 0) + 1);
     byKind.set(item.kind, [...(byKind.get(item.kind) ?? []), item]);
   }
+  // One composer may fill the list when nobody else has enough.
+  if (more.length) byKind.set("music", [...byKind.get("music") ?? [], ...more]);
   const queues = [...byKind.values()], out: Item[] = [];
   while (out.length < o.limit && queues.some((q) => q.length)) for (const q of queues) { const next = q.shift(); if (next && out.length < o.limit) out.push(next); }
-  return out.map(({ variants: _v, tags: _t, quality: _q, ...item }) => {
+  return out.map(({ variants: _v, tags: _t, quality: _q, fit: _f, ...item }) => {
     if (isSound(item.kind)) return { ref: refOf(item), ...item, fits: true };
     const large = Math.max(1, enlargement(item, TARGETS[o.orientation ?? shape(item.width, item.height)]));
     const notes = [...(item.notes ?? []), ...((item.kind === "image" || item.kind === "video") && large > 1.5 ? [`Low resolution: enlarged ${large.toFixed(1)}x to fill a 1080p frame.`] : [])];
@@ -79,9 +84,11 @@ export function rank(lists: Item[][], query: string, o: Pick<SearchOptions, "ori
 /** Sources that asked us to wait, and our own count against Wikimedia's limit of 10 requests a minute (two per search). */
 const waitUntil = new Map<SourceName, number>();
 let commonsCalls: number[] = [];
+/** For tests only: not exported from the module index. */
+export const forgetLimits = () => { waitUntil.clear(); commonsCalls = []; };
 
 async function ask(name: SourceName, q: SourceQuery, key: string) {
-  const s = SOURCES[name], id = `q-${hash(JSON.stringify([name, q.kind, terms(q.query), q.orientation]))}`;
+  const s = SOURCES[name], id = `q-${hash(JSON.stringify([name, q.kind, terms(q.query), q.orientation, ...(name === "incompetech" ? [q.minDuration] : [])]))}`;
   const known = s.cache ? await fresh(id) : undefined;
   if (known) return { items: known };
   const now = Date.now(), wait = (waitUntil.get(name) ?? 0) - now;
@@ -109,7 +116,7 @@ export async function searchStock(o: SearchOptions): Promise<SearchResponse> {
   if (!names.length) throw new Error(`None of the chosen sources has ${kinds.join(" or ")} results. Leave out "sources" to use all of them.`);
   const off = names.flatMap((source) => { const env = SOURCES[source].env; return env && !process.env[env] ? [{ source, reason: `Set ${env} to use it.` }] : []; });
   const warnings: string[] = [];
-  const calls = names.filter((n) => !off.some((x) => x.source === n)).flatMap((name) => SOURCES[name].kinds.filter((k) => kinds.includes(k)).map(async (kind) => {
+  const from = (name: SourceName, wanted: StockKind[]) => SOURCES[name].kinds.filter((k) => wanted.includes(k)).map(async (kind) => {
     const key = process.env[SOURCES[name].env ?? ""] ?? "", signal = o.signal ? AbortSignal.any([o.signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000);
     try {
       const { items, warning } = await ask(name, { query, kind, orientation: o.orientation, minDuration: o.minDuration, signal }, key) as { items: Item[]; warning?: string };
@@ -117,12 +124,19 @@ export async function searchStock(o: SearchOptions): Promise<SearchResponse> {
       return items;
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e);
-      warnings.push(`${name} gave no ${kind} results: ${key ? text.replaceAll(key, "[key]") : text}`);
+      const spent = name === "openverse" && !openverseKeys() && (e instanceof HttpError ? e.status === 429 : /asked for a pause/.test(text));
+      warnings.push(`${name} gave no ${kind} results: ${key ? text.replaceAll(key, "[key]") : text}${spent ? " Without an account it allows few searches a day; free keys raise that (docs/SETUP.md)." : ""}`);
       return [];
     }
-  }));
+  });
   // In the order asked, not the order answered: equal results keep their places from one search to the next.
-  const lists = await Promise.all(calls);
+  const on = names.filter((n) => !off.some((x) => x.source === n)), first = on.length > 1 ? on.filter((n) => n !== "openverse") : on;
+  const lists = await Promise.all(first.flatMap((n) => from(n, kinds)));
+  // Openverse allows few searches a day, so it is asked only for kinds the others have too little of.
+  if (first.length < on.length) {
+    const enough = Math.min(limit, Math.max(5, Math.ceil(limit / 2))), usable = (kind: StockKind) => rank([...lists.map((l) => l.filter((i) => i.kind === kind))], query, { orientation: o.orientation, minDuration: o.minDuration, limit }).filter((r) => r.fits).length;
+    lists.push(...await Promise.all(from("openverse", kinds.filter((k) => usable(k) < enough))));
+  }
   o.signal?.throwIfAborted();
   let results = rank(lists, query, { orientation: o.orientation, minDuration: o.minDuration, limit });
   const items = new Map(lists.flat().map((i) => [refOf(i), i]));

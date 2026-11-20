@@ -98,11 +98,11 @@ export async function publish(projectId: string, outputId: string, version: numb
       await contact(made.map((m) => m.file), made.map((m, i) => `${i + 1} ${m.design}`), look.thumbnails, upright, o.signal);
     } else if (o.candidates !== false) {
       report(0.1, "Looking for thumbnail frames");
-      found = await candidates(projectId, t, transcripts, stop);
-      const pictures = found.map((_, i) => join(scratch, `${i}.png`));
-      for (const [i, c] of found.entries()) await sourceFrame(getMedia(project, c.mediaId), c.t, pictures[i]!, o.signal);
-      if (found.length) { look.candidates = join(scratch, "candidates.jpg"); await contact(pictures, found.map((c, i) => `${i + 1}  ${c.ref}`), look.candidates, found.every((c) => { const m = getMedia(project, c.mediaId); return (m.height ?? 0) > (m.width ?? 1); }), o.signal); await Promise.all(pictures.map((p) => rm(p, { force: true }))); }
-      else warnings.push("No frames for a thumbnail: the edit shows no footage.");
+      found = await candidates(projectId, t, transcripts, { ...stop, dir: scratch });
+      const pictures = found.map((c, i) => c.picture ?? join(scratch, `${i}.png`));
+      for (const [i, c] of found.entries()) if (!c.picture) await sourceFrame(getMedia(project, c.mediaId), c.t, pictures[i]!, o.signal);
+      if (found.length) { look.candidates = join(scratch, "candidates.jpg"); await contact(pictures, found.map((c, i) => `${i + 1}  ${c.ref}`), look.candidates, found.every((c) => { if (c.picture) return upright; const m = getMedia(project, c.mediaId); return (m.height ?? 0) > (m.width ?? 1); }), o.signal); await Promise.all(pictures.map((p) => rm(p, { force: true }))); }
+      else warnings.push("No frames for a thumbnail: the edit shows no footage and no scene that fills the picture.");
     }
     if (o.editor) {
       const notes = await getNotes(projectId, outputId, version), dir = await folder.folder("editor");
@@ -118,6 +118,7 @@ export async function publish(projectId: string, outputId: string, version: numb
     done = true;
   } finally { if (!done || !Object.keys(look).length) await rm(scratch, { recursive: true, force: true }); else await rm(join(scratch, "drawn"), { recursive: true, force: true }); }
   const spokenList = spokenWords(t, transcripts, voices), info = t.format.id ? await loadFormat(t.format.id).catch(() => undefined) : undefined;
+  for (const c of found) delete c.picture;
   report(1, "Done");
   return { dir: folder.dir, files, look, candidates: found, made, lost, warnings: [...new Set(warnings)], facts: { title, seconds, width: t.format.width, height: t.format.height, ...(info && { format: info.id }), ...(language && { language }), words: spokenList.length, spoken: spokenList.map((w) => w.text).join(" "), chapters: ch.chapters, credits: credit, descriptionLength: [...safe].length } };
 }

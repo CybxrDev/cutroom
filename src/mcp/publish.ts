@@ -29,7 +29,7 @@ const Said = z.object({ title: z.string().optional(), description: z.string().op
 export async function startPublish(project: Project, target: RenderTarget, form: PublishForm): Promise<Job> {
   const { projectId, outputId, version } = target, timeline = await getTimeline(projectId, outputId, version);
   // A mistake here should not cost the caller a render first.
-  for (const f of form.thumbnails ?? []) checkThumbnail(f, (id) => getMedia(project, id));
+  for (const f of form.thumbnails ?? []) checkThumbnail(f, timeline, (id) => getMedia(project, id));
   return heavy("publish", `Publish folder of ${outputId} v${version}`, async (c) => {
     const memory = join(outputDir(projectId, outputId), `${versionName(version)}.publish.json`), before = await readJson(memory, Said).catch(() => undefined) ?? {}, { thumbnails, editor, ...words } = form;
     const said = { ...before, ...Object.fromEntries(Object.entries(words).filter(([, v]) => v !== undefined)) } as z.infer<typeof Said>, notes: string[] = [];

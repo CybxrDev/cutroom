@@ -470,7 +470,7 @@ export class Editor {
       });
     }
     const start = this.point(String(op.from), base.t.main), stop = op.to === undefined ? undefined : this.point(String(op.to), base.t.main);
-    const x = findWords(this.ctx, start.ref, start.media ?? this.onlyVoice()), y = stop ? findWords(this.ctx, stop.ref, x.mediaId) : x;
+    const x = findWords(this.ctx, start.ref, start.media ?? this.speakerOf(start.ref)), y = stop ? findWords(this.ctx, stop.ref, x.mediaId) : x;
     if (y.mediaId !== x.mediaId) fail(`"${op.from}" is in ${x.mediaId} and "${op.to}" in ${y.mediaId}. Use one cut for each.`);
     if (y.last < x.first) fail(`"${op.to}" comes before "${op.from}" in the recording.`);
     const order = new Map(x.words.slice(x.first, y.last + 1).map((w, i) => [w.id, i])), runs: OutputWord[][] = [], seen = new Set<string>();
@@ -500,6 +500,18 @@ export class Editor {
     if (!m) return { ref };
     const c = clips.find((x) => x.id === m[1] || group(x.id) === m[1]) ?? fail(`There is no clip "${m[1]}". Clips: ${[...new Set(clips.map((x) => group(x.id)))].join(", ")}.`);
     return { ref: m[2]!, clip: m[1]!, media: voiceOf(c).mediaId };
+  }
+  /** The media that a bare word or phrase id must mean: the only voice of this edit that has such an id, or the only one that says it here. */
+  private speakerOf(ref: string) {
+    const only = this.onlyVoice(), id = /^[pw]\d+$/.exec(ref.trim())?.[0];
+    if (only || !id) return only;
+    const said = new Map([...new Set(this.items.map((x) => this.voice(x.clip).mediaId))].flatMap((m) => {
+      const t = this.ctx.transcripts.get(m), found = id[0] === "p" ? t?.phrases.find((p) => p.id === id)?.wordIds : t?.words.some((w) => w.id === id) ? [id] : undefined;
+      return found ? [[m, new Set(found)] as const] : [];
+    }));
+    if (said.size === 1) return [...said.keys()][0];
+    const heard = new Set(this.now().words.filter((w) => said.get(w.mediaId)?.has(w.id)).map((w) => w.mediaId));
+    return heard.size === 1 ? [...heard][0] : undefined;
   }
   private onlyVoice() { const v = new Set(this.items.map((x) => this.voice(x.clip).mediaId)); return v.size === 1 ? [...v][0] : undefined; }
 
@@ -648,7 +660,7 @@ export class Editor {
     };
     const spelled = new Set<string>();
     for (const ref of f.words) {
-      if (/^(?:[\w-]+:)?[pw]\d+$/.test(ref)) { const w = findWords(this.ctx, ref, this.onlyVoice()); for (const x of w.words.slice(w.first, w.last + 1)) { put(w.mediaId, x); if (ref.includes("w")) spelled.add(plain(x.text)); } continue; }
+      if (/^(?:[\w-]+:)?[pw]\d+$/.test(ref)) { const w = findWords(this.ctx, ref, this.speakerOf(ref)); for (const x of w.words.slice(w.first, w.last + 1)) { put(w.mediaId, x); if (ref.includes("w")) spelled.add(plain(x.text)); } continue; }
       const parts = ref.split(/\s+/).map(plain).filter(Boolean);
       let hits = 0;
       for (const t of all) t.words.forEach((_, i) => { if (parts.length && parts.every((p, k) => plain(t.words[i + k]?.text ?? "") === p)) { hits++; parts.forEach((_, k) => put(t.mediaId, t.words[i + k]!)); } });
@@ -764,7 +776,7 @@ export class Editor {
       fail(`"${f.preset}" is not a caption preset. Presets: ${presets.join(", ")}. To turn captions off: enabled: false.`);
     }
     Object.assign(c, pick({ enabled: f.enabled, preset: f.preset, position: f.position, maxWords: f.max_words, hideFillers: f.hide_fillers }));
-    const qualify = (ref: string) => { const w = findWords(this.ctx, ref, this.onlyVoice()); return w.words.slice(w.first, w.last + 1).map((x) => `${w.mediaId}:${x.id}`); };
+    const qualify = (ref: string) => { const w = findWords(this.ctx, ref, this.speakerOf(ref)); return w.words.slice(w.first, w.last + 1).map((x) => `${w.mediaId}:${x.id}`); };
     for (const [key, tone] of Object.entries(f.colors ?? {})) for (const k of /^(?:[\w-]+:)?[pw]\d+$/.test(key) ? qualify(key) : key.split(/\s+/)) (c.tones ??= {})[k] = tone;
     if (f.emphasize) c.emphasize = f.emphasize.flatMap((e) => (/^(?:[\w-]+:)?[pw]\d+$/.test(e) ? qualify(e) : e.split(/\s+/)));
     for (const [key, text] of Object.entries(f.fix ?? {})) {
@@ -870,7 +882,7 @@ export class Editor {
       const at = this.need(ref), a = spans[at[0]!]!, b = spans[at.at(-1)!]!;
       return end ? { at: { clip: b.clip.id, offset }, t: b.end + offset, spoken: words.findLast((w) => w.clipId === b.clip.id) } : { at: { clip: a.clip.id, offset }, t: a.start + offset };
     }
-    const w = findWords(this.ctx, ref, media ?? this.onlyVoice()), ids = new Set(w.words.slice(w.first, w.last + 1).map((x) => x.id)), wanted = (x: OutputWord) => x.mediaId === w.mediaId && ids.has(x.id);
+    const w = findWords(this.ctx, ref, media ?? this.speakerOf(ref)), ids = new Set(w.words.slice(w.first, w.last + 1).map((x) => x.id)), wanted = (x: OutputWord) => x.mediaId === w.mediaId && ids.has(x.id);
     const said = words.flatMap((x, i) => (wanted(x) && (!clip || x.clipId === clip || group(x.clipId) === clip) ? [i] : []));
     if (!said.length) fail(`"${ref}" is not spoken in ${clip ?? "this edit"}, so nothing can be placed on it.`);
     let i = end ? said.find((k) => words[k]!.end > from + 0.01) ?? said[0]! : said[0]!;

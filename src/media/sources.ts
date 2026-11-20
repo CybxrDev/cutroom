@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { getJson } from "./net.ts";
+import { HttpError, getJson } from "./net.ts";
+import { incompetech } from "./incompetech.ts";
 import { MEME_TAGS } from "./memes.ts";
 import { clean, coverage, terms } from "./text.ts";
 import type { Item, Orientation, SourceName, StockKind, Variant } from "./types.ts";
@@ -26,7 +27,28 @@ const SHARE_ALIKE = "Share-alike: a video using it may have to be shared under t
 const STEPS = [1280, 1920, 3840];
 const readyMade = (thumb: string, width: number, height: number): Variant[] => thumb.includes("/500px-") ? STEPS.filter((w) => w < width).map((w) => ({ url: thumb.replace("/500px-", `/${w}px-`), width: w, height: Math.round((w * height) / width) })) : [];
 
-/* ---------- Openverse: openly licensed images. Anonymous use allows few searches a day, so one request each. ---------- */
+/* ---------- Openverse: openly licensed images. Anonymous use allows few searches a day, so one request each, and only when the other sources have too little. ---------- */
+/** Free registered access allows far more. The pass is kept in memory only, and the keys are sent nowhere but to Openverse. */
+let pass: { id: string; token: string; until: number } | undefined;
+export const openverseKeys = () => { const { OPENVERSE_CLIENT_ID: id, OPENVERSE_CLIENT_SECRET: secret } = process.env; return id && secret ? { id, secret } : undefined; };
+async function openverseHeaders(signal?: AbortSignal): Promise<Record<string, string>> {
+  const keys = openverseKeys();
+  if (!keys) return {};
+  if (pass?.id !== keys.id || pass.until < Date.now()) {
+    const { data } = await getJson("https://api.openverse.org/v1/auth_tokens/token/", { form: { grant_type: "client_credentials", client_id: keys.id, client_secret: keys.secret }, signal }).catch((e) => {
+      throw e instanceof HttpError && [400, 401, 403].includes(e.status) ? new Error("Openverse refused OPENVERSE_CLIENT_ID and OPENVERSE_CLIENT_SECRET. Check them in .env, or remove both to search without an account.") : e;
+    });
+    const t = z.object({ access_token: z.string(), expires_in: n }).parse(data);
+    pass = { id: keys.id, token: t.access_token, until: Date.now() + Math.max(0, t.expires_in - 60) * 1000 };
+  }
+  return { authorization: `Bearer ${pass.token}` };
+}
+async function askOpenverse(url: string, signal?: AbortSignal) {
+  try { return await getJson(url, { headers: await openverseHeaders(signal), signal }); } catch (e) {
+    if (e instanceof HttpError && e.status === 401) pass = undefined;
+    throw e;
+  }
+}
 const OpenverseItem = z.object({
   id: z.string(), title: z.string().nullish(), foreign_landing_url: z.string(), url: z.string(), thumbnail: z.string(), creator: z.string().nullish(),
   license: z.string(), license_version: z.string().nullish(), license_url: z.string().nullish(), width: n.nullish(), height: n.nullish(),
@@ -46,10 +68,10 @@ const openversePreview = (x: { url: string; thumbnail: string }, width: number) 
   return m && width > 500 ? `${m[1]}/thumb/${m[2]}/${m[3]}/500px-${m[3]}` : x.thumbnail;
 };
 async function openverse(q: SourceQuery) {
-  const { data, headers } = await getJson(`https://api.openverse.org/v1/images/?${params({
+  const { data, headers } = await askOpenverse(`https://api.openverse.org/v1/images/?${params({
     q: terms(q.query).join(" "), page_size: 20, license_type: "commercial,modification", extension: "jpg,png,webp",
     aspect_ratio: q.orientation && { portrait: "tall", landscape: "wide", square: "square" }[q.orientation],
-  })}`, { signal: q.signal });
+  })}`, q.signal);
   const items = each(OpenverseItem, z.object({ results: z.array(z.unknown()) }).parse(data).results, (x) => {
     if (x.mature || !x.width || !x.height || x.filetype === "svg") return undefined;
     const thumbs = /^https:\/\/upload\.wikimedia\.org\//.test(x.url) ? openversePreview(x, x.width) : "";
@@ -66,12 +88,12 @@ const OpenverseSound = OpenverseItem.omit({ thumbnail: true, width: true, height
 /** Licences that allow use in a video that earns money, and cutting it. Openverse is asked for these only; this is the second lock. */
 const USABLE = new Set(["cc0", "pdm", "by", "by-sa"]);
 const SOUND_WORDS = new Set("music song songs track tracks tune background sound sounds effect effects sfx audio free".split(" "));
+const soundTerms = (query: string) => { const all = terms(query), said = all.filter((w) => !SOUND_WORDS.has(w)); return said.length ? said : all; };
 /** Music and sound effects, through the same service: Jamendo, Freesound, Wikimedia and others. */
 async function openverseSound(q: SourceQuery) {
-  const all = terms(q.query), said = all.filter((w) => !SOUND_WORDS.has(w));
-  const { data, headers } = await getJson(`https://api.openverse.org/v1/audio/?${params({
-    q: (said.length ? said : all).join(" "), page_size: 20, license_type: "commercial,modification", category: q.kind === "music" ? "music" : "sound_effect",
-  })}`, { signal: q.signal });
+  const { data, headers } = await askOpenverse(`https://api.openverse.org/v1/audio/?${params({
+    q: soundTerms(q.query).join(" "), page_size: 20, license_type: "commercial,modification", category: q.kind === "music" ? "music" : "sound_effect",
+  })}`, q.signal);
   const items = each(OpenverseSound, z.object({ results: z.array(z.unknown()) }).parse(data).results, (x) => {
     if (x.mature || !USABLE.has(x.license) || !x.duration) return undefined;
     const tags = [...new Set([...(x.genres ?? []), ...(x.tags ?? []).map((t) => t.name)])];
@@ -91,18 +113,24 @@ const CommonsInfo = z.object({
   derivatives: z.array(z.object({ src: z.string(), type: z.string(), width: n, height: n, transcodekey: z.string().optional() })).optional(),
 });
 const CommonsPage = z.object({ title: z.string(), imageinfo: z.array(CommonsInfo).optional(), videoinfo: z.array(CommonsInfo).optional() });
+/** The other search of the same site often answers that it is too busy. */
+async function commonsTitles(q: string, signal?: AbortSignal): Promise<string[]> {
+  const { data } = await getJson(`https://commons.wikimedia.org/w/rest.php/v1/search/page?${params({ q, limit: 50 })}`, { signal });
+  return z.object({ pages: z.array(z.object({ title: z.string() })) }).parse(data).pages.map((p) => p.title).filter((t) => t.startsWith("File:") && !t.includes("|"));
+}
+/** Details of those files, in the order they were found. */
+async function commonsPages(titles: string[], prop: Record<string, string | number>, signal?: AbortSignal): Promise<unknown[]> {
+  const { data } = await getJson(`https://commons.wikimedia.org/w/api.php?${params({ action: "query", format: "json", formatversion: 2, ...prop, titles: titles.join("|") })}`, { signal });
+  const order = new Map(titles.map((t, i) => [t, i])), rank = (p: unknown) => order.get((p as { title: string }).title) ?? 99;
+  return z.object({ query: z.object({ pages: z.array(z.unknown()) }) }).parse(data).query.pages.sort((a, b) => rank(a) - rank(b));
+}
 async function wikimedia(q: SourceQuery) {
   const video = q.kind === "video";
   const filter = video ? "filetype:video" : q.kind === "gif" ? "filemime:image/gif" : "filetype:bitmap -filemime:gif fileres:>1000";
-  const found = z.object({ pages: z.array(z.object({ title: z.string() })) }).parse((await getJson(
-    `https://commons.wikimedia.org/w/rest.php/v1/search/page?${params({ q: `${filter} ${terms(q.query).join(" ")}`, limit: 50 })}`, { signal: q.signal })).data).pages;
-  const titles = found.map((p) => p.title).filter((t) => t.startsWith("File:") && !t.includes("|"));
+  const titles = await commonsTitles(`${filter} ${terms(q.query).join(" ")}`, q.signal);
   if (!titles.length) return { items: [] };
-  const prop = video ? { prop: "videoinfo", viurlwidth: 500, viprop: "derivatives|url|size|mime|extmetadata" } : { prop: "imageinfo", iiurlwidth: 500, iiprop: "url|size|mime|extmetadata" };
-  const { data } = await getJson(`https://commons.wikimedia.org/w/api.php?${params({ action: "query", format: "json", formatversion: 2, ...prop, titles: titles.join("|") })}`, { signal: q.signal });
-  const pages = z.object({ query: z.object({ pages: z.array(z.unknown()) }) }).parse(data).query.pages;
-  const order = new Map(titles.map((t, i) => [t, i])), rank = (p: unknown) => order.get((p as { title: string }).title) ?? 99;
-  return { items: each(CommonsPage, pages.sort((a, b) => rank(a) - rank(b)), (p) => {
+  const prop: Record<string, string | number> = video ? { prop: "videoinfo", viurlwidth: 500, viprop: "derivatives|url|size|mime|extmetadata" } : { prop: "imageinfo", iiurlwidth: 500, iiprop: "url|size|mime|extmetadata" };
+  return { items: each(CommonsPage, await commonsPages(titles, prop, q.signal), (p) => {
     const i = (p.videoinfo ?? p.imageinfo)?.[0];
     if (!i?.width || !i.height) return undefined;
     const meta = (k: string, max?: number) => clean(i.extmetadata?.[k]?.value, max);
@@ -123,6 +151,47 @@ async function wikimedia(q: SourceQuery) {
       previewUrl: thumb || i.url, pageUrl: i.descriptionurl, width: i.width, height: i.height, ...(video && { duration: i.duration ?? 0 }),
       license, ...(i.extmetadata?.LicenseUrl && { licenseUrl: https(meta("LicenseUrl", 300)) }), creditRequired: !pd && meta("AttributionRequired") !== "false", ...(notes.length && { notes }),
       variants, tags: `${meta("ImageDescription", 400)} ${meta("Categories", 600).replaceAll("|", " ")}`, quality: /featured/.test(assessed) ? 1 : /quality|valued/.test(assessed) ? 0.7 : 0,
+    };
+  }) };
+}
+
+/* Sound on Commons is mostly speech, anthems and recordings of places, and only its categories tell. A file is offered when they say what it is, never on a guess. */
+const VOICE = /spoken|pronunciation|lingua libre|audio ?books?|audio versions? of|speech|podcast|interview|lecture|episode|wikiupdate|poem|poetry|read(ing)? by|librivox|alphabet|diacritic|phonetic|morse|news|voice recording/i;
+const MUSIC = /\bmusic\b|\bsongs?\b|instrumental|compositions? by|soundtrack|\bjazz\b|\bincompetech\b/i;
+const CEREMONY = /anthem|\bhymns?\b|military|air force|\bnavy\b|\barmy\b|marine (corps )?band|bugle|national songs?|patriotic|political/i;
+const PRACTICE = /education|student|lesson|exercise|demonstration|\bscales?\b|tutorial|chords?\b|intervals?\b|tuning|children playing/i;
+/** Someone recorded people singing or playing somewhere: music, but not music for a video. */
+const CAPTURED = /\bsung by\b|\bsinging\b|\bcaptur(es|ed|ing)\b|recorded (at|in|during|live)|field recording|street musician|busk/i;
+const PLACE = /\bsounds? (of|relating)\b|field recording|soundscape|paisajes sonoros|bird ?song|\bnoises?\b|ambien(t|ce) (sound|record)/i;
+const EFFECT = /\bsounds? (of|relating|effects?|files? of)\b|sound effects?|audio files of|pdsounds|gravity sound|\bnoises?\b/i;
+export function commonsHolds(title: string, categories: string, about = ""): "music" | "sound" | undefined {
+  // The uploader's own category names ("Sound files uploaded by", "Music files uploaded by") say nothing about the file.
+  const cats = categories.split("|").filter((c) => !/uploaded by|\buploads? by\b|captioning|machine-readable/i.test(c)).join("|"), all = `${title}|${cats}`;
+  if (VOICE.test(all)) return undefined;
+  if (/sound effects?/i.test(cats)) return "sound";
+  if (MUSIC.test(cats)) return CEREMONY.test(all) || PRACTICE.test(all) || PLACE.test(cats) || CAPTURED.test(`${all}|${about}`) ? undefined : "music";
+  return !CEREMONY.test(all) && EFFECT.test(cats) ? "sound" : undefined;
+}
+const CommonsSound = z.object({ title: z.string(), videoinfo: z.array(CommonsInfo.omit({ thumburl: true })) });
+async function wikimediaSound(q: SourceQuery) {
+  const wanted = soundTerms(q.query), titles = await commonsTitles(`filetype:audio -filemime:midi ${wanted.join(" ")}`, q.signal);
+  if (!titles.length) return { items: [] };
+  const pages = await commonsPages(titles, { prop: "videoinfo", viprop: "derivatives|url|size|mime|extmetadata" }, q.signal);
+  return { items: each(CommonsSound, pages, (p) => {
+    const i = p.videoinfo[0], name = clean(p.title.slice(5).replace(/\.\w{3,4}$/, "").replaceAll("_", " ")), categories = clean(i?.extmetadata?.Categories?.value, 1500);
+    if (!i?.duration || /midi/i.test(i.mime) || commonsHolds(name, categories, clean(i.extmetadata?.ImageDescription?.value, 1500)) !== q.kind || (q.kind === "music" ? i.duration < 15 || i.duration > 1800 : i.duration > 180)) return undefined;
+    const meta = (k: string, max?: number) => clean(i.extmetadata?.[k]?.value, max), license = meta("LicenseShortName", 60);
+    if (!/^(cc0|cc by(-sa)? \d|public domain|pd\b|no restrictions)/i.test(license)) return undefined;
+    // Some files give a postal address after the name.
+    const author = clean(String(i.extmetadata?.Artist?.value ?? "").split(/<\/(?:dd|p|li|div)>|<br/i)[0], 80), about = meta("ImageDescription", 400);
+    // The search also finds words anywhere on a file's page.
+    if (coverage(wanted, `${name} ${about} ${categories}`) < 0.5) return undefined;
+    const files = [{ url: i.url, width: 0, height: 0, bytes: i.size }], mp3 = i.derivatives?.find((d) => d.transcodekey === "mp3");
+    if (mp3) files[i.size > 25e6 ? "unshift" : "push"]({ url: mp3.src, width: 0, height: 0, bytes: 0 });
+    return {
+      source: "wikimedia", id: p.title.slice(5), kind: q.kind, title: name.replace(/ ?\(ISRC \w+\)/i, ""), ...(author && { author }), previewUrl: "", pageUrl: i.descriptionurl, width: 0, height: 0, duration: i.duration, license,
+      ...(i.extmetadata?.LicenseUrl && { licenseUrl: https(meta("LicenseUrl", 300)) }), creditRequired: !/^(cc0|public domain|pd\b|no restrictions)/i.test(license) && meta("AttributionRequired") !== "false",
+      notes: [...(about ? [clean(about, 90)] : []), ...(/\bSA\b/i.test(license) ? [SHARE_ALIKE] : [])], variants: files, tags: `${about} ${categories.replaceAll("|", " ")}`,
     };
   }) };
 }
@@ -204,7 +273,8 @@ export const SOURCES: Record<SourceName, Source> = {
   pexels: { kinds: ["image", "video"], env: "PEXELS_API_KEY", cache: true, search: pexels },
   pixabay: { kinds: ["image", "video"], env: "PIXABAY_API_KEY", cache: true, search: pixabay },
   giphy: { kinds: ["gif", "meme"], env: "GIPHY_API_KEY", cache: false, search: giphy },
-  wikimedia: { kinds: ["image", "video", "gif"], cache: true, search: wikimedia },
+  incompetech: { kinds: ["music"], cache: true, search: async (q) => ({ items: await incompetech(soundTerms(q.query), q) }) },
+  wikimedia: { kinds: ["image", "video", "gif", "music", "sound"], cache: true, search: (q) => q.kind === "music" || q.kind === "sound" ? wikimediaSound(q) : wikimedia(q) },
   openverse: { kinds: ["image", "music", "sound"], cache: true, search: (q) => q.kind === "image" ? openverse(q) : openverseSound(q) },
   imgflip: { kinds: ["meme"], cache: true, search: imgflip },
 };

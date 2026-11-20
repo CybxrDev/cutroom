@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,10 +15,13 @@ const store = await import("../core/store.ts");
 const { HttpError, hooks } = await import("./net.ts");
 const { credits, fetchStock, fetchUrl, previewSheet, searchStock } = await import("./index.ts");
 const { chooseVariants, declaredMedia, siteArgs } = await import("./fetch.ts");
+const { forgetLimits } = await import("./search.ts");
 const { clean, coverage, terms } = await import("./text.ts");
 
 for (const k of Object.keys(KEYS)) delete process.env[k];
 const dir = mkdtempSync(join(tmpdir(), "cutroom-files-"));
+/** What the catalogues of music and sounds hold in a test. */
+let tracks: unknown[] = [], recordings: ReturnType<typeof recording>[] = [];
 let base = "", port = 0, busy = 0, calls: { url: URL; headers: Record<string, string> }[] = [], served: string[] = [];
 const server = http.createServer((req, res) => {
   const path = new URL(req.url!, "http://x").pathname; served.push(path);
@@ -49,9 +52,15 @@ const commons = (title: string, w: number, h: number, more: Record<string, unkno
   title: `File:${title}`, imageinfo: [{ url: `${base}/wide.jpg`, descriptionurl: `https://commons.wikimedia.org/wiki/File:${title}`, width: w, height: h, size: 1000, mime: "image/jpeg", thumburl: `${base}/thumb/500px-wide.jpg`,
     extmetadata: Object.fromEntries(Object.entries({ LicenseShortName: "CC BY-SA 4.0", LicenseUrl: "https://creativecommons.org/licenses/by-sa/4.0", Artist: "<a href='x'>Ann &amp; Co</a>", AttributionRequired: "true", ...meta }).map(([k, value]) => [k, { value }])), ...more }],
 });
+const recording = (name: string, categories: string, duration: number, more: Record<string, string> = {}) => ({ title: `File:${name}`, videoinfo: [{ url: `${base}/song.mp3`, descriptionurl: `https://commons.wikimedia.org/wiki/File:${name}`, width: 0, height: 0, size: 1000, duration, mime: "audio/mpeg", derivatives: [],
+  extmetadata: Object.fromEntries(Object.entries({ LicenseShortName: "CC BY 4.0", Artist: "<dl><dd>Ann</dd><dd>1 Some Street</dd></dl>", Categories: categories, ImageDescription: "", ...more }).map(([k, value]) => [k, { value }])) }] });
+const piece = (title: string, feel: string, o: object = {}) => ({ title, filename: `${title}.mp3`, length: "00:03:10", instruments: "Piano, Strings", genre: "22", bpm: "72", description: "", feel, isrc: `US${title.replace(/\W/g, "")}`, url: `https://incompetech.com/music/royalty-free/mp3-royaltyfree/${encodeURIComponent(title)}.mp3`,
+  license: "https://creativecommons.org/licenses/by/4.0/", credit: `"${title}" Kevin MacLeod (incompetech.com)\nLicensed under Creative Commons: By Attribution 4.0 License\nhttp://creativecommons.org/licenses/by/4.0/`, ...o });
 const openverse = (id: string, title: string, w: number, h: number, license = "by") => ({ id, title, foreign_landing_url: `https://flickr.test/${id}`, url: `${base}/tall.jpg`, thumbnail: `${base}/tall.jpg`, creator: `maker ${id}`, license, license_version: "2.0", license_url: "https://creativecommons.org/licenses/by/2.0/", width: w, height: h, tags: [{ name: "city" }], mature: false });
 /** Shapes follow each service's official documentation; the three that need a key have not been tried live. */
 const api = (url: URL): unknown => {
+  if (/filetype:audio/.test(url.searchParams.get("q") ?? "")) return { pages: recordings.map((r) => ({ title: r.title })) };
+  if (url.searchParams.get("prop") === "videoinfo") return { query: { pages: recordings } };
   switch (url.hostname + url.pathname) {
     case "api.openverse.org/v1/images/": return { results: [openverse("o1", "City at night", 1080, 1920), openverse("o2", "Sleeping cat", 1080, 1920), openverse("o3", "City night small", 300, 500), { broken: true }] };
     case "api.openverse.org/v1/audio/": {
@@ -60,6 +69,8 @@ const api = (url: URL): unknown => {
     }
     case "commons.wikimedia.org/w/rest.php/v1/search/page": return { pages: [{ title: "File:City night wide.jpg" }, { title: "File:Cell biology.jpg" }, { title: "File:City night tall.jpg" }] };
     case "commons.wikimedia.org/w/api.php": return { query: { pages: [commons("City night tall.jpg", 2000, 3000, {}, { Assessments: "featured" }), commons("Cell biology.jpg", 2000, 3000), commons("City night wide.jpg", 4000, 2500, {}, { LicenseShortName: "CC0", AttributionRequired: "false" })] } };
+    case "incompetech.com/music/royalty-free/pieces.json": return tracks;
+    case "incompetech.com/music/royalty-free/genre.json": return [{ id: 22, genre: "Soundtrack" }, { id: 19, genre: "Rock" }];
     case "api.imgflip.com/get_memes": return { success: true, data: { memes: [{ id: "1", name: "Is This A Pigeon", url: `${base}/wide.jpg`, width: 1920, height: 1080, box_count: 3 }, { id: "2", name: "Epic Handshake", url: `${base}/wide.jpg`, width: 900, height: 645, box_count: 3 }] } };
     case "api.pexels.com/v1/search": return { page: 1, per_page: 40, total_results: 1, photos: [{ id: 2014422, width: 3024, height: 4032, url: "https://www.pexels.com/photo/city-at-night-2014422/", photographer: "Joey Farina", photographer_url: "https://www.pexels.com/@joey", photographer_id: 680589, avg_color: "#978E82", liked: false, alt: "City at night", src: { original: `${base}/tall.jpg`, large2x: "", large: "", medium: `${base}/tall.jpg`, small: "", portrait: "", landscape: "", tiny: "" } }] };
     case "api.pexels.com/v1/videos/search": return { page: 1, per_page: 40, total_results: 1, videos: [{ id: 2499611, width: 1080, height: 1920, url: "https://www.pexels.com/video/city-traffic-at-night-2499611/", image: `${base}/tall.jpg`, duration: 22, user: { id: 1, name: "Joey Farina", url: "https://www.pexels.com/@joey" }, video_files: [{ id: 1, quality: "hd", file_type: "video/mp4", width: 1080, height: 1920, fps: 23.9, link: `${base}/clip.mp4` }, { id: 2, quality: "hls", file_type: "video/mp4", width: null, height: null, link: "https://x/y.m3u8" }], video_pictures: [] }] };
@@ -71,7 +82,8 @@ const api = (url: URL): unknown => {
 };
 const { resolve } = hooks;
 const reset = () => { calls = []; served = []; Object.assign(hooks, { resolve, allow: (a: string, p: number) => a === "127.0.0.1" && p === port, json: (url: URL, headers: Record<string, string>) => { calls.push({ url, headers }); return api(url); } }); };
-beforeEach(() => { reset(); for (const k of Object.keys(KEYS)) delete process.env[k]; });
+const forget = () => rmSync(join(process.env.CUTROOM_HOME!, "cache", "stock"), { recursive: true, force: true });
+beforeEach(() => { reset(); forgetLimits(); tracks = []; recordings = []; for (const k of [...Object.keys(KEYS), "OPENVERSE_CLIENT_ID", "OPENVERSE_CLIENT_SECRET"]) delete process.env[k]; });
 
 test("text from strangers is made plain and bounded", () => {
   assert.equal(clean("<b>Hi</b>&amp;\u202e\n\u0007there &#x3C;x&#62;"), "Hi & there <x>");
@@ -110,13 +122,54 @@ test("a dead preview falls back to the source picture; with neither, the result 
 test("music and sounds: only licences for videos that earn money, heard not seen, credited in the edit", async () => {
   const r = await searchStock({ query: "calm piano background music", kinds: ["music", "sound"], orientation: "portrait" });
   assert.deepEqual(r.results.map((x) => [x.ref, x.kind, x.duration, x.license, x.creditRequired]), [["openverse:s1", "music", 90, "CC BY 4.0", true], ["openverse:d1", "sound", 1, "CC0 1.0", false], ["openverse:s2", "music", 20, "CC0 1.0", false]]);
-  assert.deepEqual(calls.map((c) => [c.url.searchParams.get("category"), c.url.searchParams.get("q"), c.url.searchParams.get("license_type")]), [["music", "calm piano", "commercial,modification"], ["sound_effect", "calm piano", "commercial,modification"]]);
+  assert.deepEqual(calls.filter((c) => c.url.hostname === "api.openverse.org").map((c) => [c.url.searchParams.get("category"), c.url.searchParams.get("q"), c.url.searchParams.get("license_type")]), [["music", "calm piano", "commercial,modification"], ["sound_effect", "calm piano", "commercial,modification"]]);
   assert.deepEqual([served, r.off, r.results[0]!.fits, r.results[0]!.notes], [[], [], true, ["ambient, calm, piano"]]);
   assert.deepEqual((await searchStock({ query: "calm piano", kinds: ["music"], minDuration: 30 })).results.map((x) => x.id), ["s1"]);
   const p = await store.createProject("songs"), song = await fetchStock(p.id, "openverse:s1", { target: { width: 1080, height: 1920 } }), slam = await fetchStock(p.id, "openverse:d1");
   assert.deepEqual([song.media.role, song.media.kind, song.media.hasAudio, song.warnings, slam.media.role, slam.media.path.slice(-4)], ["music", "audio", true, [], "sfx", ".ogg"]);
   const c = await credits(p.id, Timeline.parse({ schema: 1, format: { width: 1080, height: 1920, fps: 30 }, main: [{ id: "a", mediaId: "x", in: 0, out: 2 }], audio: { music: [{ id: "a1", mediaId: song.media.id, at: { t: 0 } }], sfx: [{ id: "s1", sound: slam.media.id, at: { t: 0 } }] } }));
   assert.match(c.text, /^"Calm piano nights" by maker s1, openverse \(https:\/\/sound.test\/s1\), CC BY 4\.0/); assert.equal(c.optional.length, 1);
+});
+test("music without a key: by mood and tempo, with licence, length and the maker's own credit", async () => {
+  forget();
+  tracks = [piece("Quiet Rain", "Calming, Relaxed", { instruments: "Piano" }), piece("Night Drive", "Driving, Action, Calming", { bpm: "160", genre: "19", instruments: "Guitar" }), piece("Slow Tears", "Somber", { bpm: "60" }), piece("Fast Tears", "Somber", { bpm: "150" }), piece("Paid", "Calming", { license: "https://example.com/paid" }), piece("Elsewhere", "Calming", { url: "https://evil.test/x.mp3" }), ...[1, 2, 3, 4, 5, 6].map((i) => piece(`Calm ${i}`, "Relaxed, Calming, Bright"))];
+  const calm = await searchStock({ query: "calm piano background music", kinds: ["music"], limit: 6 }), first = calm.results[0]!;
+  assert.equal(calls.filter((c) => c.url.hostname.includes("openverse")).length, 0, "the small daily allowance was used although there was enough");
+  assert.deepEqual([first.title, first.license, first.duration, first.author, first.notes], ["Quiet Rain", "CC BY 4.0", 190, "Kevin MacLeod", ["Calming, Relaxed; 72 bpm; Soundtrack; Piano"]]);
+  assert.equal(calm.results.length, 6); assert.ok(!calm.results.some((r) => /Paid|Elsewhere|Tears/.test(r.title)));
+  // Moods in the caller's words, and tempo. The list of all tracks is loaded once.
+  const before = calls.length, sad = await searchStock({ query: "slow sad music", kinds: ["music"], sources: ["incompetech"] });
+  assert.deepEqual([sad.results.map((r) => r.title), calls.length], [["Slow Tears", "Fast Tears"], before]);
+  // The exact credit reaches the edit, also when somebody gives the address itself.
+  const p = await store.createProject("credit"), save = hooks.resolve; hooks.resolve = async () => ["127.0.0.1"];
+  const cut = (mediaId: string) => Timeline.parse({ schema: 1, format: { width: 1080, height: 1920, fps: 30 }, main: [{ id: "a", mediaId: "x", in: 0, out: 2 }], audio: { music: [{ id: "a1", mediaId, at: { t: 0 } }] } });
+  const { incompetechTrack } = await import("./incompetech.ts"), track = await incompetechTrack(new URL("https://incompetech.com/anything/slow%20tears.mp3"));
+  assert.equal(track!.credit, piece("Slow Tears", "").credit); assert.equal(await incompetechTrack(new URL("https://other.test/Slow%20Tears.mp3")), undefined);
+  hooks.resolve = save; forget(); tracks = [piece("Local", "Calming")];
+  const item = (await searchStock({ query: "calm", kinds: ["music"], sources: ["incompetech"] })).results[0]!, cache = join(process.env.CUTROOM_HOME!, "cache", "stock");
+  // The file itself comes from this test's own server.
+  for (const f of readdirSync(cache).filter((f) => f.startsWith("item-"))) writeFileSync(join(cache, f), readFileSync(join(cache, f), "utf8").replace(/https:\/\/incompetech\.com[^"]*Local\.mp3/g, `${base}/song.mp3`));
+  const got = await fetchStock(p.id, item.ref);
+  assert.deepEqual([got.media.role, got.license.license, (await credits(p.id, cut(got.media.id))).text], ["music", "CC BY 4.0", piece("Local", "").credit]);
+});
+test("Commons: speech, anthems and recordings of places are not offered as music", async () => {
+  forget();
+  recordings = [recording("Calm evening.ogg", "Audio files of piano music|Uploaded by X", 120), recording("Calm speech.ogg", "Spoken English Wikipedia|Audio files of music", 60), recording("Calm anthem.ogg", "National anthems|Audio files of music", 60), recording("Calm rain.ogg", "Audio files of rain|Sounds of water", 20),
+    recording("Calm singers.ogg", "Folk music of Bihar", 45, { ImageDescription: "This clip captures women singing" }), recording("Calm sonata, student.ogg", "Piano music|Music education", 90), recording("LL-Q1860 (eng)-calm.wav", "Lingua Libre pronunciation-eng", 1), recording("Calm thing.ogg", "Sound files uploaded by Y", 30), recording("Unrelated.ogg", "Audio files of music", 100), recording("Calm free art.ogg", "Audio files of music", 100, { LicenseShortName: "GFDL" })];
+  const music = await searchStock({ query: "calm", kinds: ["music"], sources: ["wikimedia"] }), sound = await searchStock({ query: "calm", kinds: ["sound"], sources: ["wikimedia"] });
+  assert.deepEqual([music.results.map((r) => r.title), sound.results.map((r) => r.title), music.results[0]!.author], [["Calm evening"], ["Calm rain"], "Ann"]);
+});
+test("Openverse is asked last, and free keys are sent only to it", async () => {
+  forget(); Object.assign(process.env, { OPENVERSE_CLIENT_ID: "ov-id", OPENVERSE_CLIENT_SECRET: "ov-SECRET" });
+  const seen: string[] = [];
+  hooks.json = (url, headers, form) => { seen.push(url.pathname); calls.push({ url, headers }); if (url.pathname.includes("token")) { assert.deepEqual(form, { grant_type: "client_credentials", client_id: "ov-id", client_secret: "ov-SECRET" }); return { access_token: "tok", expires_in: 36000, token_type: "Bearer" }; } assert.equal(form, undefined); return api(url); };
+  const r = await searchStock({ query: "door slam", kinds: ["sound"] });
+  await searchStock({ query: "door bang", kinds: ["sound"], sources: ["openverse"] });
+  assert.deepEqual(seen, ["/w/rest.php/v1/search/page", "/v1/auth_tokens/token/", "/v1/audio/", "/v1/audio/"]); // one pass for both
+  assert.deepEqual(calls.filter((c) => c.headers.authorization).map((c) => [c.url.hostname, c.headers.authorization]), [["api.openverse.org", "Bearer tok"], ["api.openverse.org", "Bearer tok"]]);
+  assert.ok(!JSON.stringify(r).includes("SECRET"));
+  process.env.OPENVERSE_CLIENT_ID = "wrong"; hooks.json = (url) => { throw new HttpError(url.hostname, 401, undefined); };
+  assert.match((await searchStock({ query: "gate", kinds: ["sound"], sources: ["openverse"] })).warnings.join(), /refused OPENVERSE_CLIENT_ID.*\.env/);
 });
 test("one failing source is a warning, and its pause is respected", async () => {
   hooks.json = (url) => { calls.push({ url, headers: {} }); if (url.hostname.includes("openverse")) throw new HttpError("api.openverse.org", 429, 600); return api(url); };

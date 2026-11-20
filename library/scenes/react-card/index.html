@@ -8,7 +8,9 @@
       const p = input.props;
       s = await stage(input, { set: p.set, look: p.light === "auto" ? LIGHT[p.set] : p.light, setOptions: { board: false, ...(p.color && { color: p.color }) } });
       const words = [p.title, p.text].join(" ").trim().split(/\s+/).length, read = p.reactAt || Math.min(input.duration * .5, Math.max(1.1, .5 + words * .16)), tall = s.tall;
-      const card = await s.card({ text: p.text, title: p.title, author: p.author, image: p.image || undefined, kind: "comment", width: tall ? 1.25 : 2.1, ...(tall && !p.image && !p.title && p.text.length <= 70 && { letters: .17 }) }, tall ? { at: [1.55, 1.5, .5], face: -.2, enter: "pop" } : { at: [1.02, 1.42, .1], face: -.26, enter: "pop" });
+      // In a tall picture the card takes the whole width from the first moment. Its words keep clear of the buttons apps draw on the right.
+      const EDGE = .03, aside = tall ? Math.max(0, (1 - EDGE - s.region.r) / (1 - EDGE * 2) - .056) : 0;
+      const card = await s.card({ text: p.text, title: p.title, author: p.author, image: p.image || undefined, kind: "comment", aside, width: tall ? 1.25 : 2.1, ...(tall && !p.image && !p.title && p.text.length <= 70 && { letters: .17 }) }, tall ? { at: [1.55, 1.5, .5], face: -.2, enter: "pop", from: -.16 } : { at: [1.02, 1.42, .1], face: -.26, enter: "pop" });
       const who = await s.person(p.model ? { modelFile: p.model } : p.skin ? { skinFile: p.skin } : p.character, { at: tall ? [-.25, 0, .35] : [-.85, 0, .4], face: .3 });
       const [feel, act] = REACT[p.reaction];
       if (p.highlight) card.highlight(p.highlight, { at: read * .45, for: .4 });
@@ -16,7 +18,7 @@
       who.look(card).feel("thinking", { for: read }).feel(feel, { at: read + .12 }).act(act, { at: read + .15, target: card }).look("camera", { at: read - .1 });
       if (s.speech.length) who.say(s.speech, { gestures: false });
       s.shots([
-        { at: 0, on: card, size: "close", radius: 1, air: .98, yaw: 6, pitch: 1, amount: .7 },
+        { at: 0, on: card, size: "close", radius: 1, air: .98, yaw: 6, pitch: 1, amount: tall ? .3 : .7, edge: tall ? EDGE : undefined },
         { at: read, on: who, size: p.reaction === "fall" ? "full" : "close", yaw: tall ? -8 : -14, pitch: 3, move: "whip", way: -1, place: tall ? undefined : [.44, .5] },
         p.reaction === "fall" ? s.over(who, read + .15) : { at: Math.max(read + 1.05, input.duration * .66), on: tall ? who : [who, card], size: "medium", yaw: tall ? 16 : -10, pitch: 3, move: tall ? "cut" : "ease", for: tall ? undefined : .7 },
       ]);

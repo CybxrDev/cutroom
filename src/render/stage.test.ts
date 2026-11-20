@@ -8,7 +8,7 @@ const home = await mkdtemp(join(tmpdir(), "cutroom-stage-"));
 process.env.CUTROOM_HOME = home;
 after(() => rm(home, { recursive: true, force: true }));
 const fx = await import("./fixtures.ts"), { FFMPEG, ffmpeg, run } = await import("../core/ffmpeg.ts"), { Timeline } = await import("../core/schema.ts"), { renderStill, renderTimeline } = await import("./index.ts"), { captureAll } = await import("./capture.ts");
-const { loadScene, loadStyle, resolveProps, sceneFormat, sceneInput } = await import("../scenes/index.ts"), { characterGlb } = await import("../scenes/model-fixture.ts");
+const { loadFormat, loadScene, loadStyle, resolveProps, sceneFormat, sceneInput } = await import("../scenes/index.ts"), { characterGlb } = await import("../scenes/model-fixture.ts");
 await ffmpeg(["-f", "lavfi", "-i", "color=c=0x203040:s=360x640:r=30:d=3", "-f", "lavfi", "-i", "anullsrc", "-shortest", "-c:v", "libx264", "-preset", "ultrafast", join(home, "m.mp4")]);
 const id = await fx.project("Stage", { m: { path: join(home, "m.mp4"), duration: 3, width: 360, height: 640, fps: 30 } });
 const make = (scene: string, props: object, more: object = {}) => Timeline.parse({ schema: 1, format: { width: 360, height: 640, fps: 30 }, style: "clean", main: [{ id: "a", mediaId: "m", in: 0, out: 2 }], overlays: [{ id: "x", type: "scene", scene, at: { t: 0 }, duration: 2, props }], captions: { enabled: false }, ...more });
@@ -79,4 +79,25 @@ test("letters turned into solids keep their notches and holes", async () => {
         if (front > ink || front < ink * .6) ok = false; }
       if (ok) d.style.background = "#0f0"; } };</script>`);
   near(await pixel((await renderStill(id, make("letters", {}), .3)).file, .5, .5), [0, 255, 0], 12);
+});
+
+test("captions above stay clear of a jump and of raised hands, for the whole shot", async () => {
+  const scene = await loadScene("character-scene"), style = await loadStyle("clean"), captions = { x: .06, y: .2, w: .88, h: .13 };
+  const request = (action: string, frame: number, cap: typeof captions | null) => ({ scene, style, input: sceneInput(style, sceneFormat({ width: 360, height: 640, fps: 30 }), resolveProps(scene, { action, shot: "medium", talk: false }), 1.2, { face: null, captions: cap, speech: [] }), images: {}, imageKey: "", scale: 1, from: frame, to: frame + 1 });
+  const frames = [4, 10, 16, 20, 26, 34], { captured } = await captureAll([...frames.map((f) => request("jump", f, captions)), ...frames.map((f) => request("celebrate", f, captions)), request("idle", 10, captions)], join(home, "clear"));
+  const tops = captured.map((c) => c.heads![0]!.y);
+  // The hair stands a little above the head's box.
+  tops.forEach((y, i) => assert.ok(y > .34, `frame ${i}: head at ${y.toFixed(3)}, captions end at .33`));
+  assert.ok(Math.max(...tops.slice(0, 6)) - Math.min(...tops.slice(0, 6)) > .08, "the jump can still be seen"); assert.ok(captured.at(-1)!.heads![0]!.h > captured[0]!.heads![0]!.h * 1.1, "somebody who stands still is as large as before");
+});
+
+test("in a tall picture a card fills the width from its first moments, and its words stay clear of the buttons", async () => {
+  const scene = await loadScene("react-card"), style = await loadStyle("clean"), info = await loadFormat("short"), input = sceneInput(style, sceneFormat({ width: 360, height: 640, fps: 30 }, info), resolveProps(scene, { title: "Players online: 0", text: "Be the first to play!", author: "", reactAt: 9, set: "studio", color: "#ffffff" }), 5, { face: null, captions: null, speech: [] });
+  const { captured } = await captureAll([4, 30].map((from) => ({ scene, style, input, images: {}, imageKey: "", scale: 1, from, to: from + 1 })), join(home, "card"));
+  for (const c of captured) {
+    const g = (await run(FFMPEG, ["-v", "error", "-i", join(c.dir, c.runs[0]!.file!), "-vf", "format=gray", "-f", "rawvideo", "-"])).stdout, rows = Array.from({ length: 640 }, (_, y) => Array.from({ length: 360 }, (_, x) => g[y * 360 + x]! < 70 ? x : -1).filter((x) => x >= 0)), wide = Math.max(...rows.map((r) => r.length ? (r.at(-1)! - r[0]!) / 360 : 0));
+    assert.ok(wide > .8 && wide < .99, `the card takes ${wide.toFixed(2)} of the width`);
+    let right = 0; for (const [y, r] of rows.entries()) if (r.length > 200) for (let x = r[0]!; x < r.at(-1)! - 6; x++) if (g[y * 360 + x]! > 170) right = Math.max(right, x / 360);
+    assert.ok(right > .3 && right < 1 - info.safe.right + .01, `words reach ${right.toFixed(2)}`);
+  }
 });

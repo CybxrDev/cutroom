@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { faceTrack } from "../analyze/index.ts";
 import type { FaceSample, FaceTrack } from "../analyze/types.ts";
@@ -8,12 +8,16 @@ import type { Media, Rect, Timeline, Transcript } from "../core/schema.ts";
 import { getMedia, getProject } from "../core/store.ts";
 import { clipSpans, resolveAnchor } from "../core/time.ts";
 import { captureAll } from "../render/capture.ts";
+import { renderStill } from "../render/index.ts";
 import { probeSource } from "../render/probe.ts";
+import { PICTURE_LAYER } from "../render/video.ts";
 import { SceneInfo, hashOf, loadStyle, resolveProps, sceneFormat, sceneInput } from "../scenes/index.ts";
 import type { Scene } from "../scenes/index.ts";
 
-/** A moment of the footage: `ref` names it in later calls. `at` is where the edit shows it. */
-export type Candidate = { ref: string; mediaId: string; t: number; at: number; face?: Rect; score: number };
+/** A moment of the footage, or of the edit itself where a scene is the picture: `ref` names it in later calls. `at` is where the edit shows it. */
+export type Candidate = { ref: string; mediaId: string; t: number; at: number; face?: Rect; score: number; /** A small picture of a moment of the edit. */ picture?: string };
+/** Stands where a media id would, for frames of the edit itself: "edit@10.5". */
+export const EDIT = "edit";
 export const DESIGNS = ["side", "blocks", "panel", "giant"] as const;
 export type ThumbnailForm = { frame: string; text: string; accent?: string; design?: (typeof DESIGNS)[number] };
 type Options = { signal?: AbortSignal | undefined; faces?: typeof faceTrack | undefined };
@@ -21,6 +25,16 @@ type Options = { signal?: AbortSignal | undefined; faces?: typeof faceTrack | un
 /** YouTube takes up to 50MB; many other upload pages and tools still stop at 2MB, so files stay under that. */
 export const MAX_BYTES = 2_000_000;
 const NEAR = 0.45, STEP = 0.1;
+
+/** The edit as a picture without words laid over it: no captions, and of its graphics only the scenes that are the picture themselves. */
+const bare = (t: Timeline): Timeline => ({ ...t, captions: { ...t.captions, enabled: false }, overlays: t.overlays.filter((o) => o.type === "media" || o.layer <= PICTURE_LAYER) });
+/** Draws one frame of the edit without captions, at the size of the edit unless it is only to be judged. Returns where a character's head is. */
+export async function editFrame(projectId: string, t: Timeline, at: number, out: string, o: Options & { small?: boolean } = {}): Promise<Rect | undefined> {
+  const { file, heads } = await renderStill(projectId, bare(t), at, { quality: o.small ? "draft" : "final", ...(o.signal && { signal: o.signal }), ...(o.faces && { faces: o.faces }) });
+  try { await copyFile(file, out); } finally { await rm(file, { force: true }); }
+  return heads[0];
+}
+const asPicture = (path: string, t: Timeline): Media => ({ id: EDIT, name: EDIT, path, kind: "image", duration: 0, width: t.format.width, height: t.format.height, hasAudio: false, role: "other" }) as Media;
 
 type Look = { t: number; score: number; tiny: Buffer };
 /** Every frame around `t`, judged at full detail: how sharp the subject is, and whether the eyes stand out, which they do not in a blink. */
@@ -50,7 +64,7 @@ const unlike = (a: Buffer, b: Buffer) => { let n = 0; for (let i = 0; i < a.leng
 const squarePixels = "scale='trunc(iw*sar/2)*2:ih',setsar=1,";
 
 /** The best moments of what the edit shows, taken from the source files and so without captions or graphics. Best first, each clearly unlike the others when the footage allows. */
-export async function candidates(projectId: string, t: Timeline, transcripts: Map<string, Transcript>, o: Options & { count?: number } = {}): Promise<Candidate[]> {
+export async function candidates(projectId: string, t: Timeline, transcripts: Map<string, Transcript>, o: Options & { count?: number; /** Where to put pictures of the edit's own scenes. Without it, only footage is offered. */ dir?: string } = {}): Promise<Candidate[]> {
   const project = await getProject(projectId), spans = clipSpans(t), count = o.count ?? 9, total = spans.at(-1)!.end, find = o.faces ?? faceTrack, stop = o.signal ? { signal: o.signal } : {};
   type Shown = { media: Media; from: number; to: number; at: number; speed: number };
   const shown: Shown[] = spans.flatMap(({ clip, start }) => {
@@ -77,7 +91,7 @@ export async function candidates(projectId: string, t: Timeline, transcripts: Ma
     }
   }
   moments.sort((a, b) => b.rough - a.rough);
-  const main = moments[0]?.media.id, pool = [...moments.filter((m) => m.media.id === main).slice(0, count * 2), ...moments.filter((m) => m.media.id !== main).slice(0, count)], found: (Candidate & { tiny: Buffer })[] = [];
+  const main = moments[0]?.media.id ?? EDIT, pool = [...moments.filter((m) => m.media.id === main).slice(0, count * 2), ...moments.filter((m) => m.media.id !== main).slice(0, count)], found: (Candidate & { tiny: Buffer })[] = [];
   for (let i = 0; i < pool.length; i += 3) {
     o.signal?.throwIfAborted();
     found.push(...(await Promise.all(pool.slice(i, i + 3).map(async (m) => {
@@ -86,6 +100,19 @@ export async function candidates(projectId: string, t: Timeline, transcripts: Ma
       const t = Math.round(l.t * 100) / 100, { face } = m;
       return [{ ref: `${m.media.id}@${t}`, mediaId: m.media.id, t, at: Math.max(0, m.at + (m.media.kind === "image" ? 0 : (t - m.from) / m.speed)), ...(face && { face: { x: face.x, y: face.y, w: face.w, h: face.h } }), score: m.rough + l.score, tiny: l.tiny }];
     }))).flat());
+  }
+  if (o.dir) {
+    // A scene that is the picture has no footage behind it, so its moments are drawn. After its entrance, before its end.
+    const scenes = t.overlays.flatMap((x) => { const at = x.type === "scene" && x.layer <= PICTURE_LAYER ? resolveAnchor(t, x.at, transcripts) : undefined, end = Math.min(total, (at ?? 0) + x.duration); return at === undefined || end - at < 0.4 ? [] : [{ at, length: end - at }]; });
+    const places = moments.length ? Math.ceil(count / 2) : Math.ceil(count * 1.4), parts = [[0.6], [0.4, 0.8], [0.3, 0.6, 0.88]][Math.min(3, Math.max(1, Math.floor(places / Math.max(1, scenes.length)))) - 1]!;
+    const all = scenes.flatMap((s) => parts.map((k) => s.at + s.length * k)), chosen = all.filter((_, i) => Math.floor(i * places / all.length) !== Math.floor((i - 1) * places / all.length));
+    for (const [i, moment] of (all.length > places ? chosen : all).entries()) {
+      o.signal?.throwIfAborted();
+      const at = Math.round(moment * 100) / 100, picture = join(o.dir, `edit${i}.jpg`);
+      const face = await editFrame(projectId, t, at, picture, { ...o, small: true });
+      const l = await look(asPicture(picture, t), squarePixels, 0, 0, 0, undefined, o.signal);
+      if (l) found.push({ ref: `${EDIT}@${at}`, mediaId: EDIT, t: at, at, ...(face && { face }), score: 0.6 + (face ? Math.min(1, face.h / 0.35) * 0.9 : 0) + (at < 5 ? 0.3 : 0) + l.score, tiny: l.tiny, picture });
+    }
   }
   const picked: typeof found = [];
   const pick = (from: typeof found, n: number) => {
@@ -130,15 +157,16 @@ async function thumbnailScene(): Promise<Scene> {
 /** "m1@12.5" or "m1" for a picture. */
 export function readRef(ref: string): { mediaId: string; t: number } {
   const m = /^([a-zA-Z0-9][\w-]{0,63})(?:@(\d+(?:\.\d+)?)s?)?$/.exec(ref.trim());
-  if (!m) throw new Error(`"${ref}" does not name a frame. Use a ref from the contact sheet, or a media id and seconds, such as m1@12.5.`);
+  if (!m) throw new Error(`"${ref}" does not name a frame. Use a ref from the contact sheet, a media id and seconds, such as m1@12.5, or edit@12.5 for a moment of the edit.`);
   return { mediaId: m[1]!, t: Number(m[2] ?? 0) };
 }
 
 /** Refuses what cannot be drawn, before any work is done. */
-export function checkThumbnail(f: ThumbnailForm, find: (id: string) => Media) {
-  const words = f.text.trim().split(/\s+/).filter(Boolean), { mediaId, t } = readRef(f.frame), media = find(mediaId);
+export function checkThumbnail(f: ThumbnailForm, edit: Timeline, find: (id: string) => Media) {
+  const words = f.text.trim().split(/\s+/).filter(Boolean), { mediaId, t } = readRef(f.frame), media = mediaId === EDIT ? asPicture("", edit) : find(mediaId), length = clipSpans(edit).at(-1)!.end;
   if (!words.length || f.text.length > 80 || words.length > 12) throw new Error("Thumbnail text must have 1 to 12 words. Two to five read best at the size of a stamp.");
-  if (media.kind === "audio") throw new Error(`"${mediaId}" has no picture.`);
+  if (media.kind === "audio") throw new Error(`"${mediaId}" has no picture. For a moment of the edit itself, use edit@ and its second.`);
+  if (mediaId === EDIT && t >= length) throw new Error(`The edit is only ${length.toFixed(1)}s long.`);
   if (media.kind === "video" && t > media.duration) throw new Error(`"${mediaId}" is only ${media.duration.toFixed(1)}s long.`);
   return { words, mediaId, at: t, media };
 }
@@ -151,13 +179,13 @@ export async function thumbnails(projectId: string, t: Timeline, forms: Thumbnai
   await mkdir(dir, { recursive: true });
   const jobs: { ref: string; design: string; name: string; size: [number, number]; request: Parameters<typeof captureAll>[0][number] }[] = [];
   for (const [i, f] of forms.entries()) {
-    const { words, mediaId, at, media } = checkThumbnail(f, (id) => getMedia(project, id));
+    const { words, mediaId, at, media } = checkThumbnail(f, t, (id) => getMedia(project, id));
     if (words.length > 6) warnings.push(`"${f.text}" is long for a thumbnail. Two to five words stay readable on a phone.`);
-    const picture = join(dir, `.frame${i}.png`);
-    await sourceFrame(media, at, picture, o.signal);
+    const own = mediaId === EDIT, picture = join(dir, `.frame${i}.${own ? "jpg" : "png"}`);
+    const head = own ? await editFrame(projectId, t, at, picture, o) : void await sourceFrame(media, at, picture, o.signal);
     const src = await probeSource({ ...media, kind: "image", path: picture }, o.signal);
     const people = media.kind === "video" && !["gameplay", "screen"].includes(media.role), track = people ? await (o.faces ?? faceTrack)(projectId, mediaId, { start: Math.max(0, at - 1), end: Math.min(media.duration, at + 1), ...stop }).catch(() => { o.signal?.throwIfAborted(); return undefined; }) : undefined;
-    const face = track?.samples.filter((s) => Math.abs(s.t - at) < 0.7).sort((a, b) => Math.abs(a.t - at) - Math.abs(b.t - at))[0];
+    const face = head ?? track?.samples.filter((s) => Math.abs(s.t - at) < 0.7).sort((a, b) => Math.abs(a.t - at) - Math.abs(b.t - at))[0];
     // Drawn as large as the footage really is, from full HD up to the 4K that YouTube asks for.
     const big = Math.min(src.width, src.height) >= 2000 && Math.max(src.width, src.height) >= 3800, k = big ? 2 : 1, size: [number, number] = square ? [1080 * k, 1080 * k] : tall ? [1080 * k, 1920 * k] : [1920 * k, 1080 * k];
     const format = sceneFormat({ width: size[0], height: size[1], fps: 30 });
