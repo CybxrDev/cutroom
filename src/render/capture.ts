@@ -4,15 +4,18 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { ffmpeg } from "../core/ffmpeg.ts";
 import { home } from "../core/paths.ts";
 import { Rect } from "../core/schema.ts";
 import { RUNTIME_SOURCE, hashOf, sceneAsset, scenePage } from "../scenes/index.ts";
 import type { Scene, SceneInput, Style } from "../scenes/index.ts";
+import { SceneSounds, sceneSounds } from "./sfx.ts";
+import type { SceneSound } from "./sfx.ts";
 
 /** Local frames [from, to) of one scene instance. */
 export type CaptureRequest = { scene: Scene; style: Style; input: SceneInput; images: Record<string, string>; imageKey: string; scale: number; from: number; to: number; /** A backdrop: every frame differs and fills the picture. */ loop?: boolean };
 /** runs: consecutive frames sharing one picture; file is undefined when nothing is visible. Position and size are output pixels. */
-export type Captured = { dir: string; x: number; y: number; w: number; h: number; runs: { file?: string; frames: number }[]; warnings: Warning[]; /** Where the characters of a 3D scene have their heads, in shares of the frame, largest first. Known for single frames only. */ heads?: Rect[] | undefined };
+export type Captured = { dir: string; x: number; y: number; w: number; h: number; runs: { file?: string; frames: number }[]; warnings: Warning[]; /** Where the characters of a 3D scene have their heads, in shares of the frame, largest first. Known for single frames only. */ heads?: Rect[] | undefined; /** What the scene wants to be heard, from its first frame on, also when this is a later part of it. */ sounds?: SceneSound[] };
 
 type Warning = "frame" | "image";
 /** Names given to captured pictures. */
@@ -25,6 +28,7 @@ const Manifest = z.object({
   runs: z.array(z.object({ file: z.string().regex(PICTURE).optional(), frames: z.number().int().min(1).max(100_000) })).max(1000),
   warnings: z.array(z.enum(["frame", "image"])).max(2),
   heads: z.array(Rect).max(20).optional(),
+  sounds: SceneSounds.optional(),
 });
 /** True for a real file, not a link, that carries the signature of its type at `at`. */
 export async function startsWith(file: string, signature: string, at = 0): Promise<boolean> {
@@ -140,7 +144,22 @@ const Heads = z.array(z.object({ l: z.number(), r: z.number(), t: z.number(), b:
 const headsIn = (said: unknown): Rect[] => (Heads.safeParse(said).data ?? []).filter((h) => !h.behind && h.l >= 0 && h.t >= 0 && h.r <= 1 && h.b <= 1 && h.r - h.l > 0.03 && h.b > h.t)
   .map((h) => ({ x: h.l, y: h.t, w: h.r - h.l, h: h.b - h.t })).sort((a, b) => b.w * b.h - a.w * a.h);
 
-async function captureOne(browser: Browser, r: CaptureRequest, dir: string, onFrame: () => void): Promise<Captured> {
+/** Byte 25 of a PNG is its colour type: 6 has alpha. */
+const seeThrough = (png: Buffer) => png[25] === 6;
+/**
+ * Chromium saves a picture without alpha when every pixel of it is solid. A layer whose pictures change format on the way makes ffmpeg
+ * set up its filters again, and the layer is missing for a frame or two while it does. So all pictures of a layer get alpha.
+ */
+async function addAlpha(dir: string, solid: string[], signal?: AbortSignal) {
+  const list = join(dir, "solid.txt"), to = (i: number) => join(dir, `a${i}.png`);
+  await writeFile(list, ["ffconcat version 1.0", ...solid.flatMap((f) => [`file ${f}`, "duration 1"])].join("\n"));
+  try {
+    await ffmpeg(["-protocol_whitelist", "file", "-format_whitelist", "concat,image2,png_pipe", "-f", "concat", "-safe", "0", "-i", list, "-fps_mode", "passthrough", "-pix_fmt", "rgba", "-compression_level", "1", "-start_number", "0", join(dir, "a%d.png")], { ...(signal && { signal }) });
+    for (const [i, f] of solid.entries()) await rename(to(i), join(dir, f));
+  } finally { await rm(list, { force: true }); }
+}
+
+async function captureOne(browser: Browser, r: CaptureRequest, dir: string, onFrame: () => void, signal?: AbortSignal): Promise<Captured> {
   const { page, cdp, name, close } = await openScene(browser, r);
   try {
     const { fps, width, height } = r.input.format;
@@ -152,21 +171,25 @@ async function captureOne(browser: Browser, r: CaptureRequest, dir: string, onFr
     const [l, t, right, bottom] = scan.box ?? [0, 0, 4, 4];
     const x = Math.floor(Math.min(width - 4, Math.max(0, l)) / 4) * 4, y = Math.floor(Math.min(height - 4, Math.max(0, t)) / 4) * 4;
     const w = Math.max(4, Math.ceil((Math.min(width, right) - x) / 4) * 4), h = Math.max(4, Math.ceil((Math.min(height, bottom) - y) / 4) * 4);
-    const files: string[] = [], opaque = Boolean(r.scene.stage || r.loop) && scan.opaque;
+    const files: string[] = [], solid: string[] = [], opaque = Boolean(r.scene.stage || r.loop) && scan.opaque;
     for (const [i, frame] of scan.states.entries()) {
       const picture = await withTimeout(shoot(page, cdp, frame / fps, { x, y, width: w, height: h, scale: onChip(r) ? 1 : r.scale }, opaque), name);
       files.push(`${i}.${opaque ? "jpg" : "png"}`);
+      if (!opaque && !seeThrough(picture)) solid.push(files.at(-1)!);
       await writeFile(join(dir, files.at(-1)!), picture);
       onFrame();
     }
+    // Backdrops are played from several captures in a row.
+    if (solid.length && (r.loop || solid.length < files.length)) await addAlpha(dir, solid, signal);
     const runs: Captured["runs"] = [];
     let last: number | undefined;
     for (const i of scan.frames) {
       if (i === last) runs.at(-1)!.frames++; else runs.push({ file: files[i], frames: 1 });
       last = i;
     }
+    const sounds = sceneSounds(await withTimeout(page.evaluate(() => (window as any).cutroom.sounds()), name).catch(() => undefined), name);
     const heads = r.scene.stage && r.to - r.from === 1 ? await withTimeout(page.evaluate((at) => (window as any).stageReport?.(at)?.heads, r.from / fps), name).then(headsIn, () => []) : [];
-    return { ...(heads.length && { heads }), dir, x: x * r.scale, y: y * r.scale, w: w * r.scale, h: h * r.scale, runs, warnings: scan.warnings };
+    return { ...(heads.length && { heads }), ...(sounds.length && { sounds }), dir, x: x * r.scale, y: y * r.scale, w: w * r.scale, h: h * r.scale, runs, warnings: scan.warnings };
   } finally { await close().catch(() => {}); }
 }
 
@@ -176,7 +199,7 @@ export async function captureAll(requests: CaptureRequest[], cacheDir: string, o
   const total = requests.reduce((n, r) => n + r.to - r.from, 0) || 1;
   let done = 0, drawn = 0;
   for (const [index, r] of requests.entries()) {
-    const dir = join(r.loop ? backdropCache() : cacheDir, hashOf(RUNTIME_SOURCE, r.scene.hash, JSON.stringify(r.input), r.imageKey, `${r.scale} ${r.from} ${r.to}`, r.scene.stage && r.to - r.from === 1 ? "heads" : ""));
+    const dir = join(r.loop ? backdropCache() : cacheDir, hashOf("alpha", RUNTIME_SOURCE, r.scene.hash, JSON.stringify(r.input), r.imageKey, `${r.scale} ${r.from} ${r.to}`, r.scene.stage && r.to - r.from === 1 ? "heads" : ""));
     const saved = await readCaptured(dir, r.to - r.from);
     if (saved) { captured[index] = saved; const now = new Date(); await utimes(dir, now, now); done += r.to - r.from; } else todo.push({ index, r, dir });
   }
@@ -201,7 +224,7 @@ export async function captureAll(requests: CaptureRequest[], cacheDir: string, o
         const tmp = join(dirname(job.dir), `.${randomUUID()}`);
         await mkdir(tmp, { recursive: true });
         try {
-          const c = await captureOne(browser, job.r, tmp, () => { drawn++; });
+          const c = await captureOne(browser, job.r, tmp, () => { drawn++; }, o.signal);
           await writeFile(join(tmp, "manifest.json"), JSON.stringify(c));
           // Whatever is there was unusable, or another process has just made the same thing.
           await rm(job.dir, { recursive: true, force: true });

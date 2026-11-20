@@ -85,6 +85,15 @@ const trail = (ws: Word[], i: number, end: number, shots: number[] = [], pad = 0
   return shot === undefined ? to : Math.min(to, Math.max(earliest, shot - NEAR_SHOT));
 };
 
+/** The end of a line, after which the edit goes elsewhere: a finished sentence keeps its breath, so that lines from different places do not run into each other. */
+const finish = (ws: Word[], i: number, media: Media, shots: number[] | undefined, pad = 0.1, before = 0.07) => {
+  const w = ws[i]!, room = (ws[i + 1]?.start ?? Infinity) - w.end;
+  // The pauses of a narration are made with it. What the next line keeps in front of it is left alone, or it would be heard twice.
+  if (media.kind === "audio" || !/[.!?…]["'”’)\]]*$/.test(w.text) || room / 2 < pad) return trail(ws, i, media.duration, shots, pad);
+  const long = Math.min(0.24, room - before), shot = shots?.find((s) => s >= w.end - shave(w, 0.03));
+  return shot !== undefined && shot - NEAR_SHOT < w.end + long ? trail(ws, i, media.duration, shots, pad) : Math.min(media.duration, w.end + Math.max(pad, long));
+};
+
 /** Moves a cut that falls inside a word to the nearer side of it. */
 function offWord(ctx: Context, media: Media, t: number, side: "in" | "out"): number {
   const ws = ctx.transcripts.get(media.id)?.words ?? [], shots = ctx.shots?.get(media.id), i = ws.findIndex((w) => t > w.start + 0.03 && t < w.end - 0.03);
@@ -226,7 +235,7 @@ export class Editor {
   /** Splits a stretch of words at fillers and long pauses. */
   private runs(ws: Word[], first: number, last: number, media: Media, tighten: boolean): [number, number][] {
     const end = media.duration, shots = this.ctx.shots?.get(media.id);
-    if (!tighten) return [[lead(ws, first, shots), trail(ws, last, end, shots)]];
+    if (!tighten) return [[lead(ws, first, shots), finish(ws, last, media, shots)]];
     const out: [number, number][] = [], keepIn = Math.min(0.15, Math.max(0.06, this.pause * 0.2)), keepOut = Math.min(0.2, Math.max(0.08, this.pause * 0.3));
     let from = -1;
     const kept = [...Array(last - first + 1).keys()].map((i) => i + first).filter((i) => !ws[i]!.filler);
@@ -236,7 +245,7 @@ export class Editor {
       if (from < 0) from = i;
       const next = kept[k + 1], long = next !== undefined && ws[next]!.start - ws[i]!.end > this.pause;
       if (next === i + 1 && !long) return;
-      out.push([lead(ws, from, shots, keepIn), trail(ws, i, end, shots, keepOut)]);
+      out.push([lead(ws, from, shots, keepIn), next === undefined ? finish(ws, i, media, shots, keepOut, Math.max(0.07, keepIn)) : trail(ws, i, end, shots, keepOut)]);
       if (next === i + 1) this.removed.pauses++;
       if (next !== undefined) this.removed.seconds += lead(ws, next, shots, keepIn) - out.at(-1)![1];
       from = -1;

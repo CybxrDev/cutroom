@@ -105,6 +105,36 @@ function alike(words: OutputWord[], tr: Map<string, Transcript>): string[] {
 }
 
 /** What a careful editor would question. Short, most serious first. */
+const ENDS = /[.!?…]["'”’)\]]*$/;
+/** Seconds without a word after which a speaker has at least taken a breath. */
+const BREATH = 0.3;
+/** Places where the edit leaves or enters a speaker in the middle of a sentence and goes on somewhere else. */
+export function brokenSentences(words: OutputWord[], transcripts: Context["transcripts"]): string[] {
+  const at = new Map([...transcripts].map(([id, t]) => [id, new Map(t.words.map((w, i) => [w.id, i]))])), stops: string[] = [], starts: string[] = [];
+  const source = (w: OutputWord) => { const ws = transcripts.get(w.mediaId)?.words ?? [], i = at.get(w.mediaId)?.get(w.id) ?? -1; return { ws, i }; };
+  const some = (ws: { text: string }[]) => ws.map((w) => bit(w.text)).join(" ");
+  for (let k = -1; k < words.length; k++) {
+    const a = words[k], b = words[k + 1];
+    if (a && b && a.clipId === b.clipId) continue;
+    // Fillers and a repeated word may be left out in between.
+    if (a && b && a.mediaId === b.mediaId) { const d = source(b).i - source(a).i; if (d > 0 && d <= 4) continue; }
+    if (a) {
+      const { ws, i } = source(a), next = ws[i + 1];
+      if (i >= 0 && next && !next.filler && !ENDS.test(ws[i]!.text) && next.start - ws[i]!.end < BREATH) stops.push(`${bit(a.clipId)} after ${bit(a.id)} "${some(ws.slice(Math.max(0, i - 2), i + 1))}", which goes on "${some(ws.slice(i + 1, i + 5))}"`);
+    }
+    if (b) {
+      const { ws, i } = source(b), before = ws[i - 1];
+      // Leaving out the "And" or "But" that opens a sentence is good editing.
+      const joint = before && /^(and|but|so|then|well|now|because|or)[,]?$/i.test(before.text) && (i < 2 || ENDS.test(ws[i - 2]!.text));
+      if (i > 0 && before && !before.filler && !joint && !ENDS.test(before.text) && ws[i]!.start - before.end < BREATH) starts.push(`${bit(b.clipId)} at ${bit(b.id)} "${some(ws.slice(i, i + 3))}", after "${some(ws.slice(Math.max(0, i - 3), i))}"`);
+    }
+  }
+  return [
+    ...(stops.length ? [`Speech stops in the middle of a sentence: ${stops.slice(0, 4).join("; ")}. The voice does not come down there, so it sounds cut off. Take the whole sentence, end at an earlier one, or leave the line out.`] : []),
+    ...(starts.length ? [`Speech starts in the middle of a sentence: ${starts.slice(0, 4).join("; ")}. Start with the sentence, unless the rest stands alone.`] : []),
+  ];
+}
+
 export async function review(ctx: Context, t: Timeline, info?: FormatInfo): Promise<string[]> {
   const out: string[] = [], total = outputDuration(t), words = outputWords(t, ctx.transcripts), spans = clipSpans(t), used = new Set(t.main.map((c) => voiceOf(c).mediaId));
   for (const id of ctx.outdated ?? []) if (used.has(id)) out.push(`The file of ${id} changed after it was transcribed, so words, captions and cuts may no longer match it. Look at the clips, tell the user, and use import_media on the file to transcribe it again.`);
@@ -123,6 +153,7 @@ export async function review(ctx: Context, t: Timeline, info?: FormatInfo): Prom
   const around = (id: string, x: number) => { const ws = ctx.transcripts.get(id)?.words ?? []; let a = 0, b = ws.length; while (a < b) { const m = (a + b) >> 1; if (ws[m]!.start < x) a = m + 1; else b = m; } return ws.slice(Math.max(0, a - 3), a); };
   const clipped = spans.flatMap((s) => { if (s.clip.freeze) return []; const v = voiceOf(s.clip); return [v.in, v.out].flatMap((x) => around(v.mediaId, x).filter((w) => x > w.start + 0.06 && x < w.end - 0.06).map((w) => `${bit(w.id)} "${bit(w.text)}" at the edge of ${s.clip.id}`)); });
   if (clipped.length) out.push(`Cut through a word: ${clipped.slice(0, 5).join(", ")}. Use word ids, or trim.`);
+  out.push(...brokenSentences(words, ctx.transcripts));
   // A narration without footage of its own shows only the style's background, unless graphics take the place of a picture.
   const small = new Set((await Promise.all([...new Set(t.overlays.flatMap((o) => (o.type === "scene" ? [o.scene] : [])))].map(async (id) => ((await loadScene(id).catch(() => undefined))?.tags.some((x) => SMALL.has(x)) ? [id] : [])))).flat());
   const full = t.overlays.flatMap((o) => { const at = (o.type === "media" ? !o.rect : !small.has(o.scene)) ? resolveAnchor(t, o.at, ctx.transcripts) : undefined; return at === undefined ? [] : [{ from: at, to: at + o.duration }]; }).sort((a, b) => a.from - b.from);

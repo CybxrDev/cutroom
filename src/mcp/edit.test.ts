@@ -236,9 +236,23 @@ test("two files holding the same speech are aligned by it", () => {
   const t = build({ ...ctx, transcripts: new Map([["m1", ctx.transcripts.get("m1")!], ["m2", b]]) }, [{ media: "m1", from: "p0", to: "p2", layout: "split", second: { media: "m2" } }]).finish();
   for (const x of t.main) assert.ok(Math.abs(lag(x) - 1.23) < 0.01);
 });
+test("a finished sentence keeps its breath before another place, and never sound that plays again", async () => {
+  // w6 "editor." is followed by a pause of a second, w5 "level" by none.
+  const after = async (clips: ClipForm[]) => (await make(clips)).t.main;
+  const [a] = await after([{ from: "w0", to: "w6", tighten: false }, { from: "p5" }]); assert.ok(Math.abs(a!.out - words[6]!.end - 0.24) < 1e-6);
+  const [b] = await after([{ from: "w0", to: "w5", tighten: false }, { from: "p5" }]); assert.ok(b!.out <= words[6]!.start && b!.out - words[5]!.end < 0.03);
+  const [c, d] = await after([{ from: "w34", to: "w37" }, { from: "p5" }]); assert.ok(c!.out <= d!.in, `${c!.out} ${d!.in}`);
+});
+test("a sentence broken off or joined in the middle is reported, fillers and an opening And are not", async () => {
+  const about = async (clips: ClipForm[]) => (await review(ctx, (await make(clips)).t)).filter((w) => /middle of a sentence/.test(w)).join("\n");
+  assert.match(await about([{ from: "w7", to: "w9" }, { from: "p5" }]), /stops in the middle of a sentence: c1 after w9 "The hardest bug", which goes on "took three weeks to"/);
+  assert.match(await about([{ from: "w40", to: "w41" }]), /starts in the middle of a sentence: c1 at w40/);
+  assert.equal(await about([{ from: "p0", to: "p2" }, { from: "p5" }]), "");
+  assert.equal(await about([{ from: "w7", to: "w9" }, { from: "w10", to: "w14" }]), "");
+});
 test("a start for the second picture is kept or explained", async () => {
   const { t, e } = await make([{ from: "p4", layout: "pip", second: { media: "m2", from: 28 } }]);
-  assert.equal(t.main[0]!.in, 28); assert.match(e.notes.join(), /m2 ends at 30\.0s.*last frame is held.*start it at 25\.7s or earlier/);
+  assert.equal(t.main[0]!.in, 28); assert.match(e.notes.join(), /m2 ends at 30\.0s.*last frame is held.*start it at 25\.5s or earlier/);
   await assert.rejects(make([{ from: "p4", layout: "pip", second: { media: "m2", from: 31 } }]), /30\.0s long, so second.from cannot be 31/);
   const wrap = await make([{ from: "p4", layout: "split", second: { media: "m2", from: 24 } }, { from: "p0", layout: "split", second: { media: "m2" } }]);
   assert.match(wrap.e.notes.join(), /m2 is used up, so it starts again from 0/);

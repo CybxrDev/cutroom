@@ -216,6 +216,20 @@ test("overlays are on every one of their frames and on no other, each frame in s
   assert.deepEqual(problems.slice(0, 12), [], `${problems.length} wrong frames`);
 });
 
+test("a card that covers the whole frame never blinks away", async () => {
+  // Solid from one side to the other for a while, see-through before and after: Chromium then saves the pictures in two pixel formats.
+  const dir = join(home, "library", "scenes", "cover");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "scene.json"), JSON.stringify({ description: "", props: {} }));
+  await writeFile(join(dir, "index.html"), `<div style="position:absolute;inset:0;background:#0a0"></div><script>window.scene={mount(){},update(t){const f=Math.round(t*30);document.querySelector("div").style.clipPath=f<8?"inset("+(8-f)*5+"% 0 0 0)":f>40?"inset(0 0 "+(f-40)*4+"% 0)":"none";document.querySelector("div").style.background="rgb(0,"+(150+f)+",0)"}}</script>`);
+  const t = make({ main: [{ id: "a", mediaId: "rb", in: 0, out: 2.5, layout: { type: "fill", focus: { x: 0, y: 0 } } }], overlays: [{ id: "c", type: "scene", scene: "cover", at: { t: 0.2 }, duration: 2 }] });
+  const { file } = await renderTimeline(id, t, at("cover.mp4"), { quality: "final" });
+  const { stdout: d } = await run(FFMPEG, ["-v", "error", "-i", file, "-vf", "crop=20:20:iw/2:ih/4,scale=1:1:flags=area,format=rgb24", "-f", "rawvideo", "-"]);
+  // Sampled a quarter of the way down, where the card is solid from its frame 4 to its frame 56.
+  const green = Array.from({ length: d.length / 3 }, (_, f) => f).filter((f) => d[f * 3 + 1]! > 100);
+  assert.deepEqual(Array.from({ length: 53 }, (_, i) => 10 + i).filter((f) => !green.includes(f)), []); assert.ok(green[0]! >= 6 && green.at(-1)! < 66);
+});
+
 test("captions follow words, and a second render reuses everything", async () => {
   const t = make({ main: [{ id: "a", mediaId: "m", in: 0.5, out: 2.9 }], captions: { emphasize: ["world"], corrections: { "m:w0": "Howdy" } } });
   const pages = captionPages(t, new Map([["m", (await (await import("../core/store.ts")).getTranscript(id, "m"))!]]));
