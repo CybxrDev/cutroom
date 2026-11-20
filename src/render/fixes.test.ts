@@ -53,6 +53,10 @@ test("a frozen picture stands still and silent, and a covered word cannot be hea
   assert.ok(await level(file, 1.1, 1.9) < 0.001); assert.ok(await level(file, 2.1, 2.9) > 0.05);
   const mute = make({ main: [{ id: "a", mediaId: "r", in: 0.4, out: 2, speed: 0.8 }], audio: { masks: [{ mediaId: "r", word: "w1", sound: "mute" }] } }), m = await render.renderTimeline(id, mute, at("mute.mp4"), { faces }), out = (s: number) => (s - 0.4) / 0.8;
   assert.ok(await level(m.file, out(1.02), out(1.38)) < 0.001, "the word is heard"); assert.ok(await level(m.file, out(0.55), out(0.85)) > 0.05); assert.ok(await level(m.file, out(1.55), out(1.85)) > 0.05);
+  // Laid over another picture, or used as music, the same footage keeps the word covered.
+  const over = make({ main: [{ id: "a", mediaId: "r", in: 0, out: 2, volume: 0 }], overlays: [{ id: "o", type: "media", mediaId: "r", in: 0.4, at: { t: 0 }, duration: 1.6, volume: 1 }], audio: { masks: [{ mediaId: "r", word: "w1", sound: "mute" }] } });
+  const song = make({ main: [{ id: "a", mediaId: "r", in: 0, out: 2, volume: 0 }], audio: { music: [{ id: "m", mediaId: "r", at: { t: 0 }, in: 0.4, volume: 1, fade: 0, duck: false }], masks: [{ mediaId: "r", word: "w1", sound: "mute" }] } });
+  for (const [name, x] of [["over", over], ["song", song]] as const) { const { file: f } = await render.renderTimeline(id, x, at(`${name}.mp4`), { faces }); assert.ok(await level(f, 0.62, 0.98) < 0.002, `${name}: the word is heard`); assert.ok(await level(f, 0.15, 0.45) > 0.05 && await level(f, 1.15, 1.45) > 0.05, name); }
   await assert.rejects(render.renderTimeline(id, make({ main: [{ id: "a", mediaId: "r", in: 0, out: 1 }], audio: { masks: [{ mediaId: "r", word: "w99" }] } }), at("no.mp4"), { faces }), /w99/);
 });
 test("only colour tables that Cutroom wrote get past the filter gate", () => {

@@ -159,6 +159,47 @@ test("an edit plays the same from the FCPXML as from the renderer", async () => 
   }
 });
 
+/** Loudness, in dB, of one tone in a stretch of one audio track. */
+async function tone(file: string, track: number, from: number, to: number, hz: number): Promise<number> {
+  const RATE = 16000, { stdout } = await run(FFMPEG, ["-v", "error", "-ss", from.toFixed(4), "-t", (to - from).toFixed(4), "-i", file, "-map", `0:a:${track}`, "-ac", "1", "-ar", String(RATE), "-f", "f32le", "-"]), d = new Float32Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + (stdout.length & ~3)));
+  let a = 0, b = 0; for (const [i, x] of d.entries()) { const v = x * (1 - Math.cos(2 * Math.PI * i / d.length)); a += v * Math.cos(2 * Math.PI * hz * i / RATE); b += v * Math.sin(2 * Math.PI * hz * i / RATE); }
+  return 20 * Math.log10(2 * Math.hypot(a, b) / d.length + 1e-9);
+}
+test("a covered word cannot be heard in any sound that the FCPXML points to", async () => {
+  // The voice is a tone of 440 Hz and the game a tone of 300 Hz, each on its own track. The word is said from 3.0 to 3.4s, and "again" from 6.0 to 6.3s.
+  const talk = join(footage, "swears.mkv"), voice = join(footage, "voice.m4a"), size = [640, 360] as const;
+  await ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=10", "-f", "lavfi", "-i", "sine=440:d=10", "-f", "lavfi", "-i", "sine=300:d=10", "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "14", "-pix_fmt", "yuv420p", "-c:a", "aac", talk]);
+  await ffmpeg(["-f", "lavfi", "-i", "sine=440:d=6", "-c:a", "aac", voice]);
+  const id = await makeProject("Swearing", { m1: { path: talk, duration: 10, width: 640, height: 360, fps: 30 }, v: { path: voice, kind: "audio", duration: 6 } });
+  await saveWords(id, "m1", [["you", 2.5, 2.8], ["damn", 3, 3.4], ["bug", 3.6, 3.9], ["again", 6, 6.3], ["fine", 8.2, 8.5]]); await saveWords(id, "v", [["oh", 0.5, 0.8], ["hell", 1, 1.4]]);
+  const t = Timeline.parse({ schema: 1, format: { width: size[0], height: size[1], fps: 30 }, captions: { enabled: false }, main: [
+    { id: "c1", mediaId: "m1", in: 2.23, out: 4, zoom: { from: 1, to: 1.3, ease: "linear" } }, { id: "c2", mediaId: "m1", in: 2.4, out: 4.4, speed: 2 }, { id: "c3", mediaId: "m1", in: 5, out: 5.95 },
+    // The clip before fades out over the start of this one, and its next word is the one to cover.
+    { id: "c4", mediaId: "m1", in: 2.9, out: 3.9, layout: { type: "split", ratio: 0.5 }, transitionIn: { type: "fade", duration: 0.5 } }, { id: "c5", mediaId: "v", in: 0.2, out: 2 }, { id: "c6", mediaId: "m1", in: 8, out: 9 },
+  ], overlays: [{ id: "o", type: "media", mediaId: "m1", in: 2.8, at: { clip: "c6", offset: 0.1 }, duration: 0.8, volume: 1, rect: { x: 0, y: 0, w: 0.4, h: 0.4 } }],
+  audio: { masks: [{ mediaId: "m1", word: "w1" }, { mediaId: "m1", word: "w3", sound: "mute" }, { mediaId: "v", word: "w1" }] } });
+  const dir = join(scratch, "covered"); await mkdir(dir);
+  const words = new Map([["m1", (await getTranscript(id, "m1"))!], ["v", (await getTranscript(id, "v"))!]]), h = await handoff(id, t, { transcripts: words, title: "Covered", name: "covered", dir, faces: noFaces });
+  assert.deepEqual(h.warnings, []); assert.ok(h.lost.some((l) => /covered for good/.test(l)));
+  const { root, shown } = await check(h.file, 30), spans = clipSpans(t), fileOf = (p: (typeof shown)[number]) => decodeURIComponent(new URL(all(p.asset!, "media-rep")[0]!.attrs.src!).pathname);
+  let heard = 0;
+  // The clip that fades out holds the muted word. Everything that plays while a covered word is said, also with its sound switched off, since another editor may switch it on.
+  const probe = async (at: number, lane = 0) => { for (const p of shown.filter((p) => (!lane || p.lane === lane) && p.asset?.attrs.hasAudio && at >= p.start && at < p.end)) {
+    const file = fileOf(p), s = p.source(at); assert.notEqual(file, talk); assert.notEqual(file, voice); assert.doesNotMatch(file, /m1-Swears/i);
+    for (let track = 0; track < +p.asset!.attrs.audioSources!; track++) { for (const hz of [440, 300]) { const db = await tone(file, track, s - 0.08, s + 0.08, hz); assert.ok(db < -70, `${hz} Hz at ${db.toFixed(0)} dB, ${at.toFixed(2)}s, ${p.element.attrs.name}`); } const b = await tone(file, track, s - 0.08, s + 0.08, 1000); assert.ok(/fade/.test(p.element.attrs.name!) ? b < -70 : b > -40, `bleep at ${b.toFixed(0)} dB, track ${track} at ${s.toFixed(2)}s of ${file}`); }
+    heard++;
+  } };
+  await probe(spans[0]!.start + 3.2 - 2.23); await probe(spans[1]!.start + (3.2 - 2.4) / 2); await probe(spans[3]!.start + 0.3); await probe(spans[4]!.start + 1); await probe(spans[5]!.start + 0.1 + 0.4, 1);
+  assert.equal(heard, 7);
+  const fading = shown.find((p) => /fade/.test(p.element.attrs.name!))!; assert.ok((await tone(fileOf(fading), 0, fading.source(fading.start + 0.2), fading.source(fading.start + 0.3), 440)) < -70);
+  // The words around it are untouched, and so is the picture.
+  const first = shown.find((p) => p.lane === 0)!; for (const s of [2.65, 3.75]) assert.ok(await tone(fileOf(first), 0, first.source(s - 2.23) - 0.05, first.source(s - 2.23) + 0.05, 440) > -22);
+  const video = join(dir, "render.mp4"); await renderTimeline(id, t, video, { quality: "final", faces: noFaces });
+  for (const at of [0.5, 1.2, spans[1]!.start + 0.5, spans[3]!.start + 0.7]) { const mine = await frame(root, at + 0.001, 320), off = Math.min(...await Promise.all([-1, 0, 1].map(async (k) => difference(mine.data, await videoFrame(video, at + 0.001 + k / 30, mine.w, mine.h))))); assert.ok(off < 12, `at ${at.toFixed(2)}s the pictures differ by ${off.toFixed(1)}`); }
+  // Clips without such a word still use the footage itself, or its copy for editors.
+  assert.ok(shown.some((p) => p.lane === 0 && p.start === spans[5]!.start && !/covered/.test(p.element.attrs.name!)));
+});
+
 test("publish makes one folder with everything, twice without harm", async () => {
   const file = join(footage, "clip.mp4"); await flashBeep(file, { seconds: 6, size: "1280x720" });
   const id = await makeProject("Kit", { m1: { path: file, duration: 6, width: 1280, height: 720, fps: 30 }, st: { path: join(footage, "bild.png"), kind: "image", hasAudio: false, attribution: { source: "wikimedia", author: "Ann", license: "CC BY 4.0", creditRequired: true } } });

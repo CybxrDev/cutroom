@@ -45,6 +45,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
 
   const transcripts = new Map<string, Transcript>();
   const speakers = new Set(timeline.main.flatMap((c) => c.secondary?.mediaId ? [c.mediaId, c.secondary.mediaId] : [c.mediaId]));
+  for (const m of timeline.audio.masks ?? []) speakers.add(m.mediaId);
   for (const id of speakers) { const t = await getTranscript(projectId, id); if (t) transcripts.set(id, t); }
   if (timeline.captions.enabled && !transcripts.size) warnings.push("No captions: none of the clips has a transcript yet. Analyze the media first, or turn captions off.");
 

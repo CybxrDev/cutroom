@@ -5,7 +5,7 @@ import type { FaceTrack } from "../analyze/types.ts";
 import { FFPROBE, SAFE_INPUT, ffmpeg, run } from "../core/ffmpeg.ts";
 import { renderCacheDir } from "../core/paths.ts";
 import type { Clip, Media, Note, Rect, Timeline, Transcript } from "../core/schema.ts";
-import { getMedia, getProject } from "../core/store.ts";
+import { getMedia, getProject, getTranscript } from "../core/store.ts";
 import { clipSpans, outputWords, resolveAnchor } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
 import { DUCK, VOICE_LUFS, measureLoudness } from "../render/audio.ts";
@@ -16,11 +16,12 @@ import { cameraAt, cameraPath } from "../render/reframe.ts";
 import { RATE, sfxFile } from "../render/sfx.ts";
 import { clipView, fitSize } from "../render/video.ts";
 import type { Chapter } from "./chapters.ts";
+import { coveredCopy, covers } from "./covered.ts";
 import { VERSION, add, decimal, document, fileUrl, frameLength, inOrder, nearest, node, over, pose, seconds, time, times, volume, write } from "./fcpxml.ts";
 import type { Node, Pose, Time } from "./fcpxml.ts";
 import { drawLayers, facesIn } from "./layers.ts";
 
-type Facts = { frame?: Time; start: Time; frames: number; length: number; channels: number[]; rate: number; format: string; codec?: string; hdr?: string };
+type Facts = { frame?: Time; start: Time; frames: number; length: number; channels: number[]; rate: number; format: string; codec?: string; hdr?: string; tenBit?: boolean };
 /** Timecode of the first frame, counted in frames. Drop-frame timecode, written with a semicolon, skips numbers but no frames. */
 export function timecodeFrames(tc: string, fps: number): number {
   const m = /^(\d+):(\d+):(\d+)([:;.])(\d+)$/.exec(tc);
@@ -37,11 +38,13 @@ async function factsOf(path: string, signal?: AbortSignal): Promise<Facts> {
   const fps = average ? (Math.abs(near - average) / average < 0.02 ? near : Math.round(average * 1000) / 1000) : 0, frame = fps ? frameLength(fps) : undefined;
   const tc = [v, ...streams, data.format].map((s) => s?.tags?.timecode).find((x) => typeof x === "string") as string | undefined, length = Number(v?.duration ?? 0) || Number(data.format?.duration ?? 0);
   return {
-    ...(frame && { frame }), start: frame && tc ? times(time(timecodeFrames(tc, fps)), frame) : time(0), frames: frame ? Math.max(1, Math.floor(length / seconds(frame) + 0.01)) : 0, length, channels: a.map((s) => Number(s.channels) || 2), rate: Number(a[0]?.sample_rate) || RATE, format: String(data.format?.format_name ?? ""), codec: v?.codec_name,
+    ...(frame && { frame }), start: frame && tc ? times(time(timecodeFrames(tc, fps)), frame) : time(0), frames: frame ? Math.max(1, Math.floor(length / seconds(frame) + 0.01)) : 0, length, channels: a.map((s) => Number(s.channels) || 2), rate: Number(a[0]?.sample_rate) || RATE, format: String(data.format?.format_name ?? ""), codec: v?.codec_name, tenBit: /p01[02]|1[02][lb]e/.test(String(v?.pix_fmt ?? "")),
     ...(v?.color_transfer === "arib-std-b67" ? { hdr: "9-18-9 (Rec. 2020 HLG)" } : v?.color_transfer === "smpte2084" ? { hdr: "9-16-9 (Rec. 2020 PQ)" } : {}),
   };
 }
 
+/** `offset`: the source time at which a copy of part of a file begins. */
+type Asset = { id: string; facts: Facts; format?: string; still: boolean; length: number; offset?: number };
 type Panel = { src: Source; from: number; x: number; y: number; w: number; h: number; crop?: Rect | undefined; focus?: { x: number; y: number } | undefined; zoom?: Clip["zoom"]; whole?: boolean; close?: boolean };
 const topLeft = (v: number, size: number, window: number) => Math.min(size - window, Math.max(0, v * size - window / 2));
 /** The parts of the frame a clip fills, as the renderer divides it. */
@@ -96,7 +99,7 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
   const faces = await facesIn(projectId, t, sources, find, signal).catch((e) => { signal?.throwIfAborted(); warnings.push(`Faces were not tracked, so clips are framed on the centre. (${(e as Error).message.split("\n")[0]})`); return new Map<string, FaceTrack>(); });
 
   // Resources. Every file becomes one asset, and formats are shared.
-  const formats = new Map<string, string>(), resources: Node[] = [], assets = new Map<string, { id: string; facts: Facts; format?: string; still: boolean; length: number }>();
+  const formats = new Map<string, string>(), resources: Node[] = [], assets = new Map<string, Asset>();
   let next = 1;
   const formatOf = (frame: Time | undefined, w: number, h: number, space = "1-1-1 (Rec. 709)") => {
     const key = `${frame ? write(frame) : ""} ${w} ${h} ${space}`;
@@ -136,9 +139,26 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
     }
     return asset(key, m.path, m.name, size);
   };
+  const hidden = await covers(t, sources, (id) => getMedia(project, id), async (id) => (transcripts.get(id) ?? await getTranscript(projectId, id))?.words, signal), clean: { id: string; from: number; to: number; asset: Asset }[] = [];
+  if (hidden.size) lost.add("Bleeped and muted words cannot be brought back there: their clips use copies of the footage, in the media folder, whose sound is covered for good.");
+  /** The file for one stretch of source time. Where a word must not be heard it is a copy without that word, picture included, so nothing in the editor leads to the original sound. */
+  const assetFor = async (m: Media, from: number, to: number, needed = 0): Promise<Asset> => {
+    const spans = hidden.get(m.id), src = sources.get(m.id)!, near = 0.1, spare = 1;
+    if (!spans?.some((s) => s.start < to + near && s.end > from - near)) return ownAsset(m, needed);
+    const end = Math.min(src.duration, to), ready = clean.find((c) => c.id === m.id && c.from <= from && c.to >= end);
+    if (ready) return ready.asset;
+    x.report?.(0.08, `Covering words in ${m.name}`);
+    const facts = await factsOf(m.path, signal), frame = facts.frame ?? F, begin = Math.max(0, from - spare), start = src.video ? Math.floor(begin / seconds(frame) + 1e-6) * seconds(frame) : begin, stopAt = Math.min(src.duration, to + spare);
+    const out = join(media, `${m.id}-covered-${clean.length + 1}.${src.video || facts.channels.length > 1 ? "mov" : "wav"}`);
+    await coveredCopy(src, spans, { from: start, to: stopAt, channels: facts.channels, ...(src.video && { rate: `${frame.d}/${frame.n}`, frame: seconds(frame) }), tenBit: facts.tenBit, out, signal });
+    const made: Asset = { ...await asset(out, out, `${m.name} (words covered)`, src.video ? { width: src.width, height: src.height } : {}), offset: start };
+    clean.push({ id: m.id, from: start, to: stopAt, asset: made });
+    return made;
+  };
   const RATES: [number, string][] = [[24000 / 1001, "23.98"], [24, "24"], [25, "25"], [30000 / 1001, "29.97"], [30, "30"], [60, "60"], [48000 / 1001, "47.95"], [48, "48"], [50, "50"], [60000 / 1001, "59.94"]];
   /** Plays part of an asset at a speed. from is its source time. Real time is kept: a file of another rate is sampled, not slowed. */
-  const timing = (a: { facts: Facts; still: boolean; length: number }, from: number, speed: number, frames: number) => {
+  const timing = (a: Asset, from: number, speed: number, frames: number) => {
+    from -= a.offset ?? 0;
     const v = decimal(speed), start = over(a.facts.start, v);
     if (a.still) return { start: at(0), local: at(0), nodes: [] as Node[] };
     const last = Math.floor((seconds(a.facts.start) + a.length) / speed / seconds(F) + 1e-6), first = Math.ceil(seconds(start) / seconds(F) - 1e-6);
@@ -167,8 +187,8 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
   };
   /** One picture source as a clip of the editor, posed the way the renderer places it. */
   const picture = async (p: Panel, clip: Clip, span: Span, o: { frames: number; sound?: number; after?: boolean; opacity?: [number, number][]; name: string }) => {
-    const m = getMedia(project, p.src.id), a = await ownAsset(m, clip.out - clip.in), track = faces.get(p.src.id), mo = motion(p, clip, span, track, W, H, fps), shift = o.after ? span.endFrame - span.startFrame : 0;
-    const tm = timing(a, p.from + shift / fps * clip.speed, clip.speed, o.frames), steps = o.after ? [0, o.frames] : mo.moves, fade = o.opacity ?? [[0, 1]];
+    const m = getMedia(project, p.src.id), shift = o.after ? span.endFrame - span.startFrame : 0, first = p.from + shift / fps * clip.speed, a = await assetFor(m, first, first + o.frames / fps * clip.speed, clip.out - clip.in), track = faces.get(p.src.id), mo = motion(p, clip, span, track, W, H, fps);
+    const tm = timing(a, first, clip.speed, o.frames), steps = o.after ? [0, o.frames] : mo.moves, fade = o.opacity ?? [[0, 1]];
     const opacity = (f: number) => { const b = fade.findIndex(([x]) => x >= f); if (b < 0) return fade.at(-1)![1]; if (!b) return fade[0]![1]; const [x0, v0] = fade[b - 1]!, [x1, v1] = fade[b]!; return v0 + (v1 - v0) * (f - x0) / (x1 - x0); };
     const poses: Pose[] = [...new Set([...steps, ...(o.opacity ?? []).map(([f]) => f)])].sort((x, y) => x - y).map((f) => ({ at: add(tm.local, at(f)), ...mo.at(o.after ? shift : f), opacity: opacity(f) }));
     const still = a.still, hears = !still && o.sound !== undefined && o.sound > 0 && p.src.audio, extra = hears && p.src.id === clip.mediaId ? trackNodes(p.src, clip, a) : { nodes: [], gain: 1 }, mid = mo.at(Math.round(o.frames / 2));
@@ -176,12 +196,10 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
     return { local: tm.local, make: (attrs: Node["attrs"], inner: Node[] = []) => node(still ? "video" : "asset-clip", { ref: a.id, ...attrs, name: o.name, start: write(tm.start), duration: write(at(o.frames)), ...(still ? {} : { format: a.format, tcFormat: "NDF", srcEnable: hears || !p.src.audio ? undefined : "video", audioRole: hears ? "dialogue" : undefined }) }, inOrder([...tm.nodes, ...crop, ...pose(poses), ...(hears ? volume(o.sound! * extra.gain) : []), ...extra.nodes, ...inner])) };
   };
   const soundClip = async (m: Media, from: number, frames: number, role: string, levels: (local: Time) => Node[], speed = 1, clip?: Clip) => {
-    const a = await ownAsset(m), tm = timing(a, from, speed, frames), src = sources.get(m.id)!, tracks = clip ? trackNodes(src, clip, a).nodes : [];
+    const a = await assetFor(m, from, from + frames / fps * speed), tm = timing(a, from, speed, frames), src = sources.get(m.id)!, tracks = clip ? trackNodes(src, clip, a).nodes : [];
     return (lane: number, offset: Time) => node("asset-clip", { ref: a.id, lane, offset: write(offset), name: m.name, start: write(tm.start), duration: write(at(frames)), srcEnable: src.video ? "audio" : undefined, audioRole: role }, inOrder([...tm.nodes.filter((n) => n.tag !== "conform-rate" || src.video), ...levels(tm.local), ...tracks]));
   };
 
-  const hide = new Set((t.audio.masks ?? []).map((m) => `${m.mediaId}:${m.word}`)), masked = hide.size ? outputWords(t, transcripts).filter((w) => hide.has(`${w.mediaId}:${w.id}`)) : [];
-  if (masked.length) warnings.push(`${masked.length} masked word${masked.length > 1 ? "s are" : " is"} HEARD in the editor file, because it uses the original sound. Each has a marker: cover them there, or post the rendered video.`);
   if (t.overlays.some((o) => o.behind)) lost.add("Titles and pictures that lie behind a person are in front of them in the file.");
   let backdropStill: string | undefined;
   for (const [i, span] of spans.entries()) {
@@ -209,7 +227,6 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
     const mended = [clip.repair, clip.secondary?.repair].flatMap((r) => r && !clip.freeze ? [r.grade && "colour", r.steady && "steadying", r.cut && "a new background"].filter(Boolean) : []).join(", ");
     if (mended) { markers[i]!.push(node("marker", { start: write(spine[i]!.local), duration: write(F), value: `As filmed. The render has: ${mended}` })); lost.add("Colour corrections, steadying and cut-out backgrounds are not in the file: those clips are as filmed, each with a marker."); }
     if (voiceOver && !clip.freeze && clip.volume > 0 && own.audio) sounds.push({ startFrame: span.startFrame, endFrame: span.endFrame, order: 0, make: await soundClip(getMedia(project, clip.mediaId), clip.in, frames, "dialogue", () => volume(clip.volume * voiceGain), clip.speed, clip) });
-    for (const w of masked) if (w.clipId === clip.id) markers[i]!.push(node("marker", { start: write(add(spine[i]!.local, at(Math.round((w.start - span.start) * fps)))), duration: write(F), value: "Cover this word" }));
     if (into) {
       const before = spans[i - 1], old = before && panels(sources, before.clip, W, H);
       const more = old?.[0] && (old[0].src.kind === "image" || old[0].src.duration - (old[0].from + before!.clip.out - before!.clip.in) > long / fps * before!.clip.speed);
@@ -232,7 +249,7 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
     const k = o.fit === "cover" ? Math.max(bw / src.width, bh / src.height) : Math.min(bw / src.width, bh / src.height), w = o.fit === "cover" ? bw : src.width * k, h = o.fit === "cover" ? bh : src.height * k, d = Math.max(1, Math.floor(Math.min(ENTER, frames / fps / 2) * fps + 0.5));
     const zoom = o.motion === "push-in" ? { from: 1, to: 1.12, ease: "linear" as const } : o.motion === "pull-out" ? { from: 1.12, to: 1, ease: "linear" as const } : undefined;
     const p: Panel = { src, from: o.in, x: box.x * W + (bw - w) / 2, y: box.y * H + (bh - h) / 2, w, h, focus: { x: 0.5, y: 0.5 }, ...(zoom && { zoom }) }, fake: Clip = { id: "x", mediaId: o.mediaId, in: o.in, out: o.in + frames / fps, speed: 1, volume: 1, layout: { type: "fill", focus: "auto" }, ...(zoom && { zoom }) };
-    const mo = motion(p, fake, { clip: fake, index: 0, start: 0, end: frames / fps, startFrame: 0, endFrame: frames }, undefined, W, H, fps), a = await ownAsset(m, o.in + frames / fps), tm = timing(a, o.in, 1, frames), fades = (kind: string) => kind === "fade" || kind === "pop", rise = (q: number) => (H - p.y) * (1 - Math.min(1, Math.max(0, q))) ** 3 / H * 100;
+    const mo = motion(p, fake, { clip: fake, index: 0, start: 0, end: frames / fps, startFrame: 0, endFrame: frames }, undefined, W, H, fps), a = await assetFor(m, o.in, o.in + frames / fps, o.in + frames / fps), tm = timing(a, o.in, 1, frames), fades = (kind: string) => kind === "fade" || kind === "pop", rise = (q: number) => (H - p.y) * (1 - Math.min(1, Math.max(0, q))) ** 3 / H * 100;
     const steps = new Set([0, frames]); for (const q of [0.25, 0.5, 1]) { if (o.enter !== "cut") steps.add(Math.round(d * q)); if (o.exit !== "cut") steps.add(Math.round(frames - d * q)); }
     const poses = [...steps].sort((x, y) => x - y).map((f): Pose => {
       const s = mo.at(f), pan = o.motion === "pan" ? { scale: 1 / 0.88, dx: -(0.12 * f / Math.max(1, frames - 1) - 0.06) / 0.88 * w / H * 100 } : { scale: 1, dx: 0 };
@@ -252,7 +269,7 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
     if (from >= total || !src.audio) { warnings.push(`Music "${m.id}" is not in the editor file.`); continue; }
     const until = Math.min(total, m.duration ? from + Math.round(m.duration * fps) : total), fade = Math.round(Math.min(m.fade, (until - from) / fps / 2) * fps);
     for (let f = from, source = m.in; f < until;) {
-      const a = await ownAsset(info), frames = Math.min(until - f, Math.max(1, Math.floor((a.length - source) * fps))), begin = f, end = f + frames, moments = [...new Set([begin, end, ...(m.duck ? speech.flatMap((w) => [w.start - 0.25, w.start, w.end, w.end + 0.6].map((s) => Math.round(s * fps))) : [])])].filter((q) => q >= begin && q <= end).sort((x, y) => x - y);
+      const a = await assetFor(info, 0, src.duration), frames = Math.min(until - f, Math.max(1, Math.floor((a.length - source) * fps))), begin = f, end = f + frames, moments = [...new Set([begin, end, ...(m.duck ? speech.flatMap((w) => [w.start - 0.25, w.start, w.end, w.end + 0.6].map((s) => Math.round(s * fps))) : [])])].filter((q) => q >= begin && q <= end).sort((x, y) => x - y);
       sounds.push({ startFrame: begin, endFrame: end, order: 1, make: await soundClip(info, source, frames, "music", (local) => volume(m.volume * otherGain, moments.map((q) => ({ at: add(local, at(q - begin)), gain: m.duck ? ducked(q / fps) : 1 })), { in: begin === from && fade ? at(fade) : undefined, out: end === until && fade ? at(fade) : undefined })) });
       f = end; source = 0;
       if (a.length * fps < 2) break;
@@ -263,7 +280,7 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
     if (from >= total) { warnings.push(`Sound "${s.id}" is not in the editor file: its place is no longer in the edit.`); continue; }
     const raw = await sfxFile(s.sound, join(renderCacheDir(projectId), "sfx")), wav = join(media, `sound-${s.sound}.wav`);
     if (raw && !assets.has(wav)) await ffmpeg(["-f", "f32le", "-ar", String(RATE), "-ac", "1", "-i", raw, "-ac", "2", "-af", "pan=stereo|c0=c0|c1=c0", "-c:a", "pcm_s24le", wav], stop);
-    const a = raw ? await asset(wav, wav, `Sound ${s.sound}`, {}) : await ownAsset(getMedia(project, s.sound)), frames = Math.min(total - from, Math.max(1, Math.floor(a.length * fps)));
+    const a = raw ? await asset(wav, wav, `Sound ${s.sound}`, {}) : await assetFor(getMedia(project, s.sound), 0, sources.get(s.sound)!.duration), frames = Math.min(total - from, Math.max(1, Math.floor(a.length * fps)));
     if (raw) sounds.push({ startFrame: from, endFrame: from + frames, order: 2, make: (lane, offset) => node("asset-clip", { ref: a.id, lane, offset: write(offset), name: `Sound ${s.sound}`, start: "0s", duration: write(at(frames)), audioRole: "effects" }, volume(s.volume * otherGain)) });
     else sounds.push({ startFrame: from, endFrame: from + frames, order: 2, make: await soundClip(getMedia(project, s.sound), 0, frames, "effects", () => volume(s.volume * otherGain)) });
   }

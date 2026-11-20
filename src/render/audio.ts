@@ -58,7 +58,7 @@ async function maskedSpans(c: AudioContext): Promise<Masked[]> {
   const out: Masked[] = [];
   for (const ms of Map.groupBy(c.timeline.audio.masks ?? [], (m) => `${m.sound} ${m.mediaId}`).values()) {
     const { mediaId, sound } = ms[0]!, src = c.sources.get(mediaId), words = c.transcripts.get(mediaId)?.words;
-    if (!src || !c.spans.some((s) => s.clip.mediaId === mediaId || s.clip.secondary?.mediaId === mediaId)) continue;
+    if (!src?.audio) continue;
     // A word that must not be heard is never let through quietly.
     if (!words) throw new Error(`Words of "${mediaId}" are to be covered, but it has no transcript to find them in. Import the file again, or remove the mask.`);
     out.push(...(await maskSpans(c.media.get(mediaId)!, words, ms.map((m) => m.word), c.signal ? { signal: c.signal } : {})).map((s) => ({ mediaId, sound, start: s.start, end: s.end })));
@@ -166,6 +166,8 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
 
   type Item = { args: string[]; at: number; filters: string[]; duck?: boolean; src?: Source };
   const items: Item[] = [];
+  /** Footage laid over the edit, or used as music or a sound, falls silent where its covered words are. A little wider, because the filter acts in steps of 21ms. */
+  const covered = (id: string, from: number) => masks.filter((m) => m.mediaId === id).map((m) => `volume=0:enable='between(mod(t+${n6(from)},${n6(c.sources.get(id)!.duration)}),${n6(m.start - 0.025)},${n6(m.end + 0.025)})'`);
   const place = (label: string, at: Parameters<typeof resolveAnchor>[1]) => {
     const s = resolveAnchor(t, at, c.transcripts);
     if (s === undefined) c.warnings.push(`${label} was left out: the clip or word it is attached to is no longer in the edit.`);
@@ -178,20 +180,20 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
     const src = c.sources.get(m.mediaId)!;
     if (!src.audio) { c.warnings.push(`Music "${m.id}" was left out: "${m.mediaId}" has no sound.`); continue; }
     const length = Math.min(m.duration ?? Infinity, total - at), fade = Math.min(m.fade, length / 2);
-    items.push({ at, src, duck: m.duck, args: ["-stream_loop", "-1", "-ss", String(m.in), "-t", String(length + 0.5), ...SAFE_INPUT, "-i", src.soundPath], filters: [`atrim=end=${length}`, ...(fade ? [`afade=t=in:d=${fade}`, `afade=t=out:st=${length - fade}:d=${fade}`] : []), `volume=${m.volume}`] });
+    items.push({ at, src, duck: m.duck, args: ["-stream_loop", "-1", "-ss", String(m.in), "-t", String(length + 0.5), ...SAFE_INPUT, "-i", src.soundPath], filters: [`atrim=end=${length}`, ...covered(m.mediaId, m.in), ...(fade ? [`afade=t=in:d=${fade}`, `afade=t=out:st=${length - fade}:d=${fade}`] : []), `volume=${m.volume}`] });
   }
   for (const s of t.audio.sfx) {
     const at = place(`Sound "${s.id}"`, s.at);
     if (at === undefined) continue;
     const built = await sfxFile(s.sound, join(c.cacheDir, "sfx")), src = c.sources.get(s.sound);
     if (built) items.push({ at, args: ["-f", "f32le", "-ar", String(RATE), "-ac", "1", "-i", built], filters: ["pan=stereo|c0=c0|c1=c0", `volume=${s.volume}`] });
-    else if (src?.audio) items.push({ at, src, args: [...SAFE_INPUT, "-i", src.soundPath], filters: [`volume=${s.volume}`] });
+    else if (src?.audio) items.push({ at, src, args: [...SAFE_INPUT, "-i", src.soundPath], filters: [...covered(s.sound, 0), `volume=${s.volume}`] });
     else throw new Error(`Sound "${s.sound}" does not exist. Use ${SFX.join(", ")} or the id of an imported audio file.`);
   }
   for (const l of c.layers) {
     if (l.kind !== "media" || !l.overlay.volume || !c.sources.get(l.overlay.mediaId)!.audio) continue;
     const length = Math.min((l.endFrame - l.startFrame) / t.format.fps, total);
-    items.push({ at: l.startFrame / t.format.fps, src: c.sources.get(l.overlay.mediaId)!, args: ["-ss", String(l.overlay.in), "-t", String(length), ...SAFE_INPUT, "-i", c.sources.get(l.overlay.mediaId)!.soundPath], filters: [`afade=t=in:d=${FADE}`, `afade=t=out:st=${Math.max(0, length - 0.05)}:d=0.05`, `volume=${l.overlay.volume}`] });
+    items.push({ at: l.startFrame / t.format.fps, src: c.sources.get(l.overlay.mediaId)!, args: ["-ss", String(l.overlay.in), "-t", String(length), ...SAFE_INPUT, "-i", c.sources.get(l.overlay.mediaId)!.soundPath], filters: [...covered(l.overlay.mediaId, l.overlay.in), `afade=t=in:d=${FADE}`, `afade=t=out:st=${Math.max(0, length - 0.05)}:d=0.05`, `volume=${l.overlay.volume}`] });
   }
 
   let bus = voice;
