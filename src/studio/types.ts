@@ -8,6 +8,8 @@ export type VersionSummary = {
   /** Set once a rendered file exists on disk. The url changes when the file does. */
   video?: { url: string; poster: string; quality: Quality };
   rendering?: RenderState;
+  /** Where the files for posting are, once they were made. */
+  published?: string;
 };
 export type OutputSummary = { id: string; title: string; versions: VersionSummary[] };
 export type ProjectSummary = { id: string; title: string; createdAt: string; mediaCount: number; outputs: OutputSummary[]; error?: string };

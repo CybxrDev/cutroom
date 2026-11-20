@@ -25,6 +25,7 @@ import { alwaysRules, changeAlways, changeStated, getGuide, guideFor, guides, pi
 import { picture, sheet } from "./images.ts";
 import type { Frame } from "./images.ts";
 import { catalogue, item, save } from "./library.ts";
+import { PublishForm, startPublish } from "./publish.ts";
 import { tryRepair } from "./repair.ts";
 import { findBeats } from "../repair/index.ts";
 import { matchScript, voiceScript } from "./narrate.ts";
@@ -381,12 +382,13 @@ When the user left review notes, answer each one you dealt with in answers, sayi
     },
   }),
   tool({
-    name: "render", title: "Render the video",
-    description: "Renders a version to MP4 as a job. draft is half size and quick, for review. final is full quality, for posting. Unchanged parts are reused. The finished job gives the file path and the Studio link where the user can watch and mark changes.",
-    input: z.strictObject({ project, output, version, quality: z.enum(["draft", "final"]).optional().describe("Default draft") }),
+    name: "render", title: "Render, make ready to post, or hand over to another editor",
+    description: "Renders a version to MP4 as a job, and gives the file path and the Studio link where the user can watch and mark changes. draft is half size and quick, for review; final is full quality.\npublish makes it ready to post: a folder with the final video, subtitles, description with chapters and credits, and thumbnails. Call it first with publish: {} for facts and a picture of thumbnail frames, then with your title, description and chosen thumbnails. editor: true adds a project to finish in DaVinci Resolve or Final Cut.",
+    input: z.strictObject({ project, output, version, quality: z.enum(["draft", "final"]).optional().describe("Default draft"), publish: PublishForm.optional() }),
     run: async (a) => {
-      const p = await getProject(a.project), o = pickOutput(p, a.output);
-      return report(await startRender({ projectId: p.id, outputId: o.id, version: pickVersion(o, a.version), quality: a.quality ?? "draft" }));
+      const p = await getProject(a.project), o = pickOutput(p, a.output), target = { projectId: p.id, outputId: o.id, version: pickVersion(o, a.version) };
+      if (a.publish) return report(await startPublish(p, target, a.publish));
+      return report(await startRender({ ...target, quality: a.quality ?? "draft" }));
     },
   }),
   tool({

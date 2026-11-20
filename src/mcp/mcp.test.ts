@@ -57,7 +57,7 @@ test("the caller can learn the tools: few, described, small, with short instruct
     for (const m of (guide + tools.map((t) => t.description).join(" ")).matchAll(/\b(?:open|import|read|compare|look|find|create|revise|check|job|save|search|fetch|review)_[a-z_]+/g)) assert.ok(names.has(m[0]) || /^(open_project|look_at)/.test(m[0]), `${m[0]} is not a tool`);
   }
   const { prompts } = await stdio.listPrompts();
-  assert.deepEqual(prompts.map((p) => p.name), ["make_short", "make_long_form", "make_devlog", "make_from_script", "apply_notes"]);
+  assert.deepEqual(prompts.map((p) => p.name), ["make_short", "make_long_form", "make_devlog", "make_from_script", "make_ready_to_post", "apply_notes"]);
   assert.match((await stdio.getPrompt({ name: "make_short", arguments: { footage: "~/a.mp4", seconds: "30" } })).messages[0]!.content.type, /text/);
   await assert.rejects(stdio.getPrompt({ name: "make_short" }), /needs: footage/);
 });

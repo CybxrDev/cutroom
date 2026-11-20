@@ -4,6 +4,7 @@ import { readdir, realpath, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { home, outputDir, projectDir } from "../core/paths.ts";
 import type { Note, Output, Project, Timeline, Transcript, Version } from "../core/schema.ts";
+import { publishedDir } from "../publish/files.ts";
 import { getNotes, getOutput, getProject, getTimeline, getTranscript } from "../core/store.ts";
 import { clipSpans, outputDuration, outputWords, resolveAnchor, spokenMedia } from "../core/time.ts";
 import { material, oneLine, REQUESTS } from "../mcp/text.ts";
@@ -39,12 +40,12 @@ async function outputSummary(projectId: string, o: Output, rendering: RenderLook
   return {
     id: o.id, title: o.title,
     versions: await Promise.all(o.versions.map(async (v) => {
-      const [file, notes] = await Promise.all([renderFile(projectId, o.id, v), getNotes(projectId, o.id, v.n).catch(() => [])]);
+      const [file, notes, published] = await Promise.all([renderFile(projectId, o.id, v), getNotes(projectId, o.id, v.n).catch(() => []), publishedDir(projectId, o.id, v.n)]);
       const stamp = file && Math.round(file.mtimeMs).toString(36);
       return {
         n: v.n, createdAt: v.createdAt, summary: v.summary, openNotes: notes.filter((x) => x.status === "open").length,
         video: file && { url: `${base(projectId, o.id, v.n)}/video?v=${stamp}`, poster: `${base(projectId, o.id, v.n)}/poster.jpg?v=${stamp}`, quality: v.render!.quality },
-        rendering: rendering(projectId, o.id, v.n),
+        rendering: rendering(projectId, o.id, v.n), ...(published && { published }),
       };
     })),
   };

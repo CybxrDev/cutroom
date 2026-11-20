@@ -300,6 +300,7 @@ export function App() {
             </>}
           </div>
         )}
+        {version?.published && <CopyFolder key={version.published} path={version.published} />}
         {version?.video && <a className="download" href={`${version.video.url}&download`} download>Download</a>}
         <button className="help-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => help.current?.showModal()}>?</button>
       </header>
@@ -379,6 +380,12 @@ function Help({ dialog }: { dialog: RefObject<HTMLDialogElement | null> }) {
   return <dialog ref={dialog} aria-label="Keyboard shortcuts" onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
     <div className="dialog-body"><h2>Keyboard shortcuts</h2><dl>{KEYS.map(([k, what]) => <div key={k}><dt><kbd>{k}</kbd></dt><dd>{what}</dd></div>)}</dl><form method="dialog"><button className="primary">Close</button></form></div>
   </dialog>;
+}
+/** A web page cannot open a folder, so it gives the path to paste into Finder's Go to Folder. */
+function CopyFolder({ path }: { path: string }) {
+  const [done, setDone] = useState<"copied" | "shown">();
+  const copy = () => { navigator.clipboard.writeText(path).then(() => setDone("copied"), () => { setDone("shown"); window.prompt("The folder with the files for posting:", path); }); setTimeout(() => setDone(undefined), 2500); };
+  return <button className="folder" title={`Files for posting: ${path}`} onClick={copy}>{done === "copied" ? "Path copied" : "Copy folder path"}</button>;
 }
 function CopyByHand({ text, onClose }: { text: string; onClose: () => void }) {
   const d = useRef<HTMLDialogElement>(null);

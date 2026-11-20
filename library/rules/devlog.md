@@ -31,5 +31,8 @@ description: Game or software development update that mixes a voice with game fo
 - Keep some game sound at volume 0.15 to 0.3 under the voice, and let it rise to full for a second when something impressive happens.
 - Hold on a funny bug one second longer than feels right, without talking over it.
 
+## Publishing
+- Title and thumbnail: the bug, the number or the before and after, not "Devlog #12". Make them with `render` and `publish`.
+
 ## Avoid
 - Long stretches of editor windows, unreadable code, lists of features without a problem, apologising for not uploading, music that competes with the game.

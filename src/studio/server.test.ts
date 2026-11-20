@@ -69,6 +69,12 @@ test("a version resolves clips, words, overlays and audio to output time", async
   assert.equal((await call(v1.replace(/1$/, "99"))).status, 404);
   assert.equal((await call("projects/nope/outputs/x/versions/1")).status, 404);
 });
+test("a version that was published says where its folder is", async () => {
+  const { Folder } = await import("../publish/files.ts"), { projectId, outputId } = fx.short, find = async () => ((await call("library")).data as Library).projects.find((p) => p.id === projectId)!.outputs.find((o) => o.id === outputId)!.versions.map((v) => v.published);
+  assert.deepEqual(await find(), [undefined, undefined]);
+  const f = await Folder.open(projectId, outputId, 2); await f.text("description.txt", "x");
+  assert.deepEqual(await find(), [undefined, f.dir]); await rm(f.dir, { recursive: true });
+});
 test("notes are created, edited, deleted, restored and reopened on disk", async () => {
   const made = (await call(`${v1}/notes`, "POST", { start: 6, end: 4, rect: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, text: " Bigger text " })).data as NoteView;
   assert.deepEqual([made.start, made.end, made.text, made.status, made.version], [4, 6, "Bigger text", "open", 1]);

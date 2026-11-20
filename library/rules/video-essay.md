@@ -26,6 +26,10 @@ description: Landscape long-form of 5 to 25 minutes built on an argument or a st
 - Style: `paper`, or `clean` for a modern subject. Captions `quiet-line`.
 - The last 8 to 20 seconds: `end-card`, if the channel uses end screens.
 
+## Publishing
+- `render` with `publish` turns the `chapter-card` titles into YouTube chapters: at least three, each 10 seconds or longer. Name them as answers a viewer would look for, not "Part 1".
+- Thumbnail: one face or one object, two to five words that the title does not repeat.
+
 ## Sound
 - Music changes with the parts and stops completely for the most important sentence. Volume 0.08 to 0.15 under speech.
 - Transitions: `fade` between parts only. Sound effects almost never.

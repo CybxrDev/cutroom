@@ -16,9 +16,10 @@ import type { Result } from "./work.ts";
 
 export const VERSION = (JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")) as { version: string }).version;
 
-/** Drops what only costs tokens: the dialect, and the bounds zod adds to every whole number. */
+/** Drops what only costs tokens: the dialect, the bounds zod adds to every whole number, that anything goes where nothing is said, and that seconds and volumes are not negative. */
+const idle = (k: string, x: unknown) => /^(\$schema|propertyNames)$/.test(k) || typeof x === "number" && (Math.abs(x) === Number.MAX_SAFE_INTEGER || x === 0 && /^(minimum|exclusiveMinimum)$/.test(k)) || k === "additionalProperties" && typeof x === "object" && !Object.keys(x!).length;
 const lean = (v: unknown): unknown => Array.isArray(v) ? v.map(lean) : v && typeof v === "object"
-  ? Object.fromEntries(Object.entries(v).filter(([k, x]) => k !== "$schema" && k !== "propertyNames" && !(typeof x === "number" && Math.abs(x) === Number.MAX_SAFE_INTEGER)).map(([k, x]) => [k, lean(x)])) : v;
+  ? Object.fromEntries(Object.entries(v).filter(([k, x]) => !idle(k, x)).map(([k, x]) => [k, lean(x)])) : v;
 const bare = (v: any): any => Array.isArray(v) ? v.map(bare) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k, x]) => !(k === "description" && typeof x === "string" || /^(additionalProperties|minimum|maximum|exclusiveMinimum)$/.test(k) && typeof x !== "object")).map(([k, x]) => [k, bare(x)])) : v;
 /** Said in words where the fields would cost more than they help. Their values are checked all the same. */
 const brief = (v: any): any => Array.isArray(v) ? v.map(brief) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "color" && (x as any).properties ? { type: "object", description: (x as any).description } : brief(x)])) : v;

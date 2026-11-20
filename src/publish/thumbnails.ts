@@ -134,6 +134,15 @@ export function readRef(ref: string): { mediaId: string; t: number } {
   return { mediaId: m[1]!, t: Number(m[2] ?? 0) };
 }
 
+/** Refuses what cannot be drawn, before any work is done. */
+export function checkThumbnail(f: ThumbnailForm, find: (id: string) => Media) {
+  const words = f.text.trim().split(/\s+/).filter(Boolean), { mediaId, t } = readRef(f.frame), media = find(mediaId);
+  if (!words.length || f.text.length > 80 || words.length > 12) throw new Error("Thumbnail text must have 1 to 12 words. Two to five read best at the size of a stamp.");
+  if (media.kind === "audio") throw new Error(`"${mediaId}" has no picture.`);
+  if (media.kind === "video" && t > media.duration) throw new Error(`"${mediaId}" is only ${media.duration.toFixed(1)}s long.`);
+  return { words, mediaId, at: t, media };
+}
+
 export type Made = { file: string; ref: string; design: string; width: number; height: number; bytes: number };
 /** Draws each wanted thumbnail in the edit's own style. A form without a design gives one picture for every design. */
 export async function thumbnails(projectId: string, t: Timeline, forms: ThumbnailForm[], dir: string, o: Options = {}): Promise<{ made: Made[]; warnings: string[] }> {
@@ -142,10 +151,8 @@ export async function thumbnails(projectId: string, t: Timeline, forms: Thumbnai
   await mkdir(dir, { recursive: true });
   const jobs: { ref: string; design: string; name: string; size: [number, number]; request: Parameters<typeof captureAll>[0][number] }[] = [];
   for (const [i, f] of forms.entries()) {
-    const words = f.text.trim().split(/\s+/).filter(Boolean), { mediaId, t: at } = readRef(f.frame), media = getMedia(project, mediaId);
-    if (!words.length || f.text.length > 80 || words.length > 12) throw new Error("Thumbnail text must have 1 to 12 words. Two to five read best at the size of a stamp.");
+    const { words, mediaId, at, media } = checkThumbnail(f, (id) => getMedia(project, id));
     if (words.length > 6) warnings.push(`"${f.text}" is long for a thumbnail. Two to five words stay readable on a phone.`);
-    if (media.kind === "video" && at > media.duration) throw new Error(`"${mediaId}" is only ${media.duration.toFixed(1)}s long.`);
     const picture = join(dir, `.frame${i}.png`);
     await sourceFrame(media, at, picture, o.signal);
     const src = await probeSource({ ...media, kind: "image", path: picture }, o.signal);

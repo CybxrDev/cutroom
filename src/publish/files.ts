@@ -13,6 +13,10 @@ export function safeName(title: string, fallback = "video"): string {
 }
 
 const LEDGER = ".cutroom.json";
+/** Where the finished files of a version go. */
+export const exportDir = (project: string, output: string, version: number) => join(projectDir(project), "exports", `${output}-${versionName(version)}`);
+/** That folder, once something has been published into it. */
+export const publishedDir = async (project: string, output: string, version: number) => { const dir = exportDir(project, output, version); return await kindOf(join(dir, LEDGER)).catch(() => undefined) === "file" ? dir : undefined; };
 const digest = (file: string) => new Promise<string>((done, fail) => { const h = createHash("sha256"); createReadStream(file).on("data", (b) => h.update(b)).on("end", () => done(h.digest("hex"))).on("error", fail); });
 const kindOf = async (path: string) => { try { const s = await lstat(path); return s.isSymbolicLink() ? "link" : s.isDirectory() ? "folder" : "file"; } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw e; } };
 
@@ -25,7 +29,7 @@ export class Folder {
   private written: Record<string, string>;
   private constructor(dir: string, written: Record<string, string>) { this.dir = dir; this.written = written; }
   static async open(project: string, output: string, version: number): Promise<Folder> {
-    const dir = join(projectDir(project), "exports", `${output}-${versionName(version)}`);
+    const dir = exportDir(project, output, version);
     await mkdir(projectDir(project), { recursive: true });
     for (const d of [join(dir, ".."), dir]) { const kind = await kindOf(d); if (kind && kind !== "folder") throw new Error(`${d} is not an ordinary folder. Move it away, then publish again.`); await mkdir(d, { recursive: true }); }
     const written = await readFile(join(dir, LEDGER), "utf8").then((s) => { const v: unknown = JSON.parse(s); return v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([, h]) => typeof h === "string")) as Record<string, string> : {}; }).catch(() => ({}));

@@ -38,7 +38,11 @@ Ask in your own words. Name files by their full path.
 
 > I left notes in Studio. Fix them.
 
-Some assistants also list ready prompts: make_short, make_long_form, make_devlog and apply_notes.
+> Make it ready to post.
+
+> I want to finish it in DaVinci.
+
+Some assistants also list ready prompts: make_short, make_long_form, make_devlog, make_from_script, make_ready_to_post and apply_notes.
 
 A voice-over needs a picture for now: a sound-only recording can play under an edit, but cannot be cut or captioned.
 

@@ -207,7 +207,7 @@ dd { color: var(--muted); }
   .app { min-height: 100dvh; height: auto; display: flex; flex-direction: column; }
   .topbar { flex-wrap: wrap; padding: 6px 10px; position: sticky; top: 0; z-index: 10; background: var(--base); }
   .topbar h1 { flex: 1 1 0; }
-  .topbar .grow, .download { display: none; }
+  .topbar .grow, .download, .folder { display: none; }
   .compare { order: 5; width: 100%; flex-wrap: wrap; gap: 6px 12px; }
   .rail-toggle { display: block; }
   .rail { display: none; }

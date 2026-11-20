@@ -99,6 +99,18 @@ Never point a tunnel or proxy at Cutroom without a token. Cutroom refuses reques
 
 Put files in `library/music` and `library/sounds` in your projects folder. Every project can use them, and the assistant is told to prefer them. It can also search Openverse for free music and sounds; only licences that allow use in videos that earn money are offered, and the credit line comes with the video. Openverse allows few searches a day without an account.
 
+## Ready to post, or on to another editor
+
+When you like an edit, say "make it ready to post". Your assistant writes a title and description, shows you thumbnails, and gives you a folder inside the project, `exports/<edit>-v001`, with:
+
+- the final video, and subtitles as `.srt` and `.vtt`
+- `description.txt` with your text, chapters for long videos, and the credits your media needs
+- thumbnails under 2 MB
+
+Doing it again renews Cutroom's own files. A file you changed stays, and the new one gets a number. Studio shows the folder beside Download. Cutroom does not upload anything.
+
+Say "I want to finish it in DaVinci" (or Final Cut) to also get `editor/`, with an `.fcpxml` project and its media. In DaVinci Resolve 18.6 or later: File > Import > Timeline. In Final Cut Pro: File > Import > XML. Cuts, speeds, levels, framing, b-roll and markers can be changed there; captions and graphics arrive as pictures. `read me first.txt` in that folder says what differs. Bleeped words stay bleeped: those clips use copies of your footage without the word. The file follows Apple's published format; opening it in either editor is still experimental.
+
 ## Voices for a script
 
 Give your assistant a script and ask for a video, or read the script yourself and give it the recording as well. `cutroom setup` downloads the voice model (330 MB) from its authors' page; after that everything runs on this computer.

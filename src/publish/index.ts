@@ -18,7 +18,7 @@ import { spokenWords, subtitleCues, toSrt, toVtt } from "./subtitles.ts";
 import { candidates, contact, sourceFrame, thumbnails } from "./thumbnails.ts";
 import type { Candidate, Made, ThumbnailForm } from "./thumbnails.ts";
 
-export { DESIGNS } from "./thumbnails.ts";
+export { checkThumbnail, DESIGNS } from "./thumbnails.ts";
 export type { Candidate, Made, ThumbnailForm } from "./thumbnails.ts";
 export type { Chapter } from "./chapters.ts";
 
@@ -31,6 +31,8 @@ export type PublishOptions = {
   chapters?: Chapter[];
   /** Without any, only the sheet of candidate frames is made. */
   thumbnails?: ThumbnailForm[];
+  /** false: do not look for frames either. */
+  candidates?: boolean;
   /** Also write a project file for Final Cut Pro and DaVinci Resolve. */
   editor?: boolean;
   /** The finished video. It is copied into the folder. */
@@ -94,7 +96,7 @@ export async function publish(projectId: string, outputId: string, version: numb
       for (const m of made) files.push({ file: m.file, what: `thumbnail, ${m.design} design, ${m.width}x${m.height}, ${Math.round(m.bytes / 1000)}KB` });
       look.thumbnails = join(scratch, "thumbnails.jpg");
       await contact(made.map((m) => m.file), made.map((m, i) => `${i + 1} ${m.design}`), look.thumbnails, upright, o.signal);
-    } else {
+    } else if (o.candidates !== false) {
       report(0.1, "Looking for thumbnail frames");
       found = await candidates(projectId, t, transcripts, stop);
       const pictures = found.map((_, i) => join(scratch, `${i}.png`));
@@ -114,7 +116,7 @@ export async function publish(projectId: string, outputId: string, version: numb
       } catch (e) { await rm(dir, { recursive: true, force: true }); throw e; }
     }
     done = true;
-  } finally { if (!done) await rm(scratch, { recursive: true, force: true }); else await rm(join(scratch, "drawn"), { recursive: true, force: true }); }
+  } finally { if (!done || !Object.keys(look).length) await rm(scratch, { recursive: true, force: true }); else await rm(join(scratch, "drawn"), { recursive: true, force: true }); }
   const spokenList = spokenWords(t, transcripts, voices), info = t.format.id ? await loadFormat(t.format.id).catch(() => undefined) : undefined;
   report(1, "Done");
   return { dir: folder.dir, files, look, candidates: found, made, lost, warnings: [...new Set(warnings)], facts: { title, seconds, width: t.format.width, height: t.format.height, ...(info && { format: info.id }), ...(language && { language }), words: spokenList.length, spoken: spokenList.map((w) => w.text).join(" "), chapters: ch.chapters, credits: credit, descriptionLength: [...safe].length } };
