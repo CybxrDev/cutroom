@@ -59,7 +59,7 @@ export const OverlayForm = z.strictObject({
   enter: z.enum(["cut", "fade", "pop", "slide"]).optional(), exit: z.enum(["cut", "fade", "pop", "slide"]).optional(),
   volume: z.number().min(0).max(4).optional().describe("Default 0: silent"),
   layer: z.number().int().optional(),
-  behind: z.boolean().optional().describe("Behind the person in the footage, such as a huge word behind the speaker"),
+  behind: z.boolean().optional().describe("Behind the person in the footage"),
 });
 export type OverlayForm = z.infer<typeof OverlayForm>;
 export const MusicForm = z.strictObject({
@@ -71,7 +71,7 @@ export const SfxForm = z.strictObject({ sound: z.string().describe(`${SFX.join("
 export type SfxForm = z.infer<typeof SfxForm>;
 export const CaptionsForm = z.strictObject({
   enabled: z.boolean().optional(), preset: z.string().optional().describe("Caption scene from `library`"),
-  position: z.enum(["top", "upper", "middle", "lower"]).optional().describe("upper: a third of the way down, above faces in a short"), max_words: z.number().int().min(1).max(12).optional(),
+  position: z.enum(["top", "upper", "middle", "lower"]).optional().describe("upper: above faces in a short"), max_words: z.number().int().min(1).max(12).optional(),
   hide_fillers: z.boolean().optional(),
   emphasize: z.array(z.string()).optional().describe("Spoken words or word ids to highlight"),
   colors: z.record(z.string(), z.enum(["good", "bad", "name", "none"])).optional().describe('Colour by meaning, by word or word id: {"stolen": "bad", "$4,000": "good"}. Preset meaning-pop; style story-short colours by itself'),

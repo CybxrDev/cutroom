@@ -416,3 +416,12 @@ test("mistakes are explained and cancelling leaves nothing behind", async () => 
   assert.ok(!(await readdir(join(home, "cache", "projects", id))).some((f) => f.startsWith("tmp-")));
   await run(FFPROBE, ["-v", "error", at("m.mp4")]);
 });
+
+test("every built-in sound starts and ends quietly and none is far louder than the rest", async () => {
+  const { SFX, sfxFile } = await import("./sfx.ts"), dir = mkdtempSync(join(tmpdir(), "cutroom-sfx-"));
+  for (const name of SFX) {
+    const b = await readFile((await sfxFile(name, dir))!), x = new Float32Array(b.buffer, b.byteOffset, b.length / 4), rms = Math.sqrt(x.reduce((v, s) => v + s * s, 0) / x.length);
+    assert.ok(x.every((s) => Math.abs(s) <= 0.71), name); assert.ok(Math.abs(x.at(-1)!) < 0.001, name); assert.ok(rms > 0.02 && rms < 0.25, `${name} ${rms}`);
+  }
+  rmSync(dir, { recursive: true });
+});

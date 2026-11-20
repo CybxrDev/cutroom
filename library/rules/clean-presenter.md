@@ -13,6 +13,8 @@ style: blueprint
 
 A usual order: me, card, corner, card, corner, me. Never the same picture for more than 8 seconds, or 4 in a short.
 
+The blue is the look, so it has to be seen: a full-screen card about every 8 seconds, one within the first 10, and a third of the pictures or more in blue. A 30 second video has at least three full-screen cards. A small `big-number` on the footage is not one of them; as the whole picture it is. Take the cards from the speaker's own words: the claim, the number, the turn, the lesson.
+
 ## Details
 - `step-grid`: give all steps every time and move `current` on by one. It is the map of the video.
 - In `statement` mark one or two words with *asterisks*. Never a whole sentence.
