@@ -1,11 +1,53 @@
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 export const REPO = resolve(import.meta.dirname, "../..");
 if (existsSync(join(REPO, ".env"))) process.loadEnvFile(join(REPO, ".env"));
 
-export const home = () => process.env.CUTROOM_HOME || join(homedir(), "Movies", "Cutroom");
+/** What the user chose for this computer. It lies outside the Cutroom folder, because it says where that folder is. */
+export type Settings = {
+  /** The Cutroom folder. Missing: the default one. */
+  home?: string;
+  /** Set after a move until the old folder is removed or given up. */
+  moved?: { from: string; to: string; at: string };
+  /** Folders used before, newest first. */
+  earlier?: string[];
+};
+/** The usual place for settings on each system. CUTROOM_SETTINGS names another file, which tests need. */
+export const settingsFile = () => process.env.CUTROOM_SETTINGS || join(process.platform === "darwin" ? join(homedir(), "Library", "Application Support", "Cutroom")
+  : process.platform === "win32" ? join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "Cutroom") : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "cutroom"), "settings.json");
+
+let read: { key: string; settings: Settings } | undefined;
+/** Looked at on every call, so that processes already running follow when another one moves the folder. */
+export function settings(): Settings {
+  const file = settingsFile(), at = statSync(file, { throwIfNoEntry: false });
+  if (!at) return {};
+  const key = `${file}:${at.ino}:${at.mtimeMs}:${at.size}`;
+  if (read?.key === key) return read.settings;
+  // Going on with the default folder would look as if all projects were gone.
+  const bad = () => new Error(`Cutroom's settings file is damaged: ${file}. It says where your projects are. Correct it, or delete it to go back to ${defaultHome()}.`);
+  let s: Settings;
+  try { s = JSON.parse(readFileSync(file, "utf8")) as Settings; } catch { throw bad(); }
+  if (!s || typeof s !== "object" || s.home !== undefined && !(typeof s.home === "string" && isAbsolute(s.home))) throw bad();
+  read = { key, settings: s };
+  return s;
+}
+/** Replaces the settings in one step: whoever reads them sees the old ones or the new ones, also after a power cut. */
+export function saveSettings(change: (s: Settings) => Settings) {
+  const file = settingsFile(), tmp = `${file}.${process.pid}.tmp`;
+  const next = change({ ...settings() });
+  mkdirSync(dirname(file), { recursive: true });
+  const f = openSync(tmp, "w", 0o600);
+  try { writeFileSync(f, JSON.stringify(next, null, 2)); fsyncSync(f); } finally { closeSync(f); }
+  renameSync(tmp, file);
+}
+
+export const defaultHome = () => join(homedir(), "Movies", "Cutroom");
+/** Set by hand, in the shell, the assistant's settings or .env. It goes before the user's choice in setup and Studio. */
+export const fixedHome = () => process.env.CUTROOM_HOME || undefined;
+/** The Cutroom folder. Ask each time: it can change while a process runs. */
+export const home = () => fixedHome() ?? settings().home ?? defaultHome();
 const safe = (id: string) => {
   if (!/^[a-zA-Z0-9][\w-]{0,63}$/.test(id)) throw new Error(`Invalid id "${id}": use letters, digits, - and _.`);
   return id;

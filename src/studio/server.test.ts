@@ -226,3 +226,27 @@ test("a port held by another program is avoided", async () => {
   await next.close(); stranger.close();
   assert.equal(studio.link({ projectId: "a", outputId: "b", version: 2, t: 1.5 }), `${studio.url}/#/a/b/2?t=1.5`);
 });
+
+test("hits are marked, moved by a frame and deleted, and reach the assistant", async () => {
+  const hits = async (path = "", method = "GET", body?: unknown) => { const r = await call(`projects/${fx.short.projectId}/outputs/${fx.short.outputId}/versions/2/hits${path}`, method, body); return { ...r, hits: r.data.hits as { id: string; t: number; strong?: boolean }[] }; };
+  assert.deepEqual((await hits()).data, { hits: [] });
+  const made = await hits("", "POST", { t: 5 }), id = made.data.id as string;
+  assert.equal(made.status, 201); assert.equal(made.hits.length, 1); assert.ok(Math.abs(made.hits[0]!.t - 5) < 0.02);
+  await hits("", "POST", { t: 9 });
+  const strong = await hits(`/${id}`, "PATCH", { t: 5, strong: true }); assert.equal(strong.hits.length, 2); assert.equal(strong.hits[0]!.strong, true);
+  let at = strong.data.id as string;
+  for (let i = 1; i <= 4; i++) { const r = await hits(`/${at}`, "PATCH", { t: 5 + i / 30 }); assert.equal(r.status, 200); at = r.data.id; assert.equal(r.hits.length, 2, `one mark became ${r.hits.length - 1}`); assert.ok(Math.abs(r.hits[0]!.t - 5 - i / 30) < 0.02); assert.equal(r.hits[0]!.strong, true); }
+  const far = await hits(`/${at}`, "PATCH", { t: 7 }); assert.equal(far.hits.length, 2); assert.ok(Math.abs(far.hits[0]!.t - 7) < 0.02);
+  const { data } = await call(`projects/${fx.short.projectId}/outputs/${fx.short.outputId}/prompt`); assert.match(data.text, /I marked 2 hits.*0:0?7\.\d+ \(strong\)/); assert.equal(data.hits, 2);
+  assert.equal((await hits("", "POST", { t: 9999 })).status, 400); assert.equal((await hits("", "POST", { t: -1 })).status, 400); assert.equal((await hits("/nope", "PATCH", { t: 1 })).status, 404);
+  assert.equal((await hits(`/${far.data.id}`, "DELETE")).hits.length, 1);
+  await hits(`/${(await hits()).hits[0]!.id}`, "DELETE"); assert.deepEqual((await hits()).hits, []);
+});
+test("the library lists defaults and the user's own, and the folder cannot be changed while CUTROOM_HOME is set", async () => {
+  const { data } = await call("shelf"); assert.deepEqual([...new Set((data as { kind: string }[]).map((i) => i.kind))].sort(), ["captions", "format", "guide", "scene", "style"]);
+  assert.ok((data as { own: boolean; problem?: string }[]).every((i) => !i.own && !i.problem));
+  assert.equal((await call("folder")).data.by, "fixed");
+  assert.match((await call("folder/check", "POST", { path: join(dir, "other") })).data.problem, /CUTROOM_HOME/);
+  assert.equal((await call("folder/move", "POST", { path: 1 })).status, 400);
+  assert.equal((await raw("/api/folder/move", { method: "POST", headers: { Host: `127.0.0.1:${studio.port}`, Origin: "https://evil.example", "Content-Type": "application/json" }, body: "{}" })).status, 403);
+});

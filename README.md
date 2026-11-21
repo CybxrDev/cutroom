@@ -61,7 +61,7 @@ Your own go in `library/` inside the projects folder, and one with the same name
 
 ## Your files
 
-- Projects are kept in `~/Movies/Cutroom`. Set `CUTROOM_HOME` to change that. Originals are never changed.
+- Projects are kept in `~/Movies/Cutroom`. Choose another folder with `cutroom setup --folder PATH` or in Studio, under Library; your files move along. Originals are never changed.
 - Transcription, analysis and rendering happen on this computer. Your assistant sees the transcripts and the still frames it asks for, so those go to its provider.
 - Stock searches go to the stock sites. Music and sounds need no key. Free keys for Pexels, Pixabay, GIPHY and Openverse are optional and go in `.env`; copy `.env.example`.
 - Licences of fetched media are recorded. You are responsible for having the rights to what you publish.

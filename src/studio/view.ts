@@ -8,6 +8,7 @@ import type { Note, Output, Project, Timeline, Transcript, Version } from "../co
 import { publishedDir } from "../publish/files.ts";
 import { getNotes, getOutput, getProject, getTimeline, getTranscript } from "../core/store.ts";
 import { clipSpans, outputDuration, outputWords, resolveAnchor, spokenMedia } from "../core/time.ts";
+import { hitMarks } from "../repair/hits.ts";
 import { material, oneLine, REQUESTS } from "../mcp/text.ts";
 import type { LaneItem, NoteView, OutputSummary, ProjectSummary, RenderState, VersionView } from "./types.ts";
 
@@ -134,7 +135,7 @@ const pct = (x: number) => `${Math.round(x * 100)}%`;
 const active = (x: { start: number; end: number }, n: Note) => x.start <= (n.end ?? n.start) && x.end > n.start;
 
 /** Text the user pastes to an agent. Self-contained, so it works even before the agent calls a tool. */
-export async function agentPrompt(projectId: string, outputId: string): Promise<{ text: string; open: number }> {
+export async function agentPrompt(projectId: string, outputId: string): Promise<{ text: string; open: number; hits: number }> {
   const open = (await outputNotes(projectId, outputId)).filter((n) => n.status === "open").sort((a, b) => a.version - b.version || a.start - b.start);
   const output = getOutput(await getProject(projectId), outputId), latest = output.versions.at(-1)?.n;
   const views = new Map(await Promise.all([...new Set(open.map((n) => n.version))].map(async (n) => [n, await versionView(projectId, outputId, n)] as const)));
@@ -150,12 +151,14 @@ export async function agentPrompt(projectId: string, outputId: string): Promise<
     ].filter(Boolean).map((x) => `   ${oneLine(String(x), 900)}`).join("\n");
     return `${i + 1}. [v${note.version} at ${clock(note.start)}${note.end === undefined ? "" : ` to ${clock(note.end)}`}, note ${noteRef(note)}] ${oneLine(note.text, 4000)}${context ? `\n${context}` : ""}`;
   });
+  const hits = latest ? await hitMarks(projectId, outputId, latest) : [];
   return {
-    open: open.length,
+    open: open.length, hits: hits.length,
     text: [
       `I reviewed "${oneLine(output.title, 100)}" in Cutroom (project ${projectId}, output ${outputId}, latest version v${latest}).`,
       open.length ? `Please make a new version that addresses ${open.length === 1 ? "this note" : `these ${open.length} notes`}. Times refer to the version named in each note.` : "I have no open notes on it.",
       ...(open.length ? ["", material("review notes", lines, REQUESTS), "", "Use the Cutroom MCP server: create the new version from the latest one, render it, then mark each note addressed, by the name given here, with a one-line reply saying what you changed. Leave anything I did not mention as it is."] : []),
+      ...(hits.length ? ["", `I marked ${hits.length === 1 ? "a hit" : `${hits.length} hits`}, moments that should fall on the music, in version ${latest}: ${hits.slice(0, 60).map((h) => `${clock(h.t)}${h.strong ? " (strong)" : ""} in clip ${h.clip}`).join(", ")}. Cutroom keeps them with the footage, so "beat" in revise_edit uses them by itself.`] : []),
     ].join("\n"),
   };
 }

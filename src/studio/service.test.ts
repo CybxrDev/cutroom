@@ -113,3 +113,16 @@ test("it ends by itself without viewers, not while one watches, and when its fol
     assert.match(await Promise.race([t.ended, sleep(4000).then(() => t.stop()).then(() => "it stayed")]), /folder is gone/);
   } finally { process.env.CUTROOM_HOME = HOME; }
 });
+test("a running Studio follows its folder when another process moves it", async () => {
+  await stopStudio(); const settings = join(dir, "settings.json"), to = join(dir, "moved", "Cutroom"), env = { ...process.env };
+  process.env.CUTROOM_SETTINGS = settings; delete process.env.CUTROOM_HOME; await writeFile(settings, JSON.stringify({ home: HOME }));
+  try {
+    const { port } = await ensureStudio(), { pid } = await state();
+    await new Promise<void>((ok, bad) => { const p = spawn(process.execPath, ["-e", `import(${JSON.stringify(join(REPO, "src/core/setup-folder.ts"))}).then((m) => m.setupFolder(console.log, { folder: ${JSON.stringify(to)} }))`], { env: process.env, stdio: ["ignore", "pipe", "inherit"] }); let said = ""; p.stdout.on("data", (d) => { said += d; }); p.on("exit", (c) => { try { assert.equal(c, 0); assert.match(said, /now keeps your files in .*moved\/Cutroom/); assert.match(said, /--remove-old-folder/); ok(); } catch (e) { bad(e); } }); });
+    assert.ok(existsSync(join(HOME, "projects")), "the old folder stays until asked");
+    await until("the new state file", () => existsSync(join(to, ".locks", "studio.json")) && !existsSync(stateFile));
+    const again = await ensureStudio(); assert.deepEqual([again.port, again.started], [port, false]); assert.equal(JSON.parse(await readFile(join(to, ".locks", "studio.json"), "utf8")).pid, pid);
+    assert.equal(((await (await fetch(`http://127.0.0.1:${port}/api/library`)).json()) as { home: string }).home, to);
+    await stopStudio();
+  } finally { process.env.CUTROOM_HOME = env.CUTROOM_HOME; delete process.env.CUTROOM_SETTINGS; }
+});

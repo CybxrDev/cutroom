@@ -4,7 +4,7 @@ import type { FSWatcher } from "node:fs";
 import { join, sep } from "node:path";
 import { home } from "../core/paths.ts";
 
-const SHOWN = /^(project\.json|outputs\/[^/]+\/[^/]+\.json|analysis\/[^/]+\/transcript\.json)$/;
+const SHOWN = /^(project\.json|hits\.json|outputs\/[^/]+\/[^/]+\.json|analysis\/[^/]+\/transcript\.json)$/;
 export function watchProjects(onChange: (projectIds: string[]) => void): () => void {
   const root = join(home(), "projects");
   const pending = new Set<string>();

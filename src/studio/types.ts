@@ -1,4 +1,5 @@
 /** JSON shapes shared by the Studio server and its browser app. */
+import type { FolderState } from "../core/folder.ts";
 import type { Note, Rect } from "../core/schema.ts";
 
 export type Quality = "draft" | "final";
@@ -31,6 +32,27 @@ export type VersionView = {
   strip?: { url: string; count: number; columns: number; rows: number };
 };
 export type NoteView = Note & { version: number };
+/** A moment the user wants on the music. `t` is where it falls in this version; the mark itself belongs to the footage. */
+export type HitView = { id: string; t: number; clip: string; strong?: boolean };
+export type HitAnswer = { hits: HitView[]; /** The mark that was just made or moved. */ id?: string };
 export type NoteDraft = { start: number; end?: number | null; rect?: Rect | null; text: string };
 export type NotePatch = Partial<NoteDraft> & { status?: Note["status"] };
 export type ChangeEvent = { projects: string[] };
+
+/** One thing in the library. The user's own goes before a default with the same id. */
+export type ShelfItem = {
+  kind: "scene" | "captions" | "style" | "format" | "guide"; id: string; about: string; tags?: string[];
+  yours: boolean; /** Where the default is that this one of the user's takes the place of. */ replaces?: string;
+  /** Its file, or its folder for a scene. */
+  file: string; /** Why it cannot be used. */ problem?: string;
+  scene?: { seconds: number; three: boolean; options: { name: string; about: string }[] };
+  style?: { colors: Record<string, string>; fonts: { role: string; family: string; weight: number; url?: string }[]; caption: { case: "upper" | "none"; color: string; active: string; stroke: string; strokeWidth: number }; radius: number; ease: string; pace: number };
+  format?: { width: number; height: number; fps: number; duration: { min: number; max: number }; safe: { top: number; right: number; bottom: number; left: number }; pacing: string[]; captions?: string };
+  guide?: { text: string; style?: string };
+};
+export type Shape = "wide" | "tall";
+/** A preview that is not there yet. busy: a render goes first. */
+export type PreviewState = { state: "waiting" | "drawing" | "busy" } | { state: "failed"; error: string };
+
+export type FolderInfo = FolderState & { /** With ~ for the home folder. */ shown: string; /** The move or removal under way, or how the last one ended. */ work?: FolderWork };
+export type FolderWork = { what: "move" | "switch" | "remove"; to: string; status: "running" | "done" | "failed"; progress: number; stage: string; error?: string };

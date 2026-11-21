@@ -296,6 +296,20 @@ if (long) await check("a 12 minute edit stays smooth", async () => {
   const nodes = await page.locator(".timeline *").count();
   want(Math.max(s, z, p) < 60, `slow frames: scrub ${s}ms, zoomed ${z}ms, play ${p}ms`); return `95th percentile frame: scrub ${s}ms, zoomed ${z}ms, play ${p}ms; seek ${seek}ms; filmstrip ${pictures} after ${strip}ms; ${nodes} timeline nodes`;
 });
+await check("hits: H while playing, by button, moved by a frame, deleted", async () => {
+  await page.setViewportSize({ width: 1440, height: 900 }); await open({ projectId, outputId, version: 2, t: 4 }); const mark = page.locator(".lane-hits .hit"), at = async (i = 0) => { const [, m, s] = /(\d+):([\d.]+)/.exec((await mark.nth(i).getAttribute("title"))!)!; return Number(m) * 60 + Number(s); };
+  await press("Space"); await page.waitForTimeout(700); await press("h"); await mark.first().waitFor(); await page.waitForTimeout(600); await press("h"); await page.waitForFunction(() => document.querySelectorAll(".lane-hits .hit").length === 2);
+  want(await page.evaluate(() => [...document.querySelectorAll("video")].some((v) => !v.paused)), "marking stopped the video"); await press("k"); await press("End", "Shift+ArrowLeft"); await page.getByRole("button", { name: "Hit", exact: true }).click(); await page.waitForFunction(() => document.querySelectorAll(".lane-hits .hit").length === 3);
+  await mark.first().click(); const t = await at(); near(await clockText(), t, 0.04, "seek"); await press(".", ".", "."); await page.waitForFunction((x) => document.querySelector(".hit")!.getAttribute("title")!.indexOf(x) < 0, (await mark.first().getAttribute("title"))!.split(" at ")[1]!);
+  for (let i = 0; i < 40 && Math.abs(await at() - t - 0.1) > 0.02; i++) await page.waitForTimeout(50); near(await at(), t + 0.1, 0.02, "three frames"); near(await clockText(), await at(), 0.04, "the picture follows");
+  await mark.first().focus(); await press("ArrowLeft"); for (let i = 0; i < 40 && Math.abs(await at() - t - 0.067) > 0.02; i++) await page.waitForTimeout(50); near(await at(), t + 0.067, 0.02, "arrow key"); want(await mark.count() === 3, "moving made another mark");
+  await page.getByRole("button", { name: "Strong" }).click(); await page.locator(".hit.is-strong").waitFor(); await settled(); await shot("1440-hits");
+  await page.getByRole("button", { name: "Copy prompt for my agent" }).click(); await page.waitForTimeout(300); want(/I marked 3 hits/.test(await page.evaluate(() => navigator.clipboard.readText())), "not in the prompt");
+  await press("Delete"); await page.waitForFunction(() => document.querySelectorAll(".lane-hits .hit").length === 2);
+  await page.getByRole("button", { name: "Hide the timeline" }).click(); await page.locator(".progress-hit").first().click(); await page.locator(".hit-tools").waitFor(); await shot("bar-hits"); await page.reload(); await page.locator(".progress-hit").nth(1).waitFor();
+  for (const w of [900, 420]) { await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(200); await shot(`${w}-hits`); await page.locator(".progress-hit").first().click(); const cut = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".centre button:not(.progress-mark):not(.progress-hit)")].filter((e) => e.offsetParent && e.getBoundingClientRect().right > innerWidth + 1).map((e) => e.ariaLabel || e.innerText)); want(!cut.length, `cut off at ${w}: ${cut}`); await shot(`${w}-hits`); }
+  await page.evaluate(() => localStorage.removeItem("cutroom-layout")); await page.setViewportSize({ width: 1440, height: 900 }); await page.reload(); await page.locator(".region-layer").waitFor(); await settled();
+});
 await check("no errors in the browser console", async () => want(!complaints.length, complaints.slice(0, 3).join(" | ")));
 await check("says when Studio stops, and reconnects", async () => {
   const { port } = studio; await studio.close(); await page.getByText("Studio has stopped").waitFor(); studio = await startStudio({ appDir: args.app, port });

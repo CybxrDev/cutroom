@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, PointerEvent } from "react";
-import type { NoteView, VersionView } from "../../src/studio/types.ts";
+import type { HitView, NoteView, VersionView } from "../../src/studio/types.ts";
 import { player } from "./player.ts";
 import { clamp, clock, shortClock, stripTile } from "./util.ts";
 
@@ -9,9 +9,10 @@ type Props = {
   view: VersionView; notes: NoteView[]; numbers: Map<string, number>; selected?: string; mark?: Mark;
   /** Chosen by the user. Without it the timeline is as tall as its rows. */
   height?: number; zoom: number; setZoom: (z: number) => void;
+  hits: HitView[]; hit?: string; onPickHit: (h: HitView) => void; onMoveHit: (id: string, frames: number) => void; onDeleteHit: (id: string) => void;
   onMark: (m: Mark | undefined, done: boolean) => void; onPick: (n: NoteView) => void;
 };
-const PAD = 12, CLIP_H = 46, CLIP_MOST = 200, PIN = 22, LABEL = 170, RULER = 24, NOTE_H = 24, ROW_H = 18, ROW_MOST = 26, GAP = 3, END = 8;
+const PAD = 12, CLIP_H = 46, CLIP_MOST = 200, PIN = 22, LABEL = 170, RULER = 24, NOTE_H = 24, HIT_H = 18, ROW_H = 18, ROW_MOST = 26, GAP = 3, END = 8;
 
 /** Packs overlapping items into as few rows as possible. */
 function rows<T extends { start: number; end: number }>(items: T[]) {
@@ -23,7 +24,7 @@ function rows<T extends { start: number; end: number }>(items: T[]) {
   return out;
 }
 
-export function Timeline({ view, notes, numbers, selected, mark, height, zoom, setZoom, onMark, onPick }: Props) {
+export function Timeline({ view, notes, numbers, selected, mark, height, zoom, setZoom, hits, hit, onPickHit, onMoveHit, onDeleteHit, onMark, onPick }: Props) {
   const scroller = useRef<HTMLDivElement>(null), head = useRef<HTMLDivElement>(null), ghost = useRef<HTMLDivElement>(null);
   const [port, setPort] = useState({ left: 0, width: 0, height: 0, bar: 0 });
   const drag = useRef<{ x: number; t: number; mode: "scrub" | "range"; moved: boolean } | null>(null);
@@ -117,7 +118,7 @@ export function Timeline({ view, notes, numbers, selected, mark, height, zoom, s
 
   // A taller timeline first shows every note with its words, then the sound, then larger pictures and rows.
   const others = 1 + overlayRows.length + audioRows.length;
-  const natural = RULER + Math.min(3, notes.length ? noteRows.length : 1) * NOTE_H + CLIP_H + others * (ROW_H + GAP) + END;
+  const natural = RULER + Math.min(3, notes.length ? noteRows.length : 1) * NOTE_H + (hits.length ? HIT_H : 0) + CLIP_H + others * (ROW_H + GAP) + END;
   let free = height === undefined ? 0 : Math.max(0, port.height - natural);
   const take = (n: number) => { free -= n; return n; };
   const more = (labelledRows.length - noteRows.length) * NOTE_H, labelled = notes.length > 0 && free >= Math.max(16, more + 8);
@@ -140,6 +141,13 @@ export function Timeline({ view, notes, numbers, selected, mark, height, zoom, s
                   title={n.text} aria-label={`Note ${numbers.get(n.id)} at ${clock(n.start)}: ${n.text}`} onPointerDown={(e) => e.stopPropagation()} onClick={() => onPick(n)}>{numbers.get(n.id)}{labelled && <span>{n.text}</span>}</button>
               ))}
             </div>)}
+            {hits.length > 0 && <div className="lane lane-hits">{hits.filter((h) => h.t >= from && h.t <= to).map((h) => (
+              <button key={`${h.id}-${h.clip}`} className={`hit ${h.strong ? "is-strong" : ""} ${h.id === hit ? "is-selected" : ""}`} style={{ left: x(h.t) }} title={`${h.strong ? "Strong hit" : "Hit"} at ${clock(h.t)}`} aria-label={`${h.strong ? "Strong hit" : "Hit"} at ${clock(h.t)}. Arrow keys move it by a frame, Delete removes it.`}
+                onPointerDown={(e) => e.stopPropagation()} onClick={() => onPickHit(h)} onKeyDown={(e) => {
+                  const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+                  if (d) onMoveHit(h.id, d); else if (e.key === "Delete" || e.key === "Backspace") onDeleteHit(h.id); else return;
+                  e.preventDefault(); e.stopPropagation();
+                }}><i className="hit-shape" /></button>))}</div>}
             <div className="lane lane-clips" style={{ height: clipH }}>
               <Film view={view} height={clipH} scale={scale} from={from} to={to} />
               {visible(view.clips).map((c) => <div key={c.id} className={`clip ${(c.end - c.start) * scale < 12 ? "thin" : ""}`} style={box(c.start, c.end)} title={`${c.name}, ${clock(c.in)} to ${clock(c.out)}${c.speed === 1 ? "" : `, ${c.speed}x`}`}>{(c.end - c.start) * scale > 44 && <span>{c.name}{c.speed === 1 ? "" : ` ${c.speed}x`}</span>}</div>)}

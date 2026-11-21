@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, RefObject } from "react";
 import type { Rect } from "../../src/core/schema.ts";
-import type { ChangeEvent, Library, NoteView, OutputSummary, Quality, VersionView } from "../../src/studio/types.ts";
+import type { ChangeEvent, HitAnswer, HitView, Library, NoteView, OutputSummary, Quality, VersionView } from "../../src/studio/types.ts";
 import { api } from "./api.ts";
 import type { Ref } from "./api.ts";
 import { Composer } from "./Composer.tsx";
 import type { Draft } from "./Composer.tsx";
-import { Transport, VideoBar } from "./Controls.tsx";
+import { HitTools, Transport, VideoBar } from "./Controls.tsx";
 import { Edge, LayoutButtons, PARTS, useLayout } from "./layout.tsx";
 import { Notes, Transcript } from "./Panel.tsx";
 import { player } from "./player.ts";
 import { keyOf, Rail } from "./Rail.tsx";
+import { Shelf } from "./Shelf.tsx";
 import { Stage } from "./Stage.tsx";
 import { Timeline } from "./Timeline.tsx";
 import { byTime, clamp, clock, isTyping, latest, nearestMoment, sameMoment } from "./util.ts";
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
+/** Not a project: their addresses begin with "#/". */
+const LIBRARY = "#library", inLibrary = () => location.hash === LIBRARY;
 const DRAFTS = "cutroom-drafts";
 /** Below this width the page scrolls and the list is a drawer, as in style.css. */
 const narrow = () => matchMedia("(max-width: 860px)").matches;
@@ -38,6 +41,7 @@ function resolveRef(lib: Library, hash: string): { ref?: Ref; t?: number } {
 }
 
 export function App() {
+  const [page, setPage] = useState<"review" | "library">(inLibrary() ? "library" : "review");
   const [library, setLibrary] = useState<Library>();
   const [problem, setProblem] = useState<string>();
   const [offline, setOffline] = useState(false);
@@ -45,7 +49,10 @@ export function App() {
   const [view, setView] = useState<VersionView>();
   const [viewProblem, setViewProblem] = useState<string>();
   const [notes, setNotes] = useState<NoteView[]>();
-  const [selected, setSelected] = useState<string>();
+  const [hits, setHits] = useState<HitView[]>([]);
+  const [hit, setHit] = useState<string>();
+  const [selected, setSelectedRaw] = useState<string>();
+  const setSelected = useCallback((id: string | undefined) => { setSelectedRaw(id); setHit(undefined); }, []);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [other, setOther] = useState<{ n: number; view: VersionView }>();
   const [sync, setSync] = useState<"moment" | "time">("moment");
@@ -84,6 +91,10 @@ export function App() {
     const next = await api.notes(r.p, r.o).catch(() => undefined);
     if (next && currentRef.current?.p === r.p && currentRef.current.o === r.o) setNotes(keep(next));
   }, []);
+  const loadHits = useCallback(async () => {
+    const r = currentRef.current, next = r && await api.hits(r).catch(() => undefined);
+    if (next && isCurrent(r)) setHits(keep(next.hits) as (old: HitView[]) => HitView[]);
+  }, []);
   const loadView = useCallback(async () => {
     const r = currentRef.current;
     if (!r) return;
@@ -106,33 +117,34 @@ export function App() {
     loadLibrary();
     const events = new EventSource("/api/events");
     let timer: ReturnType<typeof setTimeout> | undefined;
-    events.addEventListener("hello", () => { clearTimeout(timer); timer = undefined; setOffline(false); loadLibrary(); loadNotes(); loadView(); });
+    events.addEventListener("hello", () => { clearTimeout(timer); timer = undefined; setOffline(false); loadLibrary(); loadNotes(); loadHits(); loadView(); });
     events.addEventListener("progress", loadLibrary);
     events.addEventListener("change", (e) => {
       const { projects } = JSON.parse((e as MessageEvent<string>).data) as ChangeEvent;
       loadLibrary();
-      if (projects.includes("*") || projects.includes(currentRef.current?.p ?? "")) { loadNotes(); loadView(); }
+      if (projects.includes("*") || projects.includes(currentRef.current?.p ?? "")) { loadNotes(); loadHits(); loadView(); }
     });
     events.onerror = () => { timer ??= setTimeout(() => setOffline(true), 1500); };
-    const onHash = () => { api.library().then((lib) => { const { ref, t } = resolveRef(lib, location.hash); if (ref) { setCurrent((old) => old && keyOf(old) === keyOf(ref) ? old : ref); if (t !== undefined) player.seek(t); } }).catch(() => {}); };
+    const onHash = () => { setPage(inLibrary() ? "library" : "review"); if (inLibrary()) return player.pause(); api.library().then((lib) => { const { ref, t } = resolveRef(lib, location.hash); if (ref) { setCurrent((old) => old && keyOf(old) === keyOf(ref) ? old : ref); if (t !== undefined) player.seek(t); } }).catch(() => {}); };
     addEventListener("hashchange", onHash);
     return () => { events.close(); clearTimeout(timer); removeEventListener("hashchange", onHash); };
-  }, [loadLibrary, loadNotes, loadView]);
+  }, [loadLibrary, loadNotes, loadHits, loadView]);
 
   useEffect(() => {
     if (!key || !current) return;
     const sameOutput = view?.projectId === current.p && view.outputId === current.o;
     if (!sameOutput || view.n !== current.n) setView(undefined);
     if (!sameOutput) setNotes(undefined);
+    setHits([]); setHit(undefined);
     setViewProblem(undefined); setSaveProblem(undefined);
-    if (location.hash.split("?")[0] !== `#/${key}`) history.replaceState(null, "", `#/${key}`);
+    if (!inLibrary() && location.hash.split("?")[0] !== `#/${key}`) history.replaceState(null, "", `#/${key}`);
     setFresh((f) => { if (!f.has(key)) return f; const next = new Set(f); next.delete(key); return next; });
-    loadView(); loadNotes();
+    loadView(); loadNotes(); loadHits();
   }, [key]);
 
   const project = library?.projects.find((p) => p.id === current?.p), output = project?.outputs.find((o) => o.id === current?.o);
   const version = output?.versions.find((v) => v.n === current?.n);
-  useEffect(() => { document.title = output ? `${output.title} v${current!.n} · Cutroom` : "Cutroom Studio"; }, [output?.title, current?.n]);
+  useEffect(() => { document.title = page === "library" ? "Library · Cutroom" : output ? `${output.title} v${current!.n} · Cutroom` : "Cutroom Studio"; }, [output?.title, current?.n, page]);
   useEffect(() => { if (view) player.configure(view.fps, view.duration); }, [view]);
   useEffect(() => {
     if (!view || !other) return player.compare((t) => t, "lead");
@@ -229,6 +241,26 @@ export function App() {
   };
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(undefined), toast.undo ? 8000 : 5000); return () => clearTimeout(t); }, [toast]);
 
+  // Hits: moments to put on the music. Marked while it plays, without stopping it, and then moved to the exact frame.
+  const chosenHit = hits.find((h) => h.id === hit);
+  const change = async (work: (r: Ref) => Promise<HitAnswer>) => {
+    const r = currentRef.current!;
+    try { const next = await work(r); if (isCurrent(r)) { setHits(next.hits); setSelectedRaw(undefined); setHit(next.id); } return next; } catch (e) { setToast({ text: message(e) }); return undefined; }
+  };
+  // One after the other: quick taps must not overtake each other.
+  const line = useRef(Promise.resolve<unknown>(undefined)), hitsNow = useRef(hits); hitsNow.current = hits;
+  const queue = (work: () => Promise<unknown>) => { line.current = line.current.then(work, work); };
+  const markHit = () => { if (!version?.video) return; const t = player.time; queue(() => change((r) => api.addHit(r, t))); };
+  const pickHit = (h: HitView) => { player.pause(); player.seek(h.t); setSelectedRaw(undefined); setHit(h.id); };
+  const moveHit = (id: string, frames: number) => { player.pause(); queue(async () => {
+    const h = hitsNow.current.find((x) => x.id === id); if (!h || !view) return;
+    const t = clamp(Math.floor(h.t * view.fps + 0.01) + frames, 0, Math.round(view.duration * view.fps) - 1) / view.fps, next = await change((r) => api.changeHit(r, id, t));
+    if (next) { hitsNow.current = next.hits; player.seek(t); }
+  }); };
+  const strongHit = (h: HitView) => queue(() => change((r) => api.changeHit(r, h.id, h.t, !h.strong)));
+  const deleteHit = (id: string) => queue(() => change((r) => api.deleteHit(r, id)));
+  const hitTools = chosenHit && <HitTools hit={chosenHit} onMove={(d) => moveHit(chosenHit.id, d)} onStrong={() => strongHit(chosenHit)} onDelete={() => deleteHit(chosenHit.id)} onClose={() => setHit(undefined)} />;
+
   const openCount = (notes ?? []).filter((n) => n.status === "open").length;
   const copyPrompt = async () => {
     const text = api.prompt(current!.p, current!.o).then((p) => p.text);
@@ -266,7 +298,7 @@ export function App() {
   // Keyboard. One listener that always sees the latest state.
   const onKey = useRef<(e: KeyboardEvent) => void>(undefined);
   onKey.current = (e) => {
-    if (e.defaultPrevented || isTyping(e.target) || help.current?.open || fallback !== undefined) return;
+    if (page === "library" || e.defaultPrevented || isTyping(e.target) || help.current?.open || fallback !== undefined) return;
     if (e.key === "Escape" && full && !draftRef.current.mark) return toggleFull();
     if (!view) return;
     if ((e.metaKey || e.ctrlKey) && e.key === "z" && undo.current) { e.preventDefault(); return undo.current(); }
@@ -277,11 +309,11 @@ export function App() {
       " ": () => player.toggle(), k: () => player.toggle(), j: () => player.shuttle(-1), l: () => player.shuttle(1),
       ArrowLeft: () => player.step(-frame), ArrowRight: () => player.step(frame), ArrowUp: () => hop(-1), ArrowDown: () => hop(1),
       Home: () => { player.pause(); player.seek(0); }, End: () => { player.pause(); player.seek(view.duration); },
-      n: newNote,
+      n: newNote, h: markHit, ",": () => { if (hit) moveHit(hit, -1); }, ".": () => { if (hit) moveHit(hit, 1); },
       "[": () => { player.pause(); const end = draftRef.current.mark?.end; setMark({ start: player.time, end: end !== undefined && end > player.time ? end : undefined }, false); },
       "]": () => { player.pause(); const s = draftRef.current.mark?.start, t = player.time; setMark({ start: s !== undefined && s < t ? s : Math.max(0, t - 1), end: t || 1 / view.fps }, true); },
       r: () => { if (!version?.video) return; player.pause(); setRect(draftRef.current.rect ?? { x: 0.3, y: 0.4, w: 0.4, h: 0.2 }, false); requestAnimationFrame(() => document.querySelector<HTMLElement>(".region.draft")?.focus()); },
-      e: () => { if (picked) edit(picked); }, Delete: () => { if (picked) remove(picked); }, Backspace: () => { if (picked) remove(picked); },
+      e: () => { if (picked) edit(picked); }, Delete: () => { if (hit) deleteHit(hit); else if (picked) remove(picked); }, Backspace: () => { if (hit) deleteHit(hit); else if (picked) remove(picked); },
       c: () => { toggleCompare(); }, t: () => { setTab(tab === "notes" ? "transcript" : "notes"); layout.show("panel", true); },
       f: () => { if (version?.video || full) toggleFull(); }, "<": () => player.changeSpeed(-1), ">": () => player.changeSpeed(1),
       ...(!full && Object.fromEntries(PARTS.map(({ part, key: k }) => [k, () => part === "rail" && narrow() ? setRail(!rail) : layout.toggle(part)]))),
@@ -301,6 +333,8 @@ export function App() {
     return () => { removeEventListener("keydown", down); removeEventListener("click", click); };
   }, []);
 
+  const openLibrary = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); location.hash = LIBRARY; };
+  if (page === "library") return <Shelf onClose={() => { location.hash = key ? `/${key}` : "/"; }} />;
   if (!library) return <main className="page-message">{problem ? <><strong>Studio could not load your projects</strong><p>{problem}</p><button className="primary" onClick={() => loadLibrary()}>Try again</button></> : <p className="quiet-in">Loading your projects…</p>}</main>;
 
   const newer = output?.versions.findLast((v) => v.n > (current?.n ?? 0) && fresh.has(keyOf({ ...current!, n: v.n })));
@@ -329,6 +363,7 @@ export function App() {
         )}
         {version?.published && <CopyFolder key={version.published} path={version.published} />}
         {version?.video && <a className="download" href={`${version.video.url}&download`} download>Download</a>}
+        <button className="library-button" title="Scenes, styles, formats and guides, and where your files are" onClick={openLibrary}>Library</button>
         <LayoutButtons layout={layout} />
         <button className="help-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => help.current?.showModal()}>?</button>
       </header>
@@ -337,7 +372,7 @@ export function App() {
       <aside id="part-rail" className={`rail ${rail ? "is-open" : ""}`}><Rail library={library} current={current} fresh={fresh} go={go} /></aside>
       <Edge part="rail" layout={layout} />
 
-      {!current || !output || !version ? <main className="page-message"><FirstRun library={library} /></main>
+      {!current || !output || !version ? <main className="page-message"><FirstRun library={library} onLibrary={openLibrary} /></main>
         : viewProblem ? <main className="page-message"><strong>v{current.n} could not be opened</strong><p>{viewProblem}</p><button className="primary" onClick={() => loadView()}>Try again</button></main>
         : !view || view.n !== current.n ? <main className="page-message"><p className="quiet-in">Loading v{current.n}…</p></main> : <>
           <main className="centre">
@@ -347,12 +382,12 @@ export function App() {
                 <button className="primary" onClick={() => { go({ ...current, n: newer.n }); player.seek(0); }}>{newer.video ? "Watch it" : "Open it"}</button>
                 <button aria-label="Dismiss" onClick={() => setFresh((f) => { const x = new Set(f); x.delete(keyOf({ ...current, n: newer.n })); return x; })}>×</button></div>}
               {bar && <VideoBar view={view} disabled={!version.video} full={full} notes={here} numbers={numbers} mark={foreignEdit ? undefined : draft.mark}
-                spoken={full || !shows("panel") ? chosen : undefined} onPick={pick} onFull={toggleFull} onNote={newNote} />}
+                spoken={full || !shows("panel") ? chosen : undefined} hits={hits} hit={hit} tools={hitTools} onHit={markHit} onPickHit={pickHit} onPick={pick} onFull={toggleFull} onNote={newNote} />}
             </Stage>
-            {!bar && <Transport view={view} disabled={!version.video} zoom={zoom} setZoom={setZoom} onFull={toggleFull} onHide={() => layout.show("timeline", false)} />}
+            {!bar && <Transport view={view} disabled={!version.video} zoom={zoom} setZoom={setZoom} onFull={toggleFull} tools={hitTools} onHit={markHit} onHide={() => layout.show("timeline", false)} />}
             <Composer draft={draft} view={view} timeline={shows("timeline")} input={input} error={saveProblem} onChange={setDraft} onBegin={begin} onSave={save} onCancel={cancel} onLeave={leave} />
             <Edge part="timeline" layout={layout} />
-            {shows("timeline") && <Timeline height={sizes.timeline} view={view} notes={here} numbers={numbers} selected={selected} mark={foreignEdit ? undefined : draft.mark} zoom={zoom} setZoom={setZoom} onMark={setMark} onPick={pick} />}
+            {shows("timeline") && <Timeline height={sizes.timeline} view={view} notes={here} numbers={numbers} selected={selected} mark={foreignEdit ? undefined : draft.mark} zoom={zoom} setZoom={setZoom} hits={hits} hit={hit} onPickHit={pickHit} onMoveHit={moveHit} onDeleteHit={deleteHit} onMark={setMark} onPick={pick} />}
           </main>
           <Edge part="panel" layout={layout} />
           <aside id="part-panel" className="panel" aria-label="Notes and transcript">
@@ -365,8 +400,8 @@ export function App() {
               {tab === "transcript" ? <Transcript view={view} onMark={(m) => setMark(m, true)} />
                 : notes ? <Notes notes={notes} n={current.n} numbers={numbers} selected={selected} actions={{ pick, edit, remove, reopen, before }} /> : <p className="empty quiet-in">Loading notes…</p>}
             </div>
-            <footer><button className="primary wide" disabled={!openCount} onClick={copyPrompt}>Copy prompt for my agent</button>
-              <small>{openCount ? `Includes ${openCount} open note${openCount === 1 ? "" : "s"}. The new version appears here by itself.` : "Add a note first. Your agent can also read notes directly."}</small></footer>
+            <footer><button className="primary wide" disabled={!openCount && !hits.length} onClick={copyPrompt}>Copy prompt for my agent</button>
+              <small>{openCount || hits.length ? `Includes ${[openCount && `${openCount} open note${openCount === 1 ? "" : "s"}`, hits.length && `${hits.length} hit${hits.length === 1 ? "" : "s"}`].filter(Boolean).join(" and ")}. The new version appears here by itself.` : "Add a note first. Your agent can also read notes directly."}</small></footer>
           </aside>
         </>}
 
@@ -377,17 +412,18 @@ export function App() {
   );
 }
 
-function FirstRun({ library }: { library: Library }) {
+function FirstRun({ library, onLibrary }: { library: Library; onLibrary: () => void }) {
   const some = library.projects.some((p) => !p.error);
   return <><strong>{some ? "No edits to review yet" : "Nothing to review yet"}</strong>
     <p>{some ? "Your project is set up. Ask your agent for an edit, for example:" : "Ask your agent to start a project, for example:"}</p>
     <blockquote>{some ? "Make a 45 second vertical short from the best takes, with bold captions." : "Import ~/Movies/clip.mov into Cutroom and make a 45 second vertical short from the best takes."}</blockquote>
-    <p>The first version appears here by itself.</p><small>Projects folder: {library.home}</small></>;
+    <p>The first version appears here by itself.</p><button onClick={onLibrary}>See what Cutroom can add to a video</button><small>Projects folder: {library.home}. You can change it in the library.</small></>;
 }
 
 const KEYS: [string, string][] = [
   ["N", "Note this moment"], ["[ and ]", "Mark the start and end of a stretch"], ["R", "Mark an area, then arrows and Shift+arrows"], ["Enter", "Save the note"], ["Esc", "Cancel"],
   ["↑ ↓", "Previous or next note"], ["E", "Edit the selected note"], ["Delete", "Delete it (⌘Z brings it back)"],
+  ["H", "Mark a hit: a moment that should fall on the music. It works while playing"], [", and .", "Move the chosen hit by one frame"],
   ["Space or K", "Play or pause"], ["J and L", "Play back or forward; press again for faster"], ["< and >", "Slower or faster"], ["← →", "One frame; with Shift, one second"], ["Home End", "Start or end"],
   ["C", "Compare with the previous version"], ["T", "Notes or transcript"], ["M", "Mute"], ["+ −", "Zoom the timeline (or pinch)"],
   ["F", "Fullscreen (or double-click the video)"], ["1, 2, 3", "Show or hide the versions, the timeline, the notes"],

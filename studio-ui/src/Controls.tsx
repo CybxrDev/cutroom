@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent, ReactNode } from "react";
-import type { NoteView, VersionView } from "../../src/studio/types.ts";
+import type { HitView, NoteView, VersionView } from "../../src/studio/types.ts";
 import { player, SPEEDS, useMuted, usePlaying, useSpeed, useTime } from "./player.ts";
 import { clamp, clock, stripTile } from "./util.ts";
 
 const Icon = ({ children }: { children: ReactNode }) => <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">{children}</svg>;
-function Clock({ duration }: { duration: number }) { const t = useTime(); return <span className="clock"><b>{clock(t)}</b> / {clock(duration)}</span>; }
+function Clock({ duration }: { duration: number }) { const t = useTime(); return <span className="clock"><b>{clock(t)}</b><span> / {clock(duration)}</span></span>; }
 
 function PlayButton({ disabled }: { disabled: boolean }) {
   const rate = usePlaying();
@@ -29,15 +29,25 @@ function FullButton({ full, disabled, onFull }: { full: boolean; disabled: boole
     <Icon><path d={full ? "M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4" : "M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"} fill="none" stroke="currentColor" strokeWidth="1.6" /></Icon></button>;
 }
 
-type TransportProps = { view: VersionView; disabled: boolean; zoom: number; setZoom: (z: number) => void; onFull: () => void; onHide: () => void };
+const HitButton = ({ disabled, onHit }: { disabled: boolean; onHit: () => void }) => <button className="hit-button" aria-label="Hit" disabled={disabled} title="Mark a hit, a moment that should fall on the music (H)" onClick={onHit}><i className="hit-shape" /><span>Hit</span></button>;
+/** For the chosen mark, in place of nothing: it shows up where the button was pressed. */
+export function HitTools({ hit, onMove, onStrong, onDelete, onClose }: { hit: HitView; onMove: (frames: number) => void; onStrong: () => void; onDelete: () => void; onClose: () => void }) {
+  return <span className="hit-tools" role="group" aria-label="Chosen hit"><b>{clock(hit.t)}</b>
+    <button aria-label="One frame earlier" title="One frame earlier (,)" onClick={() => onMove(-1)}>‹</button><button aria-label="One frame later" title="One frame later (.)" onClick={() => onMove(1)}>›</button>
+    <button aria-pressed={!!hit.strong} title="Strong hits go on the strongest beats" onClick={onStrong}>Strong</button><button title="Delete this mark (Delete)" onClick={onDelete}>Delete</button><button aria-label="Done with this hit" onClick={onClose}>×</button></span>;
+}
+
+type HitProps = { tools?: ReactNode; onHit: () => void };
+type TransportProps = HitProps & { view: VersionView; disabled: boolean; zoom: number; setZoom: (z: number) => void; onFull: () => void; onHide: () => void };
 /** The controls between the video and the timeline. */
-export function Transport({ view, disabled, zoom, setZoom, onFull, onHide }: TransportProps) {
+export function Transport({ view, disabled, zoom, setZoom, onFull, onHide, tools, onHit }: TransportProps) {
   return (
     <div className="transport">
       <PlayButton disabled={disabled} />
       <button className="frame-step" aria-label="Back one frame" title="Back one frame (←)" onClick={() => player.step(-1)}><Icon><path d="M10.5 3v10L4.5 8zM3 3h1.4v10H3z" /></Icon></button>
       <button className="frame-step" aria-label="Forward one frame" title="Forward one frame (→)" onClick={() => player.step(1)}><Icon><path d="M5.5 3v10l6-5zM11.6 3H13v10h-1.4z" /></Icon></button>
       <Clock duration={view.duration} />
+      <HitButton disabled={disabled} onHit={onHit} />{tools}
       <span className="grow" />
       <Speed /><MuteButton /><FullButton full={false} disabled={disabled} onFull={onFull} />
       <span className="zoom"><button aria-label="Zoom timeline out" disabled={zoom <= 1} onClick={() => setZoom(zoom / 1.6)}>−</button><button disabled={zoom <= 1} onClick={() => setZoom(1)}>Fit</button><button aria-label="Zoom timeline in" onClick={() => setZoom(zoom * 1.6)}>+</button></span>
@@ -46,14 +56,15 @@ export function Transport({ view, disabled, zoom, setZoom, onFull, onHide }: Tra
   );
 }
 
-type BarProps = {
+type BarProps = HitProps & {
+  hits: HitView[]; hit?: string; onPickHit: (h: HitView) => void;
   view: VersionView; disabled: boolean; full: boolean; notes: NoteView[]; numbers: Map<string, number>; mark?: { start: number; end?: number };
   /** The selected note, when the notes list is not there to show it. */
   spoken?: NoteView; onPick: (n: NoteView) => void; onFull: () => void; onNote: () => void;
 };
 const REST = 2500, LEFT = 500;
 /** Controls that lie on the video when there is no timeline. They go away while playing, until the pointer, a key or focus calls them. */
-export function VideoBar({ view, disabled, full, notes, numbers, mark, spoken, onPick, onFull, onNote }: BarProps) {
+export function VideoBar({ view, disabled, full, notes, numbers, mark, spoken, onPick, onFull, onNote, hits, hit, tools, onHit, onPickHit }: BarProps) {
   const bar = useRef<HTMLDivElement>(null), playing = usePlaying() !== 0;
   const [awake, setAwake] = useState(true), asleep = playing && !awake;
   useEffect(() => {
@@ -71,9 +82,9 @@ export function VideoBar({ view, disabled, full, notes, numbers, mark, spoken, o
   return (
     <div ref={bar} className={`video-bar ${asleep ? "is-asleep" : ""}`} role="group" aria-label="Video controls">
       {spoken && <p className="bar-note"><b>{numbers.get(spoken.id)}</b><span>{spoken.text}</span></p>}
-      <Progress {...{ view, notes, numbers, mark, onPick }} />
+      <Progress {...{ view, hits, hit, onPickHit, notes, numbers, mark, onPick }} />
       <div className="bar-row">
-        <PlayButton disabled={disabled} /><MuteButton /><Clock duration={view.duration} />
+        <PlayButton disabled={disabled} /><MuteButton /><Clock duration={view.duration} /><HitButton disabled={disabled} onHit={onHit} />{tools}
         <span className="grow" />
         {full && <button title="Note this moment (N)" disabled={disabled} onClick={onNote}>Add note</button>}
         <Speed /><FullButton full={full} disabled={disabled} onFull={onFull} />
@@ -82,7 +93,7 @@ export function VideoBar({ view, disabled, full, notes, numbers, mark, spoken, o
   );
 }
 
-function Progress({ view, notes, numbers, mark, onPick }: Pick<BarProps, "view" | "notes" | "numbers" | "mark" | "onPick">) {
+function Progress({ view, notes, numbers, mark, onPick, hits, hit, onPickHit }: Pick<BarProps, "hits" | "hit" | "onPickHit" | "view" | "notes" | "numbers" | "mark" | "onPick">) {
   const track = useRef<HTMLDivElement>(null), resume = useRef<boolean>(undefined);
   const [hover, setHover] = useState<{ t: number; x: number; note?: NoteView }>();
   const { duration } = view, share = (t: number) => `${clamp(t / duration, 0, 1) * 100}%`;
@@ -107,6 +118,7 @@ function Progress({ view, notes, numbers, mark, onPick }: Pick<BarProps, "view" 
       {/* Longer notes go underneath, so a short one inside them can still be clicked. */}
       {notes.toSorted((a, b) => ((b.end ?? b.start) - b.start) - ((a.end ?? a.start) - a.start)).map((n) => <button key={n.id} tabIndex={-1} className={`progress-mark ${n.status}`} style={{ left: share(n.start), width: share((n.end ?? n.start) - n.start) }} aria-label={`Note ${numbers.get(n.id)} at ${clock(n.start)}: ${n.text}`}
         onPointerDown={(e) => e.stopPropagation()} onClick={() => onPick(n)} />)}
+      {hits.map((h) => <button key={`${h.id}-${h.clip}`} tabIndex={-1} className={`progress-hit ${h.id === hit ? "is-selected" : ""}`} style={{ left: share(h.t) }} aria-label={`Hit at ${clock(h.t)}`} onPointerDown={(e) => e.stopPropagation()} onClick={() => onPickHit(h)}><i className="hit-shape" /></button>)}
       <span className="progress-knob" />
       {hover && <div className="bubble" style={{ left: `clamp(${half}px, ${hover.x}px, calc(100% - ${half}px))` }}>
         {view.strip && <div style={{ width: W, height: W * view.height / view.width, ...stripTile(view, hover.t, W * view.height / view.width) }} />}

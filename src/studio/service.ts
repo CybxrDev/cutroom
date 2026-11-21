@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { cancelJob, listJobs, waitJob } from "../core/jobs.ts";
 import { takeLock } from "../core/lock.ts";
-import { home, REPO } from "../core/paths.ts";
+import { fixedHome, home, REPO } from "../core/paths.ts";
 import { readJson } from "../core/store.ts";
 import { APP, DEFAULT_PORT, linkFrom, startStudio } from "./server.ts";
 import type { Studio, StudioOptions } from "./server.ts";
@@ -77,7 +77,9 @@ async function launch(port: number): Promise<number> {
   const log = openSync(logFile(), "w", 0o600);
   let ended: string | undefined;
   // In its own session, away from the folder and terminal of whoever asked: closing those does not end it.
-  const child = spawn(process.execPath, [join(REPO, "src/cli.ts"), "studio", "--foreground", "--no-open", "--port", String(port)], { cwd: REPO, detached: true, stdio: ["ignore", log, log], env: { ...process.env, CUTROOM_HOME: resolve(home()) } });
+  const child = spawn(process.execPath, [join(REPO, "src/cli.ts"), "studio", "--foreground", "--no-open", "--port", String(port)], { cwd: REPO, detached: true, stdio: ["ignore", log, log],
+    // Set only when it was set here: the user's own choice of a folder is read from the settings, and can change while Studio runs.
+    env: { ...process.env, ...(fixedHome() && { CUTROOM_HOME: resolve(home()) }) } });
   closeSync(log);
   child.once("error", (e) => { ended = e.message; }).once("exit", () => { ended ??= ""; });
   child.unref();
@@ -128,10 +130,11 @@ export async function serveStudio(o: ServeOptions): Promise<StudioAt & { ended: 
     await Promise.all(working().map((j) => waitJob(j.id, finish ? 6 * 3_600_000 : 4000)));
     say(why);
   })();
-  const studio = await startStudio({ ...o, control: { code, token, stop: (finish) => void stop("asked to", finish) } });
+  // The file that says where Studio is goes along when the folder moves, so links and other processes still find it.
+  const moved = async (from: string) => { const old = join(from, ".locks", "studio.json"), s = await readJson(old, State).catch(() => undefined); if (stopping) return; await write(); if (s?.pid === process.pid) await rm(old, { force: true }); };
+  const studio = await startStudio({ ...o, control: { code, token, stop: (finish) => void stop("asked to", finish), moved: (from) => void moved(from).catch(() => {}) } });
   here = at(studio.port);
-  await mkdir(join(home(), ".locks"), { recursive: true });
-  const write = async () => { const tmp = `${stateFile()}.${process.pid}.tmp`; await writeFile(tmp, JSON.stringify({ pid: process.pid, port: studio.port, token, code } satisfies State), { mode: 0o600 }); await rename(tmp, stateFile()); };
+  const write = async () => { await mkdir(join(home(), ".locks"), { recursive: true }); const tmp = `${stateFile()}.${process.pid}.tmp`; await writeFile(tmp, JSON.stringify({ pid: process.pid, port: studio.port, token, code } satisfies State), { mode: 0o600 }); await rename(tmp, stateFile()); };
   await write();
 
   let idle = 0, last = Date.now();

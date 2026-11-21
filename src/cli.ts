@@ -12,6 +12,8 @@ process.env.PATH = [...path, ...["/opt/homebrew/bin", "/usr/local/bin", join(hom
 const HELP = `Cutroom: a local video editor for AI assistants.
 
   cutroom setup     Install what is needed and show how to connect an assistant
+                    [--folder PATH] keeps your files there, and brings along what you have. The old folder stays
+                    until you say [--remove-old-folder]. [--yes] accepts a warning about the place
                     [--larger-voice] adds an optional better voice: 3.9 GB, for Macs with 16 GB of memory or more
   cutroom doctor    Check this computer and say how to fix each problem
   cutroom studio    Open the review app      [--port 4747] [--no-open]
@@ -19,7 +21,8 @@ const HELP = `Cutroom: a local video editor for AI assistants.
   cutroom mcp       Serve one assistant over stdio (assistants start this themselves)
   cutroom http      Serve over HTTP on this computer  [--port 4748] [--allow-host NAME]
 
-Projects are kept in ~/Movies/Cutroom. Set CUTROOM_HOME to change that.`;
+Your files are kept in ~/Movies/Cutroom unless you choose another folder in setup or in Studio.
+CUTROOM_HOME goes before that choice.`;
 
 /** A path to node that survives upgrades: Homebrew's own folder names the version. */
 const node = () => ["/opt/homebrew/bin/node", "/usr/local/bin/node"].find((f) => existsSync(f) && realpathSync(f) === realpathSync(process.execPath)) ?? process.execPath;
@@ -40,7 +43,7 @@ Details, ChatGPT included: ${join(REPO, "docs/SETUP.md")}`;
 };
 
 async function main() {
-  const { positionals: [command = "help"], values } = parseArgs({ allowPositionals: true, options: { port: { type: "string" }, "allow-host": { type: "string", multiple: true }, "no-open": { type: "boolean" }, stop: { type: "boolean" }, foreground: { type: "boolean" }, "larger-voice": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+  const { positionals: [command = "help"], values } = parseArgs({ allowPositionals: true, options: { port: { type: "string" }, "allow-host": { type: "string", multiple: true }, folder: { type: "string" }, "remove-old-folder": { type: "boolean" }, yes: { type: "boolean" }, "no-open": { type: "boolean" }, stop: { type: "boolean" }, foreground: { type: "boolean" }, "larger-voice": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   const port = values.port === undefined ? undefined : Number(values.port);
   if (port !== undefined && !(Number.isInteger(port) && port >= 0 && port < 65536)) throw new Error("--port must be a number from 0 to 65535.");
   if (values.help) return console.log(HELP);
@@ -73,6 +76,7 @@ async function main() {
       return;
     }
     case "setup": {
+      await (await import("./core/setup-folder.ts")).setupFolder(console.log, { folder: values.folder, removeOld: values["remove-old-folder"], yes: values.yes });
       const { setup } = await import("./mcp/doctor.ts"), good = await setup(console.log, { larger: values["larger-voice"] === true });
       console.log(good ? `\nReady. Check any time with: cutroom doctor\n\n${clients()}` : "\nSetup is not complete. Fix the problem above and run it again.");
       process.exitCode = good ? 0 : 1;

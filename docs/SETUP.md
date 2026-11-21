@@ -91,7 +91,7 @@ Never point a tunnel or proxy at Cutroom without a token. Cutroom refuses reques
 
 | Variable | Meaning |
 |---|---|
-| `CUTROOM_HOME` | Projects folder. Default `~/Movies/Cutroom` |
+| `CUTROOM_HOME` | Projects folder. Goes before the one chosen with `cutroom setup --folder PATH` or in Studio, under Library. Default `~/Movies/Cutroom` |
 | `CUTROOM_TOKEN` | Bearer token for `cutroom http`, at least 16 characters |
 | `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `GIPHY_API_KEY` | Optional stock sources, in `.env` |
 | `OPENVERSE_CLIENT_ID`, `OPENVERSE_CLIENT_SECRET` | Optional, in `.env`: more searches a day on Openverse, see below |
