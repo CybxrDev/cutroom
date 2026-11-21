@@ -9,7 +9,7 @@ import type { OutputWord, Span } from "../core/time.ts";
 import { SFX } from "../render/sfx.ts";
 import { listLibrary, loadFormat, loadScene, loadStyle, resolveProps } from "../scenes/library.ts";
 import type { FormatInfo } from "../scenes/library.ts";
-import { getSpelling } from "../voice/index.ts";
+import { getPauses, getSpelling } from "../voice/index.ts";
 import { ClipForm, MusicForm, OverlayForm, SetEdit, SfxForm } from "./forms.ts";
 import { fromRepair, keepLook, repaired, repairOn, REPAIRS, setRepair, toRepair } from "./repair.ts";
 import { findBeats, findScreen, maskText, snapCuts, userHits } from "../repair/index.ts";
@@ -21,7 +21,7 @@ import { recordedTogether } from "./session.ts";
 import { cut, oneLine, plural } from "./text.ts";
 
 type When = number | string;
-export type Context = { project: Project; transcripts: Map<string, Transcript>; /** Media whose file changed after it was transcribed. */ outdated?: string[]; /** How the user's script spells the words of a recording, by "media:word". */ spelling?: Map<string, string>; /** Where new shots start in each recording with speech, in source seconds. */ shots?: Map<string, number[]> };
+export type Context = { project: Project; transcripts: Map<string, Transcript>; /** Media whose file changed after it was transcribed. */ outdated?: string[]; /** How the user's script spells the words of a recording, by "media:word". */ spelling?: Map<string, string>; /** Seconds a narration rests after the last word of each of its lines, by "media:word". */ pauses?: Map<string, number>; /** Where new shots start in each recording with speech, in source seconds. */ shots?: Map<string, number[]> };
 export async function loadContext(projectId: string): Promise<Context> {
   const transcripts = new Map<string, Transcript>();
   // A file that changed is noticed here. One that is missing or half written must not block reading the project.
@@ -29,8 +29,9 @@ export async function loadContext(projectId: string): Promise<Context> {
   const project = await getProject(projectId);
   await Promise.all(project.media.filter((m) => m.kind !== "image").map(async (m) => { const t = await getTranscript(projectId, m.id).catch(() => undefined); if (t?.words.length) transcripts.set(m.id, t); }));
   const spelling = new Map((await Promise.all([...transcripts.values()].map(async (t) => [...await getSpelling(projectId, t)].map(([w, s]) => [`${t.mediaId}:${w}`, s] as const)))).flat());
+  const pauses = new Map((await Promise.all([...transcripts.values()].map(async (t) => [...await getPauses(projectId, t)].map(([w, s]) => [`${t.mediaId}:${w}`, s] as const)))).flat());
   const shots = new Map(await Promise.all([...transcripts.keys()].map(async (id) => [id, (await getAnalysis(projectId, id).catch(() => undefined))?.shots ?? []] as const)));
-  return { project, transcripts, spelling, shots, outdated: [...transcripts.keys()].filter((id) => isOutdated(projectId, id)) };
+  return { project, transcripts, spelling, pauses, shots, outdated: [...transcripts.keys()].filter((id) => isOutdated(projectId, id)) };
 }
 
 const PUNCH = 1.12, SHORTEST = 0.12;
@@ -235,19 +236,24 @@ export class Editor {
   /** Splits a stretch of words at fillers and long pauses. */
   private runs(ws: Word[], first: number, last: number, media: Media, tighten: boolean): [number, number][] {
     const end = media.duration, shots = this.ctx.shots?.get(media.id);
-    if (!tighten) return [[lead(ws, first, shots), finish(ws, last, media, shots)]];
+    /** A narration keeps its own pause after a line, less what the next clip keeps before its first word. */
+    const rested = (i: number, before: number) => { const p = this.ctx.pauses?.get(`${media.id}:${ws[i]!.id}`); return p === undefined ? undefined : Math.min(end, ws[i]!.end + Math.max(0.02, p - before)); };
+    if (!tighten) return [[lead(ws, first, shots), rested(last, 0.07) ?? finish(ws, last, media, shots)]];
     const out: [number, number][] = [], keepIn = Math.min(0.15, Math.max(0.06, this.pause * 0.2)), keepOut = Math.min(0.2, Math.max(0.08, this.pause * 0.3));
     let from = -1;
+    // What rests within a line of a narration was made that way.
+    const told = [...this.ctx.pauses?.keys() ?? []].some((k) => k.startsWith(`${media.id}:`));
     const kept = [...Array(last - first + 1).keys()].map((i) => i + first).filter((i) => !ws[i]!.filler);
     if (!kept.length) return [[lead(ws, first, shots), trail(ws, last, end, shots)]];
     this.removed.fillers += last - first + 1 - kept.length;
     kept.forEach((i, k) => {
       if (from < 0) from = i;
-      const next = kept[k + 1], long = next !== undefined && ws[next]!.start - ws[i]!.end > this.pause;
+      const next = kept[k + 1], long = next !== undefined && (told ? rested(i, keepIn) !== undefined : ws[next]!.start - ws[i]!.end > this.pause);
       if (next === i + 1 && !long) return;
-      out.push([lead(ws, from, shots, keepIn), next === undefined ? finish(ws, i, media, shots, keepOut, Math.max(0.07, keepIn)) : trail(ws, i, end, shots, keepOut)]);
-      if (next === i + 1) this.removed.pauses++;
-      if (next !== undefined) this.removed.seconds += lead(ws, next, shots, keepIn) - out.at(-1)![1];
+      const rest = rested(i, keepIn);
+      out.push([lead(ws, from, shots, keepIn), rest !== undefined ? rest : next === undefined ? finish(ws, i, media, shots, keepOut, Math.max(0.07, keepIn)) : trail(ws, i, end, shots, keepOut)]);
+      if (next === i + 1 && rest === undefined) this.removed.pauses++;
+      if (next !== undefined && rest === undefined) this.removed.seconds += lead(ws, next, shots, keepIn) - out.at(-1)![1];
       from = -1;
     });
     return out;
@@ -1076,7 +1082,9 @@ export class Editor {
       return void this.say(`${o.id} should last until ${until.word}, which no longer follows it. It keeps its ${o.duration.toFixed(1)}s: check it.`);
     }
     o.until = { mediaId: end.mediaId, word: end.id, clip: end.clipId };
-    const duration = round(Math.max(0.1, end.end - start + tail));
+    // The picture of a whole clip stays until the clip ends, also when the silence after its last word has changed.
+    const shown = this.base!.spans.find((s) => s.clip.id === until.clip), whole = shown && Math.abs(from + was.duration - shown.end) < 0.05 && all[all.indexOf(end) + 1]?.clipId !== end.clipId ? clipSpans(this.t).find((s) => s.clip.id === end.clipId) : undefined;
+    const duration = round(Math.max(0.1, whole ? whole.end - start : end.end - start + tail));
     if (duration - o.duration > 1) this.say(`${o.id} now lasts ${duration.toFixed(1)}s instead of ${o.duration.toFixed(1)}s, to end on ${end.id} as before.`);
     if (Math.abs(duration - o.duration) > 0.002) o.duration = duration;
   }

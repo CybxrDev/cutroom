@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { setupWorker } from "../analyze/index.ts";
 import { FFMPEG, FFPROBE, run } from "../core/ffmpeg.ts";
 import { home, REPO } from "../core/paths.ts";
+import { installLarger, LARGER } from "../voice/engines/chatterbox.ts";
 import { listLibrary, loadFormat, loadScene, loadStyle } from "../scenes/library.ts";
 
 export type Check = { name: string; state: "ok" | "problem" | "optional"; detail: string; fix?: string };
@@ -20,6 +21,8 @@ const downloaded = (model: string, files: string[]) => {
 };
 const modelFolder = () => downloaded(MODEL, ["weights.safetensors", "model.safetensors", "weights.npz"]);
 const voiceFolder = () => downloaded("hexgrad/Kokoro-82M", ["kokoro-v1_0.pth"]);
+
+const largerFolder = () => downloaded(LARGER.model, [LARGER.file]);
 
 const CHECKS: [string, () => Promise<Omit<Check, "name">>][] = [
   ["Computer", async () => process.platform === "darwin" && process.arch === "arm64" ? { state: "ok", detail: "Mac with Apple silicon" }
@@ -40,6 +43,11 @@ const CHECKS: [string, () => Promise<Omit<Check, "name">>][] = [
   }],
   ["Speech model", async () => modelFolder() ? { state: "ok", detail: "large-v3-turbo downloaded" } : { state: "problem", detail: "not downloaded", fix: "cutroom setup (downloads 1.6 GB; otherwise the first analysis does)" }],
   ["Voice model", async () => voiceFolder() ? { state: "ok", detail: "Kokoro-82M downloaded" } : { state: "optional", detail: "not downloaded: the first narration does it (330 MB)", fix: "cutroom setup" }],
+  ["Larger voice", async () => {
+    const program = existsSync(LARGER.python), model = largerFolder();
+    return program && model ? { state: "ok", detail: "Chatterbox Turbo installed: choose it with the voice \"chatterbox\"" } : { state: "optional", detail: program || model ? "only partly installed" : "not installed, and not needed: Chatterbox Turbo, for Macs with 16 GB of memory or more", fix: LARGER.fix };
+  }],
+  ["Cloud voice", async () => process.env.ELEVENLABS_API_KEY ? { state: "ok", detail: "ElevenLabs key set (not tried): choose it with \"elevenlabs:\" and a voice" } : { state: "optional", detail: "no ElevenLabs key, and none needed", fix: `Put ELEVENLABS_API_KEY in ${join(REPO, ".env")}. Scripts voiced with it leave this computer` }],
   ["Graphics browser", async () => {
     const { chromium } = await import("playwright-core"), fix = "cutroom setup, or npx playwright-core install chromium";
     try { const b = await chromium.launch(); const v = b.version(); await b.close(); return { state: "ok", detail: `Chromium ${v}` }; } catch (e) { return { state: "problem", detail: (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200), fix }; }
@@ -68,11 +76,12 @@ const CHECKS: [string, () => Promise<Omit<Check, "name">>][] = [
 ];
 export const doctor = (): Promise<Check[]> => Promise.all(CHECKS.map(async ([name, check]) => ({ name, ...await check().catch((e): Omit<Check, "name"> => ({ state: "problem", detail: first(e) })) })));
 
-export async function setup(say: (line: string) => void): Promise<boolean> {
+export async function setup(say: (line: string) => void, o: { larger?: boolean } = {}): Promise<boolean> {
   const steps: [string, () => Promise<unknown>][] = [
     ["Python environment for speech, voices and faces (about 350 MB the first time)", setupWorker],
     ["Speech model (1.6 GB the first time)", async () => { if (!modelFolder()) await run(PYTHON, ["-I", "-c", "import sys; from huggingface_hub import snapshot_download; snapshot_download(sys.argv[1])", MODEL], { env: { ...process.env, HF_HUB_DISABLE_TELEMETRY: "1" } }); }],
     ["Voice model (330 MB the first time)", async () => { if (!voiceFolder()) await run(PYTHON, ["-I", join(REPO, "worker/cutroom_voice.py"), "download"]); }],
+    ...(o.larger ? [["Larger voice, Chatterbox Turbo (3.9 GB the first time)", installLarger] as [string, () => Promise<unknown>]] : []),
     ["Browser for graphics and captions", async () => { const { chromium } = await import("playwright-core"); if (!existsSync(chromium.executablePath())) await run(process.execPath, [join(REPO, "node_modules/playwright-core/cli.js"), "install", "chromium"]); }],
     ["Studio app", async () => { const { build } = await import("vite"); await build({ root: join(REPO, "studio-ui"), configFile: join(REPO, "studio-ui/vite.config.ts"), logLevel: "error" }); }],
   ];

@@ -11,13 +11,13 @@ const LINES = ["Wait.", "No way!", "I made a Roblox game, and nobody played it."
   "This NPC wrote its own GUI, and honestly? It's better than mine.", "Dr. Smith vs. the FPS drop: 60fps down to 12.", "We spent $1.5M... on hats.", "Tip #1: never ship on a Friday, not even at 5:30.",
   "Then MrBeast tweeted it — 100k likes in 24 hours!", "Instead, I called it v2.0 and shipped it.", "Never fix a bug that people love."];
 const [voices = "af_heart", speed = "1"] = process.argv.slice(2), dir = await mkdtemp(join(tmpdir(), "cutroom-verify-")), RATE = 24000;
-type Spoken = { lines: { start: number; end: number; words: ([number, number] | null)[] }[] };
+type Spoken = { takes: { start: number; end: number }[]; lines: { words: ([number, number] | null)[] }[] };
 const db = (x: number) => (20 * Math.log10(x + 1e-9)).toFixed(0), at = (xs: number[], p: number) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * p))]!;
 try {
   for (const voice of voices.split(",")) {
     const job = join(dir, "job.json"), raw = join(dir, "voice.s16"), spaced = join(dir, "spaced.s16"), pcm = join(dir, "pcm.s16"), sound = join(dir, "sound.json"), started = performance.now();
     await writeFile(job, JSON.stringify({ voice, speed: Number(speed), say: {}, lines: LINES }));
-    const { lines } = await worker<Spoken>("speak", [job, raw]), took = (performance.now() - started) / 1000, all = await readFile(raw), parts: Buffer[] = [], starts: number[] = [];
+    const said = await worker<Spoken>("speak", [job, raw]), lines = said.takes.map((t, i) => ({ ...t, words: said.lines[i]!.words })), took = (performance.now() - started) / 1000, all = await readFile(raw), parts: Buffer[] = [], starts: number[] = [];
     let t = 0;
     for (const l of lines) { const part = all.subarray(Math.round(l.start * RATE) * 2, Math.round(l.end * RATE) * 2); parts.push(part, Buffer.alloc(RATE * 1.6)); starts.push(t); t += part.length / 2 / RATE + 0.8; }
     await writeFile(spaced, Buffer.concat(parts));

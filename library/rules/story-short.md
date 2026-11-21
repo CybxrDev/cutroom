@@ -4,12 +4,18 @@ style: story-short
 ---
 # Story short, told by a voice
 
-**Goal:** a true or funny story that nobody scrolls away from. The voice never stops, the picture changes with every thought.
+**Goal:** a true or funny story that nobody scrolls away from. The picture changes with every thought, and the voice tells it like a person: in groups of lines, with room to breathe.
 
 ## Script
 - First sentence: what went wrong or what is at stake, with a number or a name. No greeting.
 - One thought per line, 4 to 12 words. A line longer than about 3 seconds becomes two.
 - Order: disaster, how it started, it gets worse, the turn, the result. End on the last surprising fact.
+
+## Voice
+- Leave `speed` at 1. If the video is too long, cut a line instead of speeding up.
+- `narrate` speaks two to four lines in one go, so the tone carries on, and rests 0.3 to 0.6 seconds between lines. One clip per line keeps those pauses: do not trim them.
+- Put `[pause]` (0.8 seconds) before the turn and before the punchline, and `[alone]` in front of a reveal of a word or two, so that it gets its own tone: "Then he checks the score. [pause]", "[alone] Zero.". Two or three such places in a short; more and they stop working.
+- With two voices, each narration knows only its own lines. Put `[pause]` or `[alone]` where the other voice comes in between.
 
 ## Picture
 Format `short`, style `story-short`. One clip per line with a scene in `second`, and a different kind of picture each time:

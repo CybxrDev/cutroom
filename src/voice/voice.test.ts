@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { groupTakes, markFillers, toPhrases } from "../analyze/text.ts";
 import type { Transcript } from "../core/schema.ts";
-import { laid } from "./narrate.ts";
+import { laid } from "./sound.ts";
 import { pairLines } from "./lines.ts";
 import { readLine, readScript } from "./script.ts";
 import { matchTakes, matchTakesAside } from "./takes.ts";
@@ -33,7 +33,7 @@ test("spellings of one thing look the same", () => {
 });
 
 test("a pasted script becomes lines, and directions are left out", () => {
-  assert.deepEqual(readScript("Hello there.\n\n[show logo] - Second line\r\n  * Third [beat] line.  \n---"), { lines: ["Hello there.", "Second line", "Third line."], directions: 2 });
+  assert.deepEqual(readScript("Hello there.\n\n[show logo] - Second line\r\n  * Third [beat] line.  \n---"), { lines: ["Hello there.", "Second line", "Third line."], marks: [{}, {}, {}], directions: 2 });
   assert.deepEqual(readScript("Dr. Smith left. He said \"no.\" Then v2.0 came! OK?").lines, ["Dr. Smith left.", "He said \"no.\"", "Then v2.0 came!", "OK?"]);
   assert.deepEqual(readScript(["One. Two.", "Three."]).lines, ["One. Two.", "Three."]);
   assert.deepEqual(readScript("a\u0000b\u202ec").lines, ["a b c"]);
@@ -78,8 +78,8 @@ test("times from a recognizer are laid on written words, and gaps are shared out
 });
 
 test("one line is cleaned like a script", () => {
-  assert.equal(readLine("Hello [show the\n menu]  friend."), "Hello friend."); assert.equal(readLine("- Next"), "Next");
-  for (const s of ["", "[pause]", "\u{1F389}", "..."]) assert.equal(readLine(s), "");
+  assert.equal(readLine("Hello [show the\n menu]  friend.").text, "Hello friend."); assert.equal(readLine("- Next").text, "Next");
+  for (const s of ["", "[pause]", "\u{1F389}", "..."]) assert.equal(readLine(s).text, "");
 });
 
 test("a reworded line is found by its words, not by its place", () => {

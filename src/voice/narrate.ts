@@ -5,45 +5,42 @@ import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/p
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { importMedia, ownNarration, worker, writeSpoken } from "../analyze/index.ts";
-import { ffmpeg, run } from "../core/ffmpeg.ts";
+import { importMedia, ownNarration, writeSpoken } from "../analyze/index.ts";
 import { analysisDir, assetsDir } from "../core/paths.ts";
 import type { Media, Transcript, Word } from "../core/schema.ts";
 import { getMedia, getProject, getTranscript, readJson, serialize, updateProject, writeJson } from "../core/store.ts";
 import { pairLines } from "./lines.ts";
-import { readLine } from "./script.ts";
-import { find, pairUp, tokens } from "./words.ts";
+import { BYTES, plain, RATE } from "./engine.ts";
+import type { Engine, Line, Voicing } from "./engine.ts";
+import { chooseVoice, engineOf } from "./engines/index.ts";
+import { groups, pauseAfter } from "./pacing.ts";
+import { LONGEST_PAUSE, readLine } from "./script.ts";
+import type { Mark } from "./script.ts";
+import { divide, silence } from "./sound.ts";
+import type { Piece } from "./sound.ts";
 
-/** The better voices of Kokoro-82M by its authors' own grades, best first. All 28 English ones work. */
-export const VOICES: Record<string, string> = {
-  af_heart: "woman, American, warm", af_bella: "woman, American, lively", bf_emma: "woman, British", af_nicole: "woman, American, whispering, slow",
-  am_michael: "man, American, calm", am_fenrir: "man, American, deep", am_puck: "man, American, quick", bm_george: "man, British", bm_fable: "man, British", af_kore: "woman, American", af_sarah: "woman, American",
-};
-const OTHERS = "af_alloy af_aoede af_jessica af_nova af_river af_sky am_adam am_echo am_eric am_liam am_onyx am_santa bf_alice bf_isabella bf_lily bm_daniel bm_lewis".split(" ");
-
-const RATE = 24000, BYTES = 2, GAP = 0.4, HEADER = 44, MOST_LINES = 400, LONGEST = 1200;
+const HEADER = 44, MOST_LINES = 400, LONGEST = 1200;
+/** Silence kept in the file after every line. Longer than any pause, so a pause can change without voicing anything again. */
+const ROOM = LONGEST_PAUSE + 0.1;
+const Marked = z.object({ alone: z.literal(true).optional(), before: z.number().optional(), after: z.number().optional() });
 const State = z.object({
   voice: z.string(), speed: z.number(), say: z.record(z.string(), z.string()),
   /** The script as it stands, with the phrase that says each line. */
-  lines: z.array(z.object({ text: z.string(), phrase: z.string() })),
+  lines: z.array(z.object({ text: z.string(), phrase: z.string(), mark: Marked.optional() })),
   /** Everything voiced so far. Nothing is ever taken out of the file, so older versions of an edit go on working. */
-  voiced: z.array(z.object({ key: z.string(), phrase: z.string() })),
+  voiced: z.array(z.object({ key: z.string(), phrase: z.string(), /** How long the voice itself rested before the next line, when they were spoken together. */ rest: z.number().optional() })),
   /** For a phrase that was reworded, the one that took its place. */
   became: z.record(z.string(), z.string()).optional(),
 });
 type State = z.infer<typeof State>;
 const stateFile = (p: string, m: string) => join(analysisDir(p, m), "narration.json");
 
-const Spoken = z.object({ lines: z.array(z.object({ start: z.number(), end: z.number(), words: z.array(z.tuple([z.number(), z.number()]).nullable()) })) });
-type Spoken = z.infer<typeof Spoken>;
-type Voiced = { sound: Buffer; spoken: Spoken; language: string };
-type Voicing = { voice: string; speed: number; say: Record<string, string> };
-/** A line to voice, with its number in the script. */
-type Line = { text: string; n: number };
-
-export type NarrateOptions = Partial<Voicing> & { /** The whole script, one entry per line. */ script?: string[]; /** An existing narration to change. */ narration?: string; /** New text by line number, from 1. An empty text takes the line out. */ lines?: Record<string, string>; signal?: AbortSignal; report?: (progress: number, stage?: string) => void };
+export type NarrateOptions = Partial<Voicing> & { /** The whole script, one entry per line, and what was marked on each. */ script?: string[]; marks?: Mark[]; /** An existing narration to change. */ narration?: string; /** New text by line number, from 1. An empty text takes the line out. */ lines?: Record<string, string>; signal?: AbortSignal; report?: (progress: number, stage?: string) => void };
 export type Narrated = {
-  media: Media; voice: string; lines: { text: string; phrase: string; start: number; end: number; fresh: boolean }[];
+  media: Media; voice: string; /** What kind of voice that is. */ kind: string; /** What the user must be told about it. */ tell?: string;
+  lines: { text: string; phrase: string; start: number; end: number; /** Silence after it in an edit. */ pause: number; fresh: boolean }[];
+  /** Lines, from 1, in which a listener did not hear all the words. */
+  unsure: number[];
   /** Lines whose sound is new, and the phrase that said them before. */
   replaced: { line: number; before: string; now: string }[];
   /** Lines, from 1, that are new in the script and replace nothing. */
@@ -54,75 +51,15 @@ export type Narrated = {
   past: { phrase: string; now?: string }[];
 };
 
-const plain = (s: string) => s.toLowerCase().replace(/’/g, "'").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 /** What decides how a line sounds. A pronunciation only counts for lines that have its word. */
-const keyOf = (text: string, v: Voicing) => JSON.stringify([text, v.voice, v.speed, Object.entries(v.say).filter(([w]) => text.split(" ").some((x) => plain(x).replace(/'s$/, "") === plain(w))).sort()]);
+const keyOf = (text: string, v: Voicing, mark: Mark) => JSON.stringify([text, v.voice, v.speed, Object.entries(v.say).filter(([w]) => text.split(" ").some((x) => plain(x).replace(/'s$/, "") === plain(w))).sort(), ...(mark.alone ? ["alone"] : [])]);
 
-async function systemVoice(voice: string): Promise<string> {
-  const name = voice.replace(/^say:?/, "").trim();
-  if (process.platform !== "darwin") throw new Error('Voices that start with "say" are those of macOS. Use one of Kokoro\'s, such as af_heart.');
-  const known = [...(await run("/usr/bin/say", ["-v", "?"])).stdout.toString().matchAll(/^(.+?)\s+([a-z]{2,3}_\w+)\s+#/gm)].map((m) => ({ name: m[1]!.trim(), language: m[2]! }));
-  if (!name) return "";
-  const hit = known.find((v) => v.name.toLowerCase() === name.toLowerCase()) ?? known.find((v) => v.name.toLowerCase().startsWith(name.toLowerCase()));
-  if (!hit) throw new Error(`This Mac has no voice "${name}". It has: ${known.filter((v) => !v.name.includes("(")).slice(0, 45).map((v) => `${v.name} [${v.language}]`).join(", ")}, among others.`);
-  return hit.name;
-}
-async function checkVoice(voice: string, lines: string[]): Promise<string> {
-  if (/^say(:|$)/.test(voice)) { const name = await systemVoice(voice); return name ? `say:${name}` : "say"; }
-  const ids = [...Object.keys(VOICES), ...OTHERS], v = voice.toLowerCase().trim().replace(/[\s-]+/g, "_"), id = ids.includes(v) ? v : ids.find((x) => x.split("_")[1] === v);
-  if (!id) throw new Error(`There is no voice "${voice}". Voices: ${Object.entries(VOICES).map(([k, d]) => `${k} (${d})`).join(", ")}. Or a voice of this Mac: "say:" and its name.`);
-  const text = lines.join(""), foreign = text.replace(/[\p{Script=Latin}\P{L}]/gu, "").length;
-  if (foreign > 0.1 * text.replace(/\P{L}/gu, "").length) throw new Error(`The voice ${id} speaks English only. For another language use a voice of this Mac, such as "say:Thomas" for French; those may not be used in published videos.`);
-  return id;
-}
-
-/** Voices of macOS do not tell when they say each word, so the result is listened to like a recording, and the script laid over it. */
-async function bySystem(given: Line[], v: Voicing, dir: string, o: NarrateOptions): Promise<Voiced> {
-  const lines = given.map((l) => l.text), name = v.voice.replace(/^say:?/, ""), parts: Buffer[] = [], starts: number[] = [], say = new Map(Object.entries(v.say).filter(([, s]) => !s.startsWith("/")).map(([w, s]) => [plain(w), s]));
-  let at = 0;
-  for (const [i, line] of lines.entries()) {
-    const text = join(dir, "line.txt"), wav = join(dir, "line.wav"), raw = join(dir, "line.s16");
-    // "[[" starts a command of the speech program.
-    await writeFile(text, line.split(" ").map((w) => say.get(plain(w)) ?? w).join(" ").replace(/\[\[|\]\]/g, " "));
-    await run("/usr/bin/say", [...(name ? ["-v", name] : []), "-r", String(Math.round(180 * v.speed)), "-f", text, "-o", wav, "--file-format=WAVE", `--data-format=LEI16@${RATE}`], { ...(o.signal && { signal: o.signal }) });
-    await ffmpeg(["-i", wav, "-af", "silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.06,areverse,silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.09,areverse", "-ar", String(RATE), "-ac", "1", "-f", "s16le", raw]);
-    const sound = await readFile(raw);
-    if (sound.length < RATE * BYTES * 0.05) throw new Error(`The voice "${name || "say"}" made no sound for line ${given[i]!.n}. Choose another voice.`);
-    starts.push(at / RATE); parts.push(sound, Buffer.alloc(RATE * BYTES));
-    at += sound.length / BYTES + RATE;
-    o.report?.(0.05 + 0.25 * (i + 1) / lines.length, "Speaking");
-  }
-  const all = join(dir, "all.s16"), pcm = join(dir, "all16.s16"), heardFile = join(dir, "sound.json"), sound = Buffer.concat(parts);
-  await writeFile(all, sound);
-  await ffmpeg(["-f", "s16le", "-ar", String(RATE), "-ac", "1", "-i", all, "-ar", "16000", "-f", "s16le", pcm]);
-  await writeFile(heardFile, JSON.stringify(await worker("audio", [pcm], { signal: o.signal })));
-  const { words: heard, language } = await worker<{ language: string; words: { text: string; start: number; end: number }[] }>("transcribe", [pcm, heardFile, "mlx-community/whisper-large-v3-turbo"], { signal: o.signal, onProgress: (f) => o.report?.(0.3 + 0.65 * f, "Finding when each word is said") });
-  return { sound, language, spoken: { lines: lines.map((line, i) => { const start = starts[i]!, end = (starts[i + 1] ?? at / RATE) - 1; return { start, end, words: laid(line.split(" "), heard.filter((w) => w.start >= start - 0.2 && w.start < end + 0.2), start + 0.06, end - 0.09) }; }) } };
-}
-/** Times for written words from recognised ones. Words the recognizer missed share the time between their neighbours. */
-export function laid(script: string[], heard: { text: string; start: number; end: number }[], start: number, end: number): [number, number][] {
-  const line = tokens(script), said = tokens(heard.map((w) => w.text)), match = find(line, said, new Float64Array(said.length)), out: ([number, number] | undefined)[] = script.map(() => undefined);
-  const share = (words: number[], from: number, to: number) => { const long = words.map((i) => script[i]!.length + 1), all = long.reduce((a, b) => a + b, 0); let t = from; words.forEach((i, k) => { const next = t + (to - from) * long[k]! / all; out[i] = [t, next]; t = next; }); };
-  for (const g of match ? pairUp(script, line, heard.map((w) => w.text), said, match.pairs) : []) share(g.script, heard[g.said[0]!]!.start, heard[g.said.at(-1)!]!.end);
-  for (let i = 0; i < script.length; i++) {
-    if (out[i]) continue;
-    let j = i;
-    while (j < script.length && !out[j]) j++;
-    const from = out[i - 1]?.[1] ?? start;
-    share(Array.from({ length: j - i }, (_, k) => i + k), from, Math.max(from + 0.03 * (j - i), out[j]?.[0] ?? end));
-  }
-  return out as [number, number][];
-}
-
-async function speak(lines: Line[], v: Voicing, o: NarrateOptions): Promise<Voiced> {
+/** Lines spoken together keep one tone. A line whose neighbours are voiced already is spoken with them again, and only its own sound is kept. */
+async function speak(takes: Line[][], engine: Engine, v: Voicing, o: NarrateOptions): Promise<{ pieces: Map<number, Piece>; language: string; unsure: number[] }> {
   const dir = await mkdtemp(join(tmpdir(), "cutroom-voice-"));
   try {
-    if (v.voice.startsWith("say")) return await bySystem(lines, v, dir, o);
-    const job = join(dir, "job.json"), out = join(dir, "voice.s16");
-    await writeFile(job, JSON.stringify({ ...v, lines: lines.map((l) => l.text), numbers: lines.map((l) => l.n) }));
-    o.report?.(0.02, "Loading the voice");
-    const spoken = Spoken.parse(await worker("speak", [job, out], { signal: o.signal, onProgress: (f) => o.report?.(0.05 + 0.9 * f, "Speaking") }));
-    return { sound: await readFile(out), spoken, language: "en" };
+    const said = await engine.speak(takes, v, { dir, signal: o.signal, report: (f, stage) => o.report?.(f, stage) }), texts = new Map(takes.flat().map((l) => [l.n, l.text]));
+    return { pieces: new Map(said.takes.flatMap((t) => divide(t, texts)).map((p) => [p.n, p])), language: said.language, unsure: said.unsure ?? [] };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -159,17 +96,19 @@ export async function narrate(projectId: string, o: NarrateOptions): Promise<Nar
 async function make(projectId: string, o: NarrateOptions): Promise<Narrated> {
   const old = o.narration ? await readJson(stateFile(projectId, o.narration), State) : undefined, before = o.narration ? getMedia(await getProject(projectId), o.narration) : undefined;
   if (before && !old) throw new Error(`"${before.id}" is not a narration made here, so its lines cannot be voiced again. Leave out narration to make a new one.`);
-  let texts = o.script ?? old?.lines.map((l) => l.text) ?? [];
+  let texts = o.script ?? old?.lines.map((l) => l.text) ?? [], marks: Mark[] = o.script ? o.script.map((_, i) => o.marks?.[i] ?? {}) : old?.lines.map((l) => l.mark ?? {}) ?? [];
   /** With changes by number it is known which line each one was. */
   let was: number[] | undefined;
   if (o.lines) {
     const changes = new Map(Object.entries(o.lines).map(([k, t]) => [Number(k), readLine(t)]));
     const bad = [...changes.keys()].find((n) => !Number.isInteger(n) || n < 1 || n > texts.length);
     if (bad !== undefined) throw new Error(`There is no line ${bad}: the script has lines 1 to ${texts.length}. To add lines, give the whole script.`);
-    const mute = Object.entries(o.lines).find(([k, t]) => t.trim() && !changes.get(Number(k)));
+    const mute = Object.entries(o.lines).find(([k, t]) => t.trim() && !changes.get(Number(k))!.text);
     if (mute) throw new Error(`The new text of line ${mute[0]} has nothing to say. Text in [brackets] is a direction and is not spoken. To take the line out, give "".`);
-    was = texts.flatMap((_, i) => (changes.get(i + 1) === "" ? [] : [i]));
-    texts = texts.map((t, i) => changes.get(i + 1) ?? t).filter(Boolean);
+    was = texts.flatMap((_, i) => (changes.get(i + 1)?.text === "" ? [] : [i]));
+    // New words keep the pauses that were asked for around the line, unless they bring their own.
+    marks = was.map((i) => { const m = changes.get(i + 1)?.mark; return m && Object.keys(m).length ? m : marks[i]!; });
+    texts = was.map((i) => changes.get(i + 1)?.text ?? texts[i]!);
   }
   if (!texts.length) throw new Error("The script has no lines to say.");
   if (texts.length > MOST_LINES) throw new Error(`The script has ${texts.length} lines. Make at most ${MOST_LINES} at a time.`);
@@ -179,11 +118,10 @@ async function make(projectId: string, o: NarrateOptions): Promise<Narrated> {
   if (silent >= 0) throw new Error(`Line ${number(silent)} has nothing to say. Write it in words, or leave it out.`);
   const long = texts.findIndex((t) => t.length > LONGEST);
   if (long >= 0) throw new Error(`Line ${number(long)} has ${texts[long]!.length} characters. Break it into shorter lines, one for each picture.`);
-  const v: Voicing = { voice: await checkVoice(o.voice ?? old?.voice ?? "af_heart", texts), speed: o.speed ?? old?.speed ?? 1, say: { ...old?.say, ...o.say } };
-
-  if (old && old.voice.startsWith("say") !== v.voice.startsWith("say")) throw new Error("Voices of this Mac may not be used in published videos and the others may, so they are kept in separate narrations. Leave out narration, and give the whole script, to make a new one.");
-
   const previous = before ? await getTranscript(projectId, before.id) : undefined;
+  const { engine, voice } = await chooseVoice(o.voice ?? old?.voice, texts), v: Voicing = { voice, speed: o.speed ?? old?.speed ?? 1, say: { ...old?.say, ...o.say } };
+  if (old && engineOf(old.voice) !== engine) throw new Error(`This narration has a ${engineOf(old.voice).kind}. Each kind has its own terms for published videos, so they are kept in separate narrations. Leave out narration, and give the whole script, to make a new one.`);
+
   if (before && !previous) throw new Error(`The transcript of ${before.id} is missing, so it cannot be changed. Make a new narration.`);
   // Looked at before anything is voiced, so that a refusal costs nothing.
   const existing = before ? await samplesOf(await ownNarration(projectId, before.id), before.id) : undefined;
@@ -191,16 +129,18 @@ async function make(projectId: string, o: NarrateOptions): Promise<Narrated> {
   // Sound that exists is used again, each piece for one line.
   const spare = [...(old?.voiced ?? [])], current = new Set(old?.lines.map((l) => l.phrase));
   spare.sort((a, b) => Number(current.has(b.phrase)) - Number(current.has(a.phrase)));
-  const have = texts.map((t) => { const i = spare.findIndex((s) => s.key === keyOf(t, v)); return i < 0 ? undefined : spare.splice(i, 1)[0]!.phrase; });
+  const have = texts.map((t, at) => { const i = spare.findIndex((s) => s.key === keyOf(t, v, marks[at]!)); return i < 0 ? undefined : spare.splice(i, 1)[0]!.phrase; });
   const todo = texts.flatMap((t, i) => (have[i] ? [] : [{ text: t, i }]));
-  const made = todo.length ? await speak(todo.map((x) => ({ text: x.text, n: number(x.i) })), v, o) : undefined;
+  const takes = groups(texts, marks).filter((g) => g.some((i) => !have[i])).map((g) => g.map((i): Line => ({ text: texts[i]!, n: number(i), ...(have[i] && { known: true }) })));
+  const made = todo.length ? await speak(takes, engine, v, o) : undefined, rests = new Map<string, number>();
   o.signal?.throwIfAborted();
   o.report?.(0.96, "Saving");
 
   const parts: Buffer[] = [existing ?? Buffer.alloc(0)], words: Word[] = [...previous?.words ?? []], phrases = [...previous?.phrases ?? []];
   let at = parts[0]!.length / BYTES, w = Math.max(-1, ...words.map((x) => Number(x.id.slice(1)))) + 1, p = Math.max(-1, ...phrases.map((x) => Number(x.id.slice(1)))) + 1;
-  made?.spoken.lines.forEach((s, k) => {
-    const { text, i } = todo[k]!, sound = made.sound.subarray(Math.round(s.start * RATE) * BYTES, Math.round(s.end * RATE) * BYTES), gap = Buffer.alloc(Math.round(GAP * RATE) * BYTES), shift = at / RATE - s.start;
+  if (made) for (const { text, i } of todo) {
+    const s = made.pieces.get(number(i)), gap = silence(ROOM), shift = at / RATE;
+    if (!s) throw new Error(`Nothing was said for line ${number(i)}.`);
     const own: Word[] = [];
     let ahead = "";
     text.split(" ").forEach((t, n) => {
@@ -215,9 +155,10 @@ async function make(projectId: string, o: NarrateOptions): Promise<Narrated> {
     words.push(...own);
     phrases.push({ id, start: own[0]!.start, end: own.at(-1)!.end, text: own.map((x) => x.text).join(" "), wordIds: own.map((x) => x.id) });
     have[i] = id;
-    parts.push(sound, gap);
-    at += (sound.length + gap.length) / BYTES;
-  });
+    if (s.rest !== undefined) rests.set(id, +s.rest.toFixed(3));
+    parts.push(s.sound, gap);
+    at += (s.sound.length + gap.length) / BYTES;
+  }
 
   const then = old?.lines ?? [], now = texts.map((text, i) => ({ text, phrase: have[i]! })), pairs = was ? was.map((a, b): [number, number] => [a, b]) : pairLines(then, now);
   const kept = new Set(now.map((l) => l.phrase)), known = new Set(then.map((l) => l.phrase)), replaced = pairs.flatMap(([a, b]) => { const x = then[a]!.phrase, y = now[b]!.phrase; return x === y || kept.has(x) || known.has(y) ? [] : [{ line: b + 1, before: x, now: y }]; });
@@ -239,17 +180,32 @@ async function make(projectId: string, o: NarrateOptions): Promise<Narrated> {
   if (!media) {
     const file = await freshFile(assetsDir(projectId));
     try { await save(file); media = await importMedia(projectId, file, "talking"); } catch (e) { await rm(file, { force: true }); throw e; }
-    const system = v.voice.startsWith("say");
-    await updateProject(projectId, (x) => { getMedia(x, media!.id).attribution = { source: system ? "macOS voice" : `Kokoro-82M voice ${v.voice}`, license: system ? "not licensed for publishing: Apple allows its voices for personal, non-commercial use only" : "synthetic voice, free to publish (model Apache-2.0)", creditRequired: false }; });
+    await updateProject(projectId, (x) => { getMedia(x, media!.id).attribution = engine.credit(v.voice); });
   }
-  const { id } = media, transcript: Transcript = { mediaId: id, language: previous?.language ?? made?.language ?? "en", model: v.voice.startsWith("say") ? "macos-say" : "kokoro-82m", words, phrases };
+  const { id } = media, transcript: Transcript = { mediaId: id, language: previous?.language ?? made?.language ?? "en", model: engine.model, words, phrases };
   if (made || replaced.length) media = await writeSpoken(projectId, id, before ? save : async () => {}, transcript);
-  await writeJson(stateFile(projectId, id), { ...v, lines: texts.map((text, i) => ({ text, phrase: have[i]! })), voiced: [...(old?.voiced ?? []), ...todo.map((x) => ({ key: keyOf(x.text, v), phrase: have[x.i]! }))], became } satisfies State);
+  const voiced: State["voiced"] = [...(old?.voiced ?? []), ...todo.map((x) => { const phrase = have[x.i]!, rest = rests.get(phrase); return { key: keyOf(x.text, v, marks[x.i]!), phrase, ...(rest !== undefined && { rest }) }; })];
+  const state: State = { ...v, lines: texts.map((text, i) => ({ text, phrase: have[i]!, ...(Object.keys(marks[i]!).length && { mark: marks[i]! }) })), voiced, became };
+  await writeJson(stateFile(projectId, id), state);
+  const pause = pausesOf(state, transcript);
   return {
-    media, voice: v.voice, replaced, dropped: [...gone], past,
+    media, voice: v.voice, kind: engine.kind, ...(engine.tell && (made || !old) && { tell: engine.tell }), replaced, dropped: [...gone], past, unsure: made?.unsure ?? [],
     added: old ? now.flatMap((l, i) => (known.has(l.phrase) || replaced.some((r) => r.now === l.phrase) ? [] : [i + 1])) : [],
-    lines: texts.map((text, i) => { const x = byId.get(have[i]!)!; return { text, phrase: x.id, start: x.start, end: x.end, fresh: todo.some((y) => y.i === i) }; }),
+    lines: texts.map((text, i) => { const x = byId.get(have[i]!)!; return { text, phrase: x.id, start: x.start, end: x.end, pause: pause.get(x.id)!, fresh: todo.some((y) => y.i === i) }; }),
   };
+}
+
+/** The silence after each phrase. Older wordings, which edits may still play, get what sounds natural. */
+function pausesOf(s: State, t: Transcript): Map<string, number> {
+  const rest = new Map(s.voiced.map((x) => [x.phrase, x.rest])), at = new Map(s.lines.map((l, i) => [l.phrase, i]));
+  return new Map(t.phrases.map((p) => { const i = at.get(p.id); return [p.id, i === undefined ? pauseAfter(p.text, {}, undefined, rest.get(p.id)) : pauseAfter(p.text, s.lines[i]!.mark ?? {}, s.lines[i + 1]?.mark, rest.get(p.id))]; }));
+}
+/** How long an edit rests after a word of a narration, by the id of the last word of each line. Empty for anything else. */
+export async function getPauses(projectId: string, t: Transcript): Promise<Map<string, number>> {
+  const file = stateFile(projectId, t.mediaId), s = existsSync(file) ? await readJson(file, State).catch(() => undefined) : undefined;
+  if (!s) return new Map();
+  const pauses = pausesOf(s, t);
+  return new Map(t.phrases.map((p) => [p.wordIds.at(-1)!, pauses.get(p.id)!]));
 }
 
 // ---------- the user's own recording ----------

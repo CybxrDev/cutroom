@@ -1,0 +1,22 @@
+[project]
+name = "cutroom-larger-voice"
+version = "0.1.0"
+description = "The optional larger voice of Cutroom: Chatterbox Turbo by Resemble AI"
+requires-python = "==3.12.*"
+dependencies = [
+  "chatterbox-tts==0.1.7",
+  # The watermark package asks for pkg_resources, which later versions no longer have.
+  "setuptools<81",
+]
+
+[tool.uv]
+package = false
+python-preference = "managed"
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
+# Parts of chatterbox-tts and s3tokenizer that English speech never touches: a web interface, Japanese and Chinese spelling, and a tool for committing code.
+override-dependencies = [
+  "gradio; sys_platform == 'never'",
+  "pykakasi; sys_platform == 'never'",
+  "spacy-pkuseg; sys_platform == 'never'",
+  "pre-commit; sys_platform == 'never'",
+]

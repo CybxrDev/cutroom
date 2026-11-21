@@ -4,9 +4,10 @@
   download                       only fetches the model, with the voices listed in COMMON
   words <job.json>               only how each word would be said, for checking pronunciation
 
-job: {"voice": "af_heart", "speed": 1, "say": {"word": "respelling" or "/phonemes/"}, "lines": ["...", ...], "numbers": [1, ...]}
+job: {"voice": "af_heart", "speed": 1, "say": {"word": "respelling" or "/phonemes/"}, "lines": ["...", ...], "numbers": [1, ...], "takes": [[0, 1], [2], ...]}
 numbers: what to call each line in messages, when the job holds only some lines of a script.
-out: the lines one after another, 24kHz mono signed 16-bit. The result tells where each one starts.
+takes: lines, by index and in order, that are spoken in one breath, so the tone carries on from one to the next. Without it each line is a take.
+out: the takes one after another, 24kHz mono signed 16-bit. The result tells where each take is and when each word of each line is said.
 
 The process ends after one job, so the model does not stay in memory. Weights come from the authors' own
 repository and are read without torch and without running anything stored in them.
@@ -26,6 +27,7 @@ REPO, REVISION = "hexgrad/Kokoro-82M", "f3ff3571791e39611d31c381e3a41a3af07b4987
 SR = 24000
 FRAME = 600       # samples per step of the model's durations
 LONGEST = 240     # phonemes at once: the model takes 510, but reads best at 100 to 200, and memory grows with length
+WHOLE = 300       # up to this much is never cut: a cut starts the tone anew
 
 
 def progress(fraction):
@@ -65,7 +67,7 @@ def tensors(path):
 
     class Reader(pickle.Unpickler):
         def find_class(self, module, name):
-            known = {("collections", "OrderedDict"): OrderedDict, ("torch._utils", "_rebuild_tensor_v2"): rebuild, ("torch", "FloatStorage"): "<f4"}
+            known = {("collections", "OrderedDict"): OrderedDict, ("torch._utils", "_rebuild_tensor_v2"): rebuild, ("torch", "FloatStorage"): "<f4", ("torch", "LongStorage"): "<i8"}
             if (module, name) not in known:
                 raise pickle.UnpicklingError(f"{module}.{name} is not allowed")
             return known[module, name]
@@ -279,6 +281,8 @@ class Reader:
 def pieces(parts):
     """Cuts a very long line at sentence ends or commas, so the model never sees more than it can take."""
     out, size = [[]], 0
+    if sum(len(ps) for ps, _ in parts) <= WHOLE:
+        return [parts]
     for p in parts:
         out[-1].append(p)
         size += len(p[0])
@@ -357,17 +361,23 @@ def speak(job_file, out_file):
     # Freed memory goes back to the system: on a small Mac, what MLX would keep for later is needed elsewhere.
     mx.set_cache_limit(64 << 20)
     model, style = load_model(config, weights), mx.array(tensors(voice))
-    result, at = [], 0
+    takes, lines, at = [], [None] * len(parts), 0
+    plan = job.get("takes") or [[i] for i in range(len(parts))]
     with open(out_file, "wb") as f:
-        for i, (line, ps) in enumerate(zip(job["lines"], parts)):
-            audio, words = settle(*say_line(model, ps, style, job.get("speed", 1)))
+        for n, take in enumerate(plan):
+            # Words are known by line and place, so a take can hold several lines.
+            joined = []
+            for i in take:
+                joined += [*([(" ", None)] if joined else []), *((ps, None if w is None else (i, w)) for ps, w in parts[i])]
+            audio, said = settle(*say_line(model, joined, style, job.get("speed", 1)))
             f.write((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
-            result.append({"start": at / SR, "end": (at + len(audio)) / SR, "words": [
-                [round((at + words[w][0]) / SR, 3), round((at + words[w][1]) / SR, 3)] if w in words else None for w in range(len(line.split()))]})
+            takes.append({"start": at / SR, "end": (at + len(audio)) / SR})
+            for i in take:
+                lines[i] = {"words": [[round((at + said[i, w][0]) / SR, 3), round((at + said[i, w][1]) / SR, 3)] if (i, w) in said else None for w in range(len(job["lines"][i].split()))]}
             at += len(audio)
             mx.clear_cache()
-            progress((i + 1) / len(parts))
-    return {"rate": SR, "lines": result}
+            progress((n + 1) / len(plan))
+    return {"rate": SR, "takes": takes, "lines": lines}
 
 
 def words(job_file):

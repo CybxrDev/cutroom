@@ -129,9 +129,22 @@ Say "I want to finish it in DaVinci" (or Final Cut) to also get `editor/`, with 
 
 ## Voices for a script
 
-Give your assistant a script and ask for a video, or read the script yourself and give it the recording as well. `cutroom setup` downloads the voice model (330 MB) from its authors' page; after that everything runs on this computer.
+Give your assistant a script and ask for a video, or read the script yourself and give it the recording as well. Tell it which voice you want; there is one setting for all of them:
 
-- **Generated voices** come from Kokoro-82M (Apache-2.0), in English only, and you may publish them. Good ones to start with: `af_heart`, `af_bella`, `am_michael`, `am_puck`, `am_fenrir`, `bf_emma`, `bm_george`. Say how a name is pronounced and it is remembered for that narration.
+| Say | Kind | Where it runs | Needs |
+|---|---|---|---|
+| `af_heart`, `am_michael`, ... | small, the default | this computer | nothing more: `cutroom setup` downloads the model (330 MB) |
+| `chatterbox` | larger | this computer | `cutroom setup --larger-voice` (3.9 GB), better with 16 GB of memory |
+| `elevenlabs:NAME` | cloud | ElevenLabs | your own key; the script's text leaves this computer |
+| `say:NAME` | voice of your Mac | this computer | nothing, but for personal use only |
+
+To make one of them the standard, put `CUTROOM_VOICE=` and its name in `.env`. Nothing is downloaded or sent for a voice you have not chosen.
+
+Lines are spoken two to four at a time, at normal speed, and rest 0.3 to 0.6 seconds in between. In your script, `[pause]` or `[pause 1.2]` at an end of a line makes a longer silence, and `[alone]` in front of a line has it voiced by itself, for a reveal.
+
+- **Small voices** come from Kokoro-82M (Apache-2.0), in English only, and you may publish them. Good ones to start with: `af_heart`, `af_bella`, `am_michael`, `am_puck`, `am_fenrir`, `bf_emma`, `bm_george`. `am_puck` is quick by nature. Say how a name is pronounced and it is remembered for that narration.
+- **The larger voice** is Chatterbox Turbo by Resemble AI (MIT), in English, with the one voice that comes with it. You may publish it. Its makers put an inaudible watermark into the sound, and Cutroom leaves it in. It runs on the graphics chip of a Mac with Apple silicon in an environment of its own (`worker/larger/`). It needs about 4 GB of memory, and is slow on a Mac with 8 GB. It does not tell when it says each word, so Cutroom listens to the result to find out. To remove it, delete `worker/larger/.venv` and the folder `models--ResembleAI--chatterbox-turbo` in `~/.cache/huggingface/hub`.
+- **ElevenLabs**: put `ELEVENLABS_API_KEY=` and your key in `.env`, and restart your assistant. Every line you have voiced is sent there and uses your credits; when you reword a line, only that line is paid for again, and the lines around it are sent along as context. Its [free plan](https://elevenlabs.io/docs/help-center/legal/can-i-publish-the-content-i-generate-on-the-platform) does not allow commercial use and asks for credit to elevenlabs.io. `elevenlabs:` accepts a name or a voice id from your account. Support for it is still experimental.
 - **Voices of your Mac** (`say:Samantha`, `say:Thomas`) also work, in other languages too, but Apple's licence allows them for personal, non-commercial use only. Use them for drafts. Cutroom warns about them.
 - **Your own voice**: only as your recording. Cutroom does not copy anyone's voice.
 - AI labels when you post: TikTok asks for one on realistic AI sound or pictures. [YouTube](https://support.google.com/youtube/answer/14328491) asks when AI content seems realistic, not for clearly animated content; its page does not mention plain narration voices. For other platforms, look up their own rules.

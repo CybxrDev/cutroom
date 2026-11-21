@@ -12,6 +12,7 @@ process.env.PATH = [...path, ...["/opt/homebrew/bin", "/usr/local/bin", join(hom
 const HELP = `Cutroom: a local video editor for AI assistants.
 
   cutroom setup     Install what is needed and show how to connect an assistant
+                    [--larger-voice] adds an optional better voice: 3.9 GB, for Macs with 16 GB of memory or more
   cutroom doctor    Check this computer and say how to fix each problem
   cutroom studio    Open the review app      [--port 4747] [--no-open]
                     It runs in the background. [--stop] ends it, [--foreground] keeps it in this terminal
@@ -39,7 +40,7 @@ Details, ChatGPT included: ${join(REPO, "docs/SETUP.md")}`;
 };
 
 async function main() {
-  const { positionals: [command = "help"], values } = parseArgs({ allowPositionals: true, options: { port: { type: "string" }, "allow-host": { type: "string", multiple: true }, "no-open": { type: "boolean" }, stop: { type: "boolean" }, foreground: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+  const { positionals: [command = "help"], values } = parseArgs({ allowPositionals: true, options: { port: { type: "string" }, "allow-host": { type: "string", multiple: true }, "no-open": { type: "boolean" }, stop: { type: "boolean" }, foreground: { type: "boolean" }, "larger-voice": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   const port = values.port === undefined ? undefined : Number(values.port);
   if (port !== undefined && !(Number.isInteger(port) && port >= 0 && port < 65536)) throw new Error("--port must be a number from 0 to 65535.");
   if (values.help) return console.log(HELP);
@@ -72,7 +73,7 @@ async function main() {
       return;
     }
     case "setup": {
-      const { setup } = await import("./mcp/doctor.ts"), good = await setup(console.log);
+      const { setup } = await import("./mcp/doctor.ts"), good = await setup(console.log, { larger: values["larger-voice"] === true });
       console.log(good ? `\nReady. Check any time with: cutroom doctor\n\n${clients()}` : "\nSetup is not complete. Fix the problem above and run it again.");
       process.exitCode = good ? 0 : 1;
       return;

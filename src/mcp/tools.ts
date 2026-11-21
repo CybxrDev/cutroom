@@ -218,13 +218,13 @@ export const TOOLS: Tool[] = [
   tool({
     name: "narrate", title: "Voice a script, or match a recording to it",
     description: `For a video that follows a written script. Gives sound and transcript, so captions use the script's spelling. Write one line for each picture: a sentence or half of one.
-With script: a local English voice reads it, as a job. No footage is needed. To reword, call again with narration and lines: only those are voiced anew.
+With script: a voice reads it, as a job. No footage is needed. Lines rest naturally in between. To reword, call again with narration and lines: only those are voiced anew.
 With script and recordings: finds every take of each line in the user's own recordings, chooses the best, and lists lines nobody said.`,
     input: z.strictObject({
-      project, script: z.union([z.string(), z.array(z.string())]).optional().describe("One line per picture. Text in [brackets] is not spoken"),
+      project, script: z.union([z.string(), z.array(z.string())]).optional().describe("One line per picture. Text in [brackets] is not spoken. [pause] or [pause 1.2] at an end of a line: longer silence. [alone] first: a reveal, voiced apart"),
       recordings: z.array(z.string()).min(1).optional().describe("Analyzed media ids of the user reading the script"),
-      voice: z.string().optional().describe(`${Object.entries(VOICES).slice(0, 9).map(([id, d]) => `${id} (${d})`).join(", ")}. Default af_heart`),
-      speed: z.number().min(0.6).max(1.6).optional().describe("Default 1. About 1.15 suits shorts"),
+      voice: z.string().optional().describe(`${Object.entries(VOICES).slice(0, 9).map(([id, d]) => `${id} (${d})`).join(", ")}. Default af_heart. Only when the user wants it: "chatterbox" (larger, local), "elevenlabs:NAME" (cloud, their key; the text leaves this computer), "say:NAME" (macOS)`),
+      speed: z.number().min(0.6).max(1.6).optional().describe("Default 1, also for shorts"),
       say: z.record(z.string(), z.string()).optional().describe('Pronunciations, for names: {"Nguyen": "win"}'),
       narration: z.string().optional().describe("Media id of a narration made here, to change it"),
       lines: z.record(z.string(), z.string()).optional().describe('New text by line number: {"3": "..."}. "" removes one'),

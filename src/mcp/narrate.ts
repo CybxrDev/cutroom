@@ -67,8 +67,8 @@ function unused(t: Timeline, ctx: Context, mediaId: string, lines: Narrated["lin
 
 export async function voiceScript(a: NarrateForm, c: JobContext, load: (project: string) => Promise<Context>): Promise<Result> {
   const script = a.script === undefined ? undefined : readScript(a.script), directions = readScript(a.lines ? Object.values(a.lines) : a.script ?? []).directions;
-  const r = await narrate(a.project, { ...c, ...(script && { script: script.lines }), ...(a.narration && { narration: a.narration }), ...(a.lines && { lines: a.lines }), ...(a.voice && { voice: a.voice }), ...(a.speed && { speed: a.speed }), ...(a.say && { say: a.say }) });
-  const fresh = r.lines.filter((l) => l.fresh).length, spoken = r.lines.reduce((n, l) => n + l.end - l.start, 0);
+  const r = await narrate(a.project, { ...c, ...(script && { script: script.lines, marks: script.marks }), ...(a.narration && { narration: a.narration }), ...(a.lines && { lines: a.lines }), ...(a.voice && { voice: a.voice }), ...(a.speed && { speed: a.speed }), ...(a.say && { say: a.say }) });
+  const fresh = r.lines.filter((l) => l.fresh).length, spoken = r.lines.reduce((n, l) => n + l.end - l.start + l.pause, 0);
   const edits: string[] = [];
   if (a.narration) {
     // Every edit is compared with the script as it stands now: it may be several rewordings behind.
@@ -82,15 +82,16 @@ export async function voiceScript(a: NarrateForm, c: JobContext, load: (project:
     }
   }
   const before = new Map(r.dropped.length ? (await load(a.project)).transcripts.get(r.media.id)?.phrases.map((p) => [p.id, p.text]) : []);
-  const part = page(r.lines.map((l, i) => `${i + 1}. ${l.phrase} ${sec(l.end - l.start)}s${l.fresh && a.narration ? " (new)" : ""} ${oneLine(l.text, 400)}`), 0);
+  const part = page(r.lines.map((l, i) => `${i + 1}. ${l.phrase} ${sec(l.end - l.start)}s, pause ${sec(l.pause)}s${l.fresh && a.narration ? " (new)" : ""}: ${oneLine(l.text, 400)}`), 0);
   return text(
-    `Narration ${r.media.id}, voice ${r.voice}: ${plural(r.lines.length, "line")}, about ${sec(spoken + 0.17 * r.lines.length)}s in an edit. ${a.narration ? `${plural(fresh, "line")} voiced now, the others are unchanged.` : ""}`,
+    `Narration ${r.media.id}, voice ${r.voice} (${r.kind}): ${plural(r.lines.length, "line")}, about ${sec(spoken)}s in an edit. Clips of whole lines keep the pause after them. ${a.narration ? `${plural(fresh, "line")} voiced now, the others are unchanged.` : ""}`,
     material("script", part.lines), part.next !== undefined && `The rest is in read_transcript, media ${r.media.id}.`,
     r.added.length > 0 && `New in the script: ${r.added.length === 1 ? "line" : "lines"} ${r.added.join(", ")}.`,
     r.dropped.length > 0 && `No longer in the script: ${r.dropped.map((p) => `${p} "${oneLine(before.get(p) ?? "", 80)}"`).join(", ")}.`,
     directions > 0 && `${plural(directions, "note")} in [brackets] taken as directions and not spoken.`,
     ...edits, !a.narration && BEATS,
-    r.voice.startsWith("say") ? "This is a voice of macOS. Apple allows it for personal, non-commercial use only: fine for a draft, not for posting. Tell the user." : !a.narration && LABEL,
+    r.unsure.length > 0 && `Not all words were heard in ${r.unsure.length === 1 ? "line" : "lines"} ${r.unsure.join(", ")}: listen to ${r.unsure.length === 1 ? "it" : "them"}, or reword.`,
+    r.tell, !a.narration && !r.voice.startsWith("say") && LABEL,
   );
 }
 

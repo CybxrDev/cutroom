@@ -7,7 +7,7 @@ import { run } from "../core/ffmpeg.ts";
 const DIR = join(REPO, "worker");
 const PYTHON = join(DIR, ".venv/bin/python");
 // Apps started from the Dock do not have Homebrew on PATH.
-const UV = ["/opt/homebrew/bin/uv", "/usr/local/bin/uv", join(homedir(), ".local/bin/uv"), join(homedir(), ".cargo/bin/uv")].find((f) => existsSync(f)) ?? "uv";
+export const UV = ["/opt/homebrew/bin/uv", "/usr/local/bin/uv", join(homedir(), ".local/bin/uv"), join(homedir(), ".cargo/bin/uv")].find((f) => existsSync(f)) ?? "uv";
 
 let ready: Promise<void> | undefined;
 /** Voice work and repairs have programs of their own; speech recognition and faces share the third. */
