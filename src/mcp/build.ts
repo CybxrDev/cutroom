@@ -4,7 +4,7 @@ import { getAnalysis, isOutdated, refresh } from "../analyze/index.ts";
 import type { Anchor, Clip, Hit, Media, Overlay, Project, Rect, Transcript, Word } from "../core/schema.ts";
 import { Timeline } from "../core/schema.ts";
 import { getMedia, getProject, getTranscript } from "../core/store.ts";
-import { clipSpans, outputDuration, outputToSource, outputWords, resolveAnchor, wordUses } from "../core/time.ts";
+import { clipSpans, ENDS_SENTENCE, outputDuration, outputToSource, outputWords, resolveAnchor, wordUses } from "../core/time.ts";
 import type { OutputWord, Span } from "../core/time.ts";
 import { SFX } from "../render/sfx.ts";
 import { listLibrary, loadFormat, loadScene, loadStyle, resolveProps } from "../scenes/library.ts";
@@ -90,7 +90,7 @@ const trail = (ws: Word[], i: number, end: number, shots: number[] = [], pad = 0
 const finish = (ws: Word[], i: number, media: Media, shots: number[] | undefined, pad = 0.1, before = 0.07) => {
   const w = ws[i]!, room = (ws[i + 1]?.start ?? Infinity) - w.end;
   // The pauses of a narration are made with it. What the next line keeps in front of it is left alone, or it would be heard twice.
-  if (media.kind === "audio" || !/[.!?…]["'”’)\]]*$/.test(w.text) || room / 2 < pad) return trail(ws, i, media.duration, shots, pad);
+  if (media.kind === "audio" || !ENDS_SENTENCE.test(w.text) || room / 2 < pad) return trail(ws, i, media.duration, shots, pad);
   const long = Math.min(0.24, room - before), shot = shots?.find((s) => s >= w.end - shave(w, 0.03));
   return shot !== undefined && shot - NEAR_SHOT < w.end + long ? trail(ws, i, media.duration, shots, pad) : Math.min(media.duration, w.end + Math.max(pad, long));
 };
@@ -237,13 +237,13 @@ export class Editor {
   private runs(ws: Word[], first: number, last: number, media: Media, tighten: boolean): [number, number][] {
     const end = media.duration, shots = this.ctx.shots?.get(media.id);
     /** A narration keeps its own pause after a line, less what the next clip keeps before its first word. */
-    const rested = (i: number, before: number) => { const p = this.ctx.pauses?.get(`${media.id}:${ws[i]!.id}`); return p === undefined ? undefined : Math.min(end, ws[i]!.end + Math.max(0.02, p - before)); };
-    if (!tighten) return [[lead(ws, first, shots), rested(last, 0.07) ?? finish(ws, last, media, shots)]];
+    const rested = (i: number, before: number) => { const p = this.ctx.pauses?.get(`${media.id}:${ws[i]!.id}`); return p === undefined ? undefined : Math.min(end, Math.max(ws[i]!.end + 0.02, Math.min(ws[i]!.end + p, ws[i + 1]?.start ?? Infinity) - before)); };
+    // What rests within a line of a narration was made that way. Between its lines lies more silence than any edit wants.
+    const told = [...this.ctx.pauses?.keys() ?? []].some((k) => k.startsWith(`${media.id}:`));
+    if (!tighten && !told) return [[lead(ws, first, shots), rested(last, 0.07) ?? finish(ws, last, media, shots)]];
     const out: [number, number][] = [], keepIn = Math.min(0.15, Math.max(0.06, this.pause * 0.2)), keepOut = Math.min(0.2, Math.max(0.08, this.pause * 0.3));
     let from = -1;
-    // What rests within a line of a narration was made that way.
-    const told = [...this.ctx.pauses?.keys() ?? []].some((k) => k.startsWith(`${media.id}:`));
-    const kept = [...Array(last - first + 1).keys()].map((i) => i + first).filter((i) => !ws[i]!.filler);
+    const kept = [...Array(last - first + 1).keys()].map((i) => i + first).filter((i) => !tighten || !ws[i]!.filler);
     if (!kept.length) return [[lead(ws, first, shots), trail(ws, last, end, shots)]];
     this.removed.fillers += last - first + 1 - kept.length;
     kept.forEach((i, k) => {
@@ -654,6 +654,8 @@ export class Editor {
   }
   /** Items whose footage "beat" moved under them. */
   private slipped = new Set<Item>();
+  /** Clips whose length "beat" may have changed. */
+  private beaten = new Set<Item>();
   /** The highest piece number given in each clip by "beat". */
   private numbers = new Map<string, number>();
   /** Neighbouring pieces that "beat" made from one clip, taken together again, so that running it twice gives the same. */
@@ -661,7 +663,7 @@ export class Editor {
     const units: { first: number; items: Item[] }[] = [];
     this.items.forEach((x, i) => {
       const u = units.at(-1), a = u?.items.at(-1)!.clip, b = x.clip;
-      if (u && a?.hits && b.hits && !a.freeze && !b.freeze && a.mediaId === b.mediaId && group(a.id) === group(b.id) && Math.abs(a.out - b.in) < 0.002) u.items.push(x); else units.push({ first: i, items: [x] });
+      if (u && a?.hits && b.hits && !a.freeze && !b.freeze && a.mediaId === b.mediaId && group(a.id) === group(b.id) && Math.abs(a.out - b.in) < 0.002 && alikeIn(a, b)) u.items.push(x); else units.push({ first: i, items: [x] });
     });
     return units;
   }
@@ -674,10 +676,12 @@ export class Editor {
     const units = this.units().map((u) => {
       const a = u.items[0]!.clip, z = u.items.at(-1)!.clip, moving = !a.freeze && getMedia(this.ctx.project, a.mediaId).kind === "video", inside = (x: number) => x >= a.in - 1e-3 && x < z.out - 1e-3;
       // The user's own marks are read afresh each time, and win over an assistant's mark of the same moment.
-      const mine = marked.filter((m) => m.mediaId === a.mediaId && inside(m.at)), given = (a.hits ?? []).filter((h) => !h.user);
+      const mine = marked.filter((m) => m.mediaId === a.mediaId && inside(m.at)), given = [...u.items.flatMap(({ clip: c }) => (c.hits ?? []).filter((h) => h.at >= c.in - 1e-3 && h.at < c.out - 1e-3)), ...(a.hits ?? []).filter((h) => !inside(h.at))].filter((h) => !h.user);
       const hits: Hit[] = moving ? [...given.filter((h) => !mine.some((m) => Math.abs(m.at - h.at) < 0.1)), ...mine.map((m): Hit => { const same = given.find((h) => Math.abs(m.at - h.at) < 0.1), strong = m.strong || same?.strong; return { at: m.at, user: true, ...(strong && { strong }), ...(same?.ramp && { ramp: true }) }; })].sort((x, y) => x.at - y.at) : [];
-      return { ...u, a, z, hits, here: hits.filter((h) => inside(h.at)), free: u.items.every((x, k) => (!chosen || chosen.has(u.first + k)) && free(x.clip)), speed: a.hits?.find((h) => h.speed)?.speed ?? a.speed };
+      return { ...u, a, z, hits, here: hits.filter((h) => inside(h.at)), free: u.items.every((x, k) => (!chosen || chosen.has(u.first + k)) && free(x.clip)), speed: ownSpeed(a) };
     });
+    // Marks that are gone leave nothing behind: the clip plays at its own speed again.
+    for (const u of units) if (u.free && !u.hits.length && u.items.some((x) => ownSpeed(x.clip) !== x.clip.speed)) { this.fitPieces(u.items, u.z, [], u.speed, [{ in: u.a.in, out: u.z.out, speed: u.speed, main: false }]); u.a = u.z = u.items[0]!.clip; }
     const drops = beats.changes.filter((c) => c.kind === "drop");
     if (beats.steady === "no" && !drops.length && !(beats.accents.length && units.some((u) => u.free && u.here.length))) fail(`${media.id}: ${beats.note}`);
     if (!units.some((u) => u.free)) fail("Every clip here has speech, and words are not cut to fit music. Put b-roll on the beat instead, or give clips without speech.");
@@ -700,6 +704,7 @@ export class Editor {
         // Only the end moves. Pieces of one clip share the change through the last of them.
         const last = items.at(-1)!, end = Math.max(1 / fps, s.length - items.slice(0, -1).reduce((n, x) => n + length(x.clip), 0));
         last.clip = { ...last.clip, out: Math.round((last.clip.in + end * last.clip.speed) * 1e6) / 1e6 };
+        this.beaten.add(last);
       }
       if (JSON.stringify(items.map((x) => [x.clip.in, length(x.clip)].map((n) => n.toFixed(3)))) !== was) moved++;
       here.forEach((h, k) => { const x = s.hits[k], name = `${round(h.at)}s in ${group(a.id)}`; if (x) landed.push({ id: group(a.id), name, ...x, strong: h.strong }); else lost.push(name); });
@@ -719,21 +724,22 @@ export class Editor {
     const old = [...items], a = old[0]!.clip, g = group(a.id), named = new RegExp(`^${g}_(\\d+)$`);
     // Two parts of one clip may both be cut here, so numbers given a moment ago count as well.
     let n = Math.max(this.numbers.get(g) ?? 0, ...[...this.items.map((x) => x.clip), ...this.base?.t.main ?? []].map((c) => Number(named.exec(c.id)?.[1] ?? 0)));
-    const own = pieces.some((p) => p.speed !== speed), list = hits.map(({ speed: _, ...h }): Hit => ({ ...h, ...(own && { speed }) }));
+    const own = pieces.some((p) => p.speed !== speed), list = hits.map(({ speed: _, ...h }): Hit => h);
     const zoom = a.zoom && z.zoom && { from: a.zoom.from, to: z.zoom.to, ease: old.some((x) => x.clip.zoom?.ease === "snap") ? "snap" as const : old.length > 1 && a.zoom.from !== z.zoom.to ? "smooth" as const : a.zoom.ease };
     const total = pieces.reduce((m, p) => m + (p.out - p.in) / p.speed, 0), snap = zoom?.ease === "snap" ? Math.max(0, pieces.findIndex((p) => p.main)) : -1;
     const scale = (x: number) => round(zoom!.from + (zoom!.to - zoom!.from) * (zoom!.ease === "smooth" ? x * x * (3 - 2 * x) : x));
     let done = 0;
     items.length = 0;
     pieces.forEach((p, i) => {
-      const from = old[Math.min(i, old.length - 1)]!, { transitionIn, zoom: _, ...clip } = this.bound(a, p.in, p.out), begun = done / total;
+      const from = old[Math.min(i, old.length - 1)]!, { transitionIn, zoom: _, pace: __, ...clip } = this.bound(a, p.in, p.out), begun = done / total;
       done += (p.out - p.in) / p.speed;
       const look = !zoom ? undefined : pieces.length === 1 ? zoom : snap >= 0 ? i === snap ? zoom : { from: i < snap ? zoom.from : zoom.to, to: i < snap ? zoom.from : zoom.to, ease: "smooth" as const } : { from: scale(begun), to: scale(done / total), ease: "linear" as const };
       const id = pieces.length === 1 ? a.id : i < old.length && old[i]!.clip.id !== g ? old[i]!.clip.id : `${g}_${++n}`;
       const item: Item = i < old.length ? from : { ...from };
-      item.clip = { ...clip, id, in: p.in, out: p.out, speed: p.speed, hits: list, ...(look && { zoom: look }), ...(!i && transitionIn && { transitionIn }) };
+      item.clip = { ...clip, id, in: p.in, out: p.out, speed: p.speed, hits: list, ...(own && { pace: speed }), ...(look && { zoom: look }), ...(!i && transitionIn && { transitionIn }) };
       items.push(item);
       this.slipped.add(item);
+      this.beaten.add(item);
     });
     this.numbers.set(g, n);
   }
@@ -907,7 +913,9 @@ export class Editor {
         const transition = f.transition === undefined ? clip.transitionIn : f.transition !== "none" && i === at[0] ? comesIn(f.transition) : undefined;
         if (f.transition === "none") this.cuts.add(clip.id);
         // Marks stay on the footage. A new speed is the clip's own from now on.
-        if (!f.hits && clip.hits) next.hits = f.speed === undefined ? clip.hits : clip.hits.map(({ speed: _, ...h }) => h);
+        const pace = ownSpeed(clip), bare = (h: Hit): Hit => { const { speed: _, ramp, ...rest } = h; return { ...rest, ...(ramp && !(f.speed !== undefined && id !== group(id) && pace !== clip.speed) && { ramp }) }; };
+        if (!f.hits && clip.hits) next.hits = clip.hits.map(bare);
+        if (f.speed === undefined && pace !== clip.speed) { if (f.hits && !f.hits.length) next.speed = pace; else next.pace = pace; }
         this.items[i]!.clip = { ...next, id: clip.id, ...(clip.freeze && { freeze: true, speed: 1 }), ...(zoom && { zoom }), ...(transition && { transitionIn: transition }) };
         done += length;
       }
@@ -1089,6 +1097,20 @@ export class Editor {
     if (Math.abs(duration - o.duration) > 0.002) o.duration = duration;
   }
 
+  /** A picture that lasted to the end of a clip still does after "beat" gave the clip another length. */
+  private keepEnd(o: Overlay, spans: Span[]) {
+    const { t, spans: before } = this.base!, was = t.overlays.find((x) => x.id === o.id);
+    if (!was || o.until || "t" in o.at || was.duration !== o.duration || this.waiting.some((w) => w.overlay === o)) return;
+    const from = resolveAnchor(t, was.at, this.ctx.transcripts), i = from === undefined ? -1 : before.findIndex((s) => Math.abs(from + was.duration - s.end) < 0.05), e = before[i]?.clip;
+    if (!e) return;
+    const g = group(e.id), last = this.items.findLast((x) => x.base && group(x.base) === g), whole = !before.slice(i + 1).some((s) => group(s.clip.id) === g);
+    const mine = whole ? last : this.items.findLast((x) => x.base === e.id), start = resolveAnchor(this.t, o.at, this.ctx.transcripts);
+    // A piece from the middle that took in the rest of its clip is no measure any more.
+    if (!mine || start === undefined || !this.beaten.has(mine) || !whole && mine === last) return;
+    const duration = round(spans.find((s) => s.clip === mine.clip)!.end - start);
+    if (duration >= 0.1) o.duration = duration;
+  }
+
   /** Checks and assembles the timeline. */
   /** Between the presenter in full and the same one in the corner the picture moves, unless a cut was asked for. Pairs an edit had already stay as they are. */
   private presenter() {
@@ -1141,6 +1163,7 @@ export class Editor {
     }
     for (const s of spans) if (this.moved.has(s.clip.id) && t.overlays.some((o) => { const at = this.cards.has(o.id) ? resolveAnchor(t, o.at, ctx.transcripts) : undefined; return at !== undefined && at < s.start + 0.5 && at + o.duration > s.start; })) delete s.clip.transitionIn;
     if (this.base) for (const o of t.overlays) if (o.until && !this.waiting.some((w) => w.overlay === o)) { const start = resolveAnchor(t, o.at, ctx.transcripts); if (start !== undefined) this.stretch(o, start, now, words, false); }
+    if (this.base && this.beaten.size) for (const o of t.overlays) this.keepEnd(o, spans);
     for (const o of t.overlays) if (o.type === "media") {
       const m = getMedia(ctx.project, o.mediaId), start = resolveAnchor(t, o.at, ctx.transcripts) ?? 0;
       if (start + o.duration > total) o.duration = round(Math.max(0.1, total - start));
@@ -1176,6 +1199,13 @@ function checkHits(hits: NonNullable<ClipForm["hits"]>, media: Media, ranges: [n
 }
 /** The landed hit that a snap zoom goes on: the first strong one, or else the first. */
 const mainHit = (hits: Hit[], landed: unknown[]) => { const on = hits.flatMap((h, i) => (landed[i] ? [{ h, i }] : [])); return (on.find((x) => x.h.strong) ?? on[0])?.i; };
+/** The speed a clip was given, also while "beat" plays its pieces at others. */
+const ownSpeed = (c: Clip) => c.pace ?? c.hits?.find((h) => h.speed)?.speed ?? c.speed;
+/** Whether two pieces may be planned as one, because nobody changed one of them by itself. */
+function alikeIn(a: Clip, b: Clip): boolean {
+  const look = ({ id: _i, in: _a, out: _b, speed: _s, pace: _p, hits: _h, zoom: _z, transitionIn: _t, secondary, ...c }: Clip) => JSON.stringify([ownSpeed({ ...c, speed: _s, pace: _p, hits: _h } as Clip), secondary && { ...secondary, in: 0 }, Object.entries(c).sort(([x], [y]) => x < y ? -1 : 1)]);
+  return !b.transitionIn && !a.zoom === !b.zoom && (!a.zoom || Math.abs(a.zoom.to - b.zoom!.from) < 0.02) && look(a) === look(b);
+}
 const pick = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 function parse<S extends z.ZodType>(schema: S, value: unknown, what: string): z.infer<S> {
   const r = schema.safeParse(value);

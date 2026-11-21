@@ -1,5 +1,8 @@
 import type { Anchor, Clip, Timeline, Transcript, Word } from "./schema.ts";
 
+/** The end of a sentence, in any script that has signs for it. */
+export const ENDS_SENTENCE = /[.!?…。！？｡।॥؟۔]["'”’)\]」』]*$/u;
+
 export type Span = { clip: Clip; index: number; start: number; end: number; startFrame: number; endFrame: number };
 /** Where each main clip lands in the output, snapped to whole frames so audio and video cannot drift. Transitions never change timing. */
 export function clipSpans(t: Timeline): Span[] {

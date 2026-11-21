@@ -46,6 +46,17 @@ test("a scene given as the picture of a beat lasts as long as the beat, and foll
   assert.deepEqual(shown(again.t).map(([x]) => x), ["big-number", "quote"]);
 });
 
+test("a long pause never plays the beginning of the next line, and lines keep their own pauses untightened", async () => {
+  // As narrations were stored before: half a second after each line, whatever pause is asked for.
+  const c = { ...ctx, pauses: new Map([["m1:w2", 1.4], ["m1:w6", 0.3], ["m1:w9", 0.3]]) }, words = c.transcripts.get("m1")!.words;
+  const cut = async (clips: ClipForm[]) => { const e = new Editor(c, blank, undefined, {}); e.insertClips(0, clips); await e.queue(); return e.finish(); };
+  const t = await cut([{ from: "p0" }, { from: "p1" }]);
+  assert.equal(time.outputWords(t, c.transcripts).map((w) => w.text).join(" "), "Nobody played it. It gave everyone coins.");
+  assert.ok(t.main[0]!.out <= words[3]!.start - 0.05 && t.main[0]!.out > words[2]!.end + 0.3, `${t.main[0]!.out}`);
+  const loose = (await cut([{ from: "p0", to: "p2", tighten: false }])).main; assert.equal(loose.length, 3);
+  assert.ok(Math.abs(loose[1]!.out - loose[1]!.in - 0.07 - (words[6]!.end - words[3]!.start) - 0.23) < 0.12, JSON.stringify(loose[1]));
+});
+
 test("beats without a picture are named", async () => {
   const t = await make([{ from: "p0" }, { from: "p1", second: { scene: "lower-third", props: { name: "Bob" } } }, { from: "p2", second: { media: "m2" } }]), found = (await review(ctx, t)).find((w) => /without a picture/.test(w))!;
   assert.match(found, /2 beats/); assert.match(found, /c1 "Nobody played it\."/); assert.match(found, /c2/); assert.doesNotMatch(found, /c3/);

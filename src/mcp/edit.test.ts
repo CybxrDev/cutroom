@@ -247,6 +247,15 @@ test("a sentence broken off or joined in the middle is reported, fillers and an 
   const about = async (clips: ClipForm[]) => (await review(ctx, (await make(clips)).t)).filter((w) => /middle of a sentence/.test(w)).join("\n");
   assert.match(await about([{ from: "w7", to: "w9" }, { from: "p5" }]), /stops in the middle of a sentence: c1 after w9 "The hardest bug", which goes on "took three weeks to"/);
   assert.match(await about([{ from: "w40", to: "w41" }]), /starts in the middle of a sentence: c1 at w40/);
+  // A hidden word stays hidden here too.
+  const base = (await make([{ from: "w7", to: "w9" }, { from: "p5" }])).t, covered = (await revise(base, { op: "set", set: { mask: { words: ["bug"] } } } as Operation)).t;
+  assert.match((await review(ctx, covered)).join("\n"), /after w9 "The hardest b\*\*"/);
+  // Other scripts end their sentences with other signs, and some transcripts have none.
+  for (const [text, end] of [["これ は 本 です", "。"], ["यह एक किताब है", "।"], ["هل هذا كتاب", "؟"], ["no signs at all", ""]] as const) {
+    let at = 0; const ws = [0, 1, 2].flatMap((p) => text.split(" ").map((x, i, all) => ({ id: `w${p * all.length + i}`, text: x + (i === all.length - 1 ? end : ""), start: at += 0.32, end: at + 0.3, confidence: 1 }))), n = ws.length / 3;
+    const foreign = { ...ctx, transcripts: new Map([["m1", { ...ctx.transcripts.get("m1")!, words: ws, phrases: [0, 1, 2].map((p) => ({ id: `p${p}`, start: ws[p * n]!.start, end: ws[p * n + n - 1]!.end, text, wordIds: ws.slice(p * n, p * n + n).map((w) => w.id) })) }]]) };
+    assert.doesNotMatch((await review(foreign, build(foreign, [{ from: "p1" }]).finish())).join("\n"), /middle of a sentence/, text);
+  }
   assert.equal(await about([{ from: "p0", to: "p2" }, { from: "p5" }]), "");
   assert.equal(await about([{ from: "w7", to: "w9" }, { from: "w10", to: "w14" }]), "");
 });

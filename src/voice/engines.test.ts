@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -114,6 +114,16 @@ test("a cloud narration, against an imitation of the documented API", async () =
   await narrate(p, { script: ["Hi."], voice: `elevenlabs:${VOICE}` }); assert.equal(tries, 3); answer = undefined;
   asked.length = 0; answer = (r) => (r.url === "/stolen" ? undefined : { status: 307, body: {}, headers: { location: "/stolen" } });
   await assert.rejects(narrate(p, { script: ["Hi."], voice: `elevenlabs:${VOICE}` }), /cannot be reached/); answer = undefined; assert.ok(!asked.some((x) => x.path === "/stolen"), "the key does not follow a redirect");
+});
+
+test("a line of an older narration is voiced again when its silence is too short for the pause", async () => {
+  process.env.ELEVENLABS_API_KEY = KEY; asked.length = 0;
+  const p = (await store.createProject("Older")).id, script = ["Nobody played it.", "It gave everyone coins."], a = await narrate(p, { script, voice: `elevenlabs:${VOICE}` }), t = (await store.getTranscript(p, a.media.id))!;
+  const file = join(HOME, "projects", p, `analysis/${a.media.id}/transcript.json`), old = structuredClone(t), [one, two] = old.phrases; one!.end = two!.start - 0.4; old.words.find((w) => w.id === one!.wordIds.at(-1))!.end = one!.end;
+  writeFileSync(file, JSON.stringify(old)); asked.length = 0;
+  await narrate(p, { narration: a.media.id, script, marks: [{ after: 0.3 }, {}] }); assert.equal(asked.length, 0);
+  const b = await narrate(p, { narration: a.media.id, script, marks: [{ after: 1.2 }, {}] }); assert.equal(asked.length, 1); assert.deepEqual(b.lines.map((l) => l.fresh), [true, false]); assert.equal(b.replaced.length, 1);
+  asked.length = 0; await narrate(p, { narration: a.media.id, script, marks: [{ after: 1.3 }, {}] }); assert.equal(asked.length, 0, "only once");
 });
 
 test("the picture of a beat covers the pause after it, and a pause within a line stays", async () => {

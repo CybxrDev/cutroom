@@ -129,7 +129,9 @@ async function make(projectId: string, o: NarrateOptions): Promise<Narrated> {
   // Sound that exists is used again, each piece for one line.
   const spare = [...(old?.voiced ?? [])], current = new Set(old?.lines.map((l) => l.phrase));
   spare.sort((a, b) => Number(current.has(b.phrase)) - Number(current.has(a.phrase)));
-  const have = texts.map((t, at) => { const i = spare.findIndex((s) => s.key === keyOf(t, v, marks[at]!)); return i < 0 ? undefined : spare.splice(i, 1)[0]!.phrase; });
+  /** Narrations made by older versions have little silence after a line. When a longer pause is asked for, the line is voiced again. */
+  const room = (phrase: string) => { const x = previous?.phrases.find((y) => y.id === phrase); return x ? Math.min(...previous!.phrases.flatMap((y) => (y.start > x.start ? [y.start] : [])), before!.duration) - x.end : Infinity; };
+  const have = texts.map((t, at) => { const asked = Math.max(marks[at]!.after ?? 0, marks[at + 1]?.before ?? 0), i = spare.findIndex((s) => s.key === keyOf(t, v, marks[at]!) && (!asked || room(s.phrase) >= asked)); return i < 0 ? undefined : spare.splice(i, 1)[0]!.phrase; });
   const todo = texts.flatMap((t, i) => (have[i] ? [] : [{ text: t, i }]));
   const takes = groups(texts, marks).filter((g) => g.some((i) => !have[i])).map((g) => g.map((i): Line => ({ text: texts[i]!, n: number(i), ...(have[i] && { known: true }) })));
   const made = todo.length ? await speak(takes, engine, v, o) : undefined, rests = new Map<string, number>();

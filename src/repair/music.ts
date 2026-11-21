@@ -82,40 +82,54 @@ const FAST = 2, SLOW = 0.5;
 /** What a hit gains there, in seconds of moving it. Big moments go far for a drop or a bar; every hit prefers a beat that is really played. */
 const worth = (m: Mark, strong = false) => (m.on === "drop" ? strong ? 3 : 0.5 : m.on === "bar" ? strong ? 0.8 : 0.12 : m.on === "accent" ? -0.25 : 0) + m.loud * (strong ? 0.4 : 0.25);
 
-/** Puts the hits of one shot on marks, for a given start and end. Returns what it costs, or undefined when none fits. */
-function placeHits(s: Shot, marks: Mark[], start: number, end: number): { cost: number; at: (Mark | undefined)[] } | undefined {
+/** How many hits in a row may be left out between two that land, and how far a hit may drift from its place, in seconds. */
+const APART = 8, DRIFT = 4;
+/** Puts the hits of one shot on marks, for a given start. The answer is asked for each end the shot could have: what it costs, or undefined when none fits. */
+function placeHits(s: Shot, marks: Mark[], start: number): (end: number) => { cost: number; at: (Mark | undefined)[] } | undefined {
   const hits = s.hits!, v = s.speed ?? 1, from = s.from ?? 0, to = s.to ?? Infinity;
-  type Way = { cost: number; at: (Mark | undefined)[]; last: Mark; hit: number };
-  const skip = (i: number) => hits[i]!.strong ? 6 : 3;
-  let ways: Way[] = [], skipped = 0;
+  /** The cheapest way to have this hit on this mark. Hits left out after it are counted later. */
+  type Way = { cost: number; last: Mark; hit: number; before?: Way | undefined };
+  // What it costs to leave out all hits before the i-th.
+  const without = [0];
+  for (const h of hits) without.push(without.at(-1)! + (h.strong ? 6 : 3));
+  const ways: Way[][] = hits.map(() => []);
   hits.forEach((h, i) => {
-    const next: Way[] = ways.map((w) => ({ ...w, cost: w.cost + skip(i), at: [...w.at, undefined] }));
-    const least = h.out < 0.1 ? 0 : Math.min(h.out, 0.25), tail = Math.max(0.07, Math.min(s.length - h.out, 0.2));
+    const least = h.out < 0.1 ? 0 : Math.min(h.out, 0.25), lead = Math.min(8, v * (h.ramp ? FAST : 1));
     for (const m of marks) {
-      if (m.frame < start + least - 1e-6 || m.frame > end - tail + 1e-6) continue;
+      if (m.frame < start + least - 1e-6) continue;
       const moved = Math.abs(m.frame - start - h.out), gain = worth(m, h.strong);
+      if (moved > DRIFT) { if (m.frame - start > h.out) break; continue; }
       let best: Way | undefined;
-      const lead = Math.min(8, v * (h.ramp ? FAST : 1));
-      if (moved <= 1.5 && (m.frame - start) * lead <= h.at - from + 1e-6) best = { cost: skipped + 0.6 * moved - gain, at: [...hits.slice(0, i).map(() => undefined), m], last: m, hit: i };
-      for (const w of ways) {
-        const gap = m.frame - w.last.frame, pace = (h.at - hits[w.hit]!.at) / gap / v;
-        if (gap < 0.06 || pace < 0.5 - 1e-6 || pace > 2 + 1e-6 || pace * v < 0.25 || pace * v > 8) continue;
-        const cost = w.cost + 0.8 * Math.abs(Math.log2(pace)) - gain;
-        if (!best || cost < best.cost) best = { cost, at: [...w.at, m], last: m, hit: i };
+      if (moved <= 1.5 && (m.frame - start) * lead <= h.at - from + 1e-6) best = { cost: without[i]! + 0.6 * moved - gain, last: m, hit: i };
+      for (let j = Math.max(0, i - 1 - APART); j < i; j++) for (const w of ways[j]!) {
+        const gap = m.frame - w.last.frame;
+        // In order of time, so nothing further on can fit either.
+        if (gap < 0.06) break;
+        const pace = (h.at - hits[j]!.at) / gap / v;
+        if (pace < 0.5 - 1e-6 || pace > 2 + 1e-6 || pace * v < 0.25 || pace * v > 8) continue;
+        const cost = w.cost + without[i]! - without[j + 1]! + 0.8 * Math.abs(Math.log2(pace)) - gain;
+        if (!best || cost < best.cost) best = { cost, last: m, hit: i, before: w };
       }
-      if (best) next.push(best);
+      if (best) ways[i]!.push(best);
     }
-    skipped += skip(i);
-    ways = next;
   });
-  let found: Way | undefined;
-  for (const w of ways) {
-    const h = hits[w.hit]!, tail = end - w.last.frame;
-    if (tail * Math.max(0.25, v * (h.ramp ? SLOW : 1)) > to - h.at + 1e-6) continue;
-    const cost = w.cost + 0.4 * Math.abs(tail - (s.length - h.out));
-    if (!found || cost < found.cost) found = { ...w, cost };
-  }
-  return found;
+  return (end) => {
+    let found: Way | undefined, price = Infinity;
+    hits.forEach((h, i) => {
+      const least = Math.max(0.07, Math.min(s.length - h.out, 0.2));
+      for (const w of ways[i]!) {
+        const tail = end - w.last.frame;
+        if (tail < least - 1e-6) break;
+        if (tail * Math.max(0.25, v * (h.ramp ? SLOW : 1)) > to - h.at + 1e-6) continue;
+        const cost = w.cost + without.at(-1)! - without[i + 1]! + 0.4 * Math.abs(tail - (s.length - h.out));
+        if (cost < price) { found = w; price = cost; }
+      }
+    });
+    if (!found) return undefined;
+    const at: (Mark | undefined)[] = hits.map(() => undefined);
+    for (let w: Way | undefined = found; w; w = w.before) at[w.hit] = w.last;
+    return { cost: price, at };
+  };
 }
 /** What plays so that each landed hit is the first new picture on the frame of its beat. */
 function cutPieces(s: Shot, at: (Mark | undefined)[], start: number, exact: number, end: number): NonNullable<Snapped["pieces"]> {
@@ -168,9 +182,9 @@ export function snapCuts(shots: Shot[], b: Pick<Beats, "beats" | "bars" | "chang
         .map((m) => ({ m: m as Mark | undefined, end: m.frame, cost: Math.abs(m.t - wish) - (m.on === "drop" ? 0.8 : m.on === "bar" ? 0.2 : 0) }));
       const plain = Math.max(start + 1 / o.fps, Math.floor(Math.min(Math.round(wish * o.fps), (at + most) * o.fps + 1e-6)) / o.fps);
       ends.push({ m: undefined, end: plain, cost: 2 });
-      const inside = s.hits?.length ? near(all, start, wish + free) : [];
+      const place = s.hits?.length ? placeHits(s, near(all, start, wish + free), start) : undefined;
       for (const e of ends) {
-        const placed = s.hits?.length ? placeHits(s, inside, start, e.end) : undefined;
+        const placed = place?.(e.end);
         if (s.hits?.length && !placed && e.end - at > (s.max ?? Infinity) + 1e-6) continue;
         const lost = s.hits?.length ? s.hits.reduce((n, h) => n + (h.strong ? 6 : 3), 0) : 0;
         offer({ at: e.end, cost: cost + e.cost + (placed ? placed.cost : lost), before, end: e.m, ...(placed && { hits: placed.at }) });

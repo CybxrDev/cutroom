@@ -1,5 +1,5 @@
 import type { Timeline, Transcript } from "../core/schema.ts";
-import { outputDuration, outputWords } from "../core/time.ts";
+import { ENDS_SENTENCE, outputDuration, outputWords } from "../core/time.ts";
 
 export type Cue = { start: number; end: number; lines: string[] };
 type Spoken = { text: string; start: number; end: number };
@@ -15,7 +15,7 @@ const LEADS = list("a an the of to in on at by for from with into onto as and or
 /** Words a new line reads well from. */
 const OPENS = list("and but or so because that which who when where while if in on at by for from with to into after before until about through over under as than like although then");
 const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}.']+/gu, "");
-const SENTENCE = /[.!?…。！？]["'”’)\]]*$/, CLAUSE = /[,;:–—、，；：]["'”’)\]]*$/;
+const SENTENCE = ENDS_SENTENCE, CLAUSE = /[,;:–—、，；：]["'”’)\]]*$/;
 const ABBREVIATION = /^(mr|mrs|ms|dr|st|vs|no|jr|sr)\.$/i;
 const ends = (s: string) => SENTENCE.test(s) && !ABBREVIATION.test(s);
 

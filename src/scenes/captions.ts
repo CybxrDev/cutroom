@@ -1,5 +1,5 @@
 import type { Timeline, Transcript } from "../core/schema.ts";
-import { outputDuration, outputWords } from "../core/time.ts";
+import { ENDS_SENTENCE, outputDuration, outputWords } from "../core/time.ts";
 import type { OutputWord } from "../core/time.ts";
 
 /** Times are seconds from the start of the page. */
@@ -49,7 +49,7 @@ export function captionPages(t: Timeline, transcripts: Map<string, Transcript>, 
   const groups: (typeof words)[] = [];
   for (const w of words) {
     const g = groups.at(-1), last = g?.at(-1);
-    const fits = g && last && g.length < c.maxWords && !(g.length > 1 && /[,;:]$/.test(last.text)) && w.start - last.end < PAUSE && !/[.!?…]["')\]]?$/.test(last.text) && [...g, w].reduce((n, x) => n + x.text.length + 1, 0) <= MAX_CHARS;
+    const fits = g && last && g.length < c.maxWords && !(g.length > 1 && /[,;:]$/.test(last.text)) && w.start - last.end < PAUSE && !ENDS_SENTENCE.test(last.text) && [...g, w].reduce((n, x) => n + x.text.length + 1, 0) <= MAX_CHARS;
     if (fits) g.push(w); else groups.push([w]);
   }
   const { fps } = t.format, total = outputDuration(t), snap = (x: number) => Math.round(x * fps) / fps;

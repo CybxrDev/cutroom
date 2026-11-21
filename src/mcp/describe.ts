@@ -1,6 +1,7 @@
 /** Reads an edit back to the caller, and points out likely mistakes. */
 import type { Anchor, Clip, Timeline, Transcript } from "../core/schema.ts";
-import { clipSpans, outputDuration, outputWords, resolveAnchor } from "../core/time.ts";
+import { hideIn } from "../core/masks.ts";
+import { clipSpans, ENDS_SENTENCE, outputDuration, outputWords, resolveAnchor } from "../core/time.ts";
 import type { OutputWord } from "../core/time.ts";
 import { credits } from "../media/credits.ts";
 import type { FormatInfo } from "../scenes/library.ts";
@@ -106,28 +107,31 @@ function alike(words: OutputWord[], tr: Map<string, Transcript>): string[] {
 }
 
 /** What a careful editor would question. Short, most serious first. */
-const ENDS = /[.!?…]["'”’)\]]*$/;
+/** Words as this edit writes them: with its corrections, and without what is hidden in it. */
+const shown = (t: Timeline, ws: { mediaId: string; id: string; text: string }[]) => oneLine(hideIn(ws.map((w) => t.captions.corrections[`${w.mediaId}:${w.id}`] ?? w.text).filter(Boolean).join(" "), t.audio.hidden), 120);
 /** Seconds without a word after which a speaker has at least taken a breath. */
 const BREATH = 0.3;
 /** Places where the edit leaves or enters a speaker in the middle of a sentence and goes on somewhere else. */
-export function brokenSentences(words: OutputWord[], transcripts: Context["transcripts"]): string[] {
+export function brokenSentences(t: Timeline, words: OutputWord[], transcripts: Context["transcripts"]): string[] {
   const at = new Map([...transcripts].map(([id, t]) => [id, new Map(t.words.map((w, i) => [w.id, i]))])), stops: string[] = [], starts: string[] = [];
   const source = (w: OutputWord) => { const ws = transcripts.get(w.mediaId)?.words ?? [], i = at.get(w.mediaId)?.get(w.id) ?? -1; return { ws, i }; };
-  const some = (ws: { text: string }[]) => ws.map((w) => bit(w.text)).join(" ");
+  const some = (mediaId: string, ws: { id: string; text: string }[]) => shown(t, ws.map((w) => ({ ...w, mediaId })));
+  // Without signs in the transcript nobody can tell where a sentence ends.
+  const written = new Map([...transcripts].map(([id, x]) => [id, x.words.filter((w) => ENDS_SENTENCE.test(w.text)).length * 40 >= x.words.length]));
   for (let k = -1; k < words.length; k++) {
     const a = words[k], b = words[k + 1];
     if (a && b && a.clipId === b.clipId) continue;
     // Fillers and a repeated word may be left out in between.
     if (a && b && a.mediaId === b.mediaId) { const d = source(b).i - source(a).i; if (d > 0 && d <= 4) continue; }
-    if (a) {
+    if (a && written.get(a.mediaId)) {
       const { ws, i } = source(a), next = ws[i + 1];
-      if (i >= 0 && next && !next.filler && !ENDS.test(ws[i]!.text) && next.start - ws[i]!.end < BREATH) stops.push(`${bit(a.clipId)} after ${bit(a.id)} "${some(ws.slice(Math.max(0, i - 2), i + 1))}", which goes on "${some(ws.slice(i + 1, i + 5))}"`);
+      if (i >= 0 && next && !next.filler && !ENDS_SENTENCE.test(ws[i]!.text) && next.start - ws[i]!.end < BREATH) stops.push(`${bit(a.clipId)} after ${bit(a.id)} "${some(a.mediaId, ws.slice(Math.max(0, i - 2), i + 1))}", which goes on "${some(a.mediaId, ws.slice(i + 1, i + 5))}"`);
     }
-    if (b) {
+    if (b && written.get(b.mediaId)) {
       const { ws, i } = source(b), before = ws[i - 1];
       // Leaving out the "And" or "But" that opens a sentence is good editing.
-      const joint = before && /^(and|but|so|then|well|now|because|or)[,]?$/i.test(before.text) && (i < 2 || ENDS.test(ws[i - 2]!.text));
-      if (i > 0 && before && !before.filler && !joint && !ENDS.test(before.text) && ws[i]!.start - before.end < BREATH) starts.push(`${bit(b.clipId)} at ${bit(b.id)} "${some(ws.slice(i, i + 3))}", after "${some(ws.slice(Math.max(0, i - 3), i))}"`);
+      const joint = before && /^(and|but|so|then|well|now|because|or)[,]?$/i.test(before.text) && (i < 2 || ENDS_SENTENCE.test(ws[i - 2]!.text));
+      if (i > 0 && before && !before.filler && !joint && !ENDS_SENTENCE.test(before.text) && ws[i]!.start - before.end < BREATH) starts.push(`${bit(b.clipId)} at ${bit(b.id)} "${some(b.mediaId, ws.slice(i, i + 3))}", after "${some(b.mediaId, ws.slice(Math.max(0, i - 3), i))}"`);
     }
   }
   return [
@@ -152,9 +156,9 @@ export async function review(ctx: Context, t: Timeline, info?: FormatInfo): Prom
   if (twice.length > 2) out.push(`The same footage plays twice: ${bit(twice[0]!.id)} to ${bit(twice.at(-1)!.id)}. Fine for a teaser, otherwise remove one.`);
   // Ordered by start, so the words around a cut are found without reading all of them.
   const around = (id: string, x: number) => { const ws = ctx.transcripts.get(id)?.words ?? []; let a = 0, b = ws.length; while (a < b) { const m = (a + b) >> 1; if (ws[m]!.start < x) a = m + 1; else b = m; } return ws.slice(Math.max(0, a - 3), a); };
-  const clipped = spans.flatMap((s) => { if (s.clip.freeze) return []; const v = voiceOf(s.clip); return [v.in, v.out].flatMap((x) => around(v.mediaId, x).filter((w) => x > w.start + 0.06 && x < w.end - 0.06).map((w) => `${bit(w.id)} "${bit(w.text)}" at the edge of ${s.clip.id}`)); });
+  const clipped = spans.flatMap((s) => { if (s.clip.freeze) return []; const v = voiceOf(s.clip); return [v.in, v.out].flatMap((x) => around(v.mediaId, x).filter((w) => x > w.start + 0.06 && x < w.end - 0.06).map((w) => `${bit(w.id)} "${shown(t, [{ ...w, mediaId: v.mediaId }])}" at the edge of ${s.clip.id}`)); });
   if (clipped.length) out.push(`Cut through a word: ${clipped.slice(0, 5).join(", ")}. Use word ids, or trim.`);
-  out.push(...brokenSentences(words, ctx.transcripts));
+  out.push(...brokenSentences(t, words, ctx.transcripts));
   // A narration without footage of its own shows only the style's background, unless graphics take the place of a picture.
   const small = new Set((await Promise.all([...new Set(t.overlays.flatMap((o) => (o.type === "scene" ? [o.scene] : [])))].map(async (id) => ((await loadScene(id).catch(() => undefined))?.tags.some((x) => SMALL.has(x)) ? [id] : [])))).flat());
   const full = t.overlays.flatMap((o) => { const at = (o.type === "media" ? !o.rect : !small.has(o.scene)) ? resolveAnchor(t, o.at, ctx.transcripts) : undefined; return at === undefined ? [] : [{ from: at, to: at + o.duration }]; }).sort((a, b) => a.from - b.from);

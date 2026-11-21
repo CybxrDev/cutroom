@@ -90,7 +90,9 @@ export const Clip = z.object({
   hits: z.array(z.object({ at: seconds, strong: z.boolean().optional(),
     /** Faster up to this moment and slower after it. */ ramp: z.boolean().optional(),
     /** Marked by the user in Studio. */ user: z.boolean().optional(),
-    /** The clip's own speed, kept while "beat" plays its parts at others. */ speed: z.number().min(0.25).max(8).optional() })).max(40).optional(),
+    /** Older edits: see pace. */ speed: z.number().min(0.25).max(8).optional() })).max(40).optional(),
+  /** The clip's own speed, kept while "beat" plays its pieces at others. */
+  pace: z.number().min(0.25).max(8).optional(),
   zoom: z.object({ from: z.number().min(1).max(4), to: z.number().min(1).max(4), ease: z.enum(["linear", "smooth", "snap"]).default("smooth") }).optional(),
   transitionIn: z.object({ /** "move" carries a speaker from the full frame to their inset or back; between other clips it is a fade. */
     type: z.enum(["fade", "slide", "wipe", "zoom", "flash", "whip", "blur", "move"]), duration: z.number().min(0.05).max(2) }).optional(),

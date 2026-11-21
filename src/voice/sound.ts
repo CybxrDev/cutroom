@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { worker } from "../analyze/index.ts";
 import { ffmpeg } from "../core/ffmpeg.ts";
+import { ENDS_SENTENCE } from "../core/time.ts";
 import { BYTES, RATE } from "./engine.ts";
 import type { EngineContext, Line, Spoken, Times, Voiced } from "./engine.ts";
 import { ABBREVIATION } from "./script.ts";
@@ -55,9 +56,8 @@ function heardUntil(l: Loudness, w: [number, number]): number {
   return Math.min(w[1], i * step + 0.06);
 }
 
-const ENDS = /[.!?…]["'”’)\]]*$/;
 /** Whether the voice should come to rest after this text. */
-export const endsSentence = (text: string) => ENDS.test(text) && !ABBREVIATION.test(text);
+export const endsSentence = (text: string) => ENDS_SENTENCE.test(text) && !ABBREVIATION.test(text);
 /** The least silence between two sentences of one line. Some voices rush through with 0.05s, which is heard as "clearly AI". */
 const BREATH = 0.22;
 

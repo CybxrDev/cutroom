@@ -79,6 +79,32 @@ test("a strong hit takes the drop, a cut in the middle keeps both parts, and gra
   await assert.rejects(edit(id, t, [{ op: "change", ids: ["c2"], set: { hits: [{ at: 30 }] } }]), /not in this clip/);
 });
 
+test("marks can be corrected, cleared, and one piece changed, without upsetting the rest", async () => {
+  const id = await start("Again", 30, [150]), made = (await edit(id, blank(30), [{ op: "insert", music: [{ media: "m2" }] as never, clips: [{ media: "m1", from: 3, to: 7.3, hits: [{ at: 5.1, strong: true, ramp: true }] }, { media: "m1", from: 10, to: 12.3 }] }], true)).t;
+  const speeds = (t: Edit) => t.main.filter((c) => c.id.startsWith("c1")).map((c) => c.speed), one = (await edit(id, made, [{ op: "beat" }])).t;
+  assert.deepEqual(speeds(one), [2, 0.5]);
+  const two = (await edit(id, one, [{ op: "change", ids: ["c1"], set: { hits: [{ at: 5.2, strong: true, ramp: true }] } }, { op: "beat" }])).t;
+  assert.deepEqual(speeds(two), [2, 0.5]);
+  const cleared = (await edit(id, two, [{ op: "change", ids: ["c1"], set: { hits: [] } }])).t;
+  assert.ok(speeds(cleared).every((x) => x === 1) && cleared.main.every((c) => c.pace === undefined));
+  // A piece somebody changed by itself keeps its look and its speed.
+  const [, piece] = one.main, own = (await edit(id, one, [{ op: "change", ids: [piece!.id], set: { volume: 0.2, speed: 0.25 } }])).t, after = (await edit(id, own, [{ op: "change", ids: ["c2"], set: { zoom: "in" } }, { op: "beat" }])).t.main.find((c) => c.id === piece!.id)!;
+  assert.deepEqual([after.volume, after.speed], [0.2, 0.25]);
+  // Edits from before the speed had a place of its own.
+  const older = structuredClone(one); for (const c of older.main) if (c.pace) { delete c.pace; c.hits = c.hits!.map((h) => ({ ...h, speed: 1 })); }
+  assert.deepEqual(speeds((await edit(id, older, [{ op: "change", ids: ["c1"], set: { hits: [{ at: 5.2, strong: true, ramp: true }] } }, { op: "beat" }])).t), [2, 0.5]);
+});
+
+test("a picture that covers a clip still covers it after beat, and a long clip full of hits is planned at once", async () => {
+  const id = await start("Cover", 30, [150]), made = (await edit(id, blank(30), [{ op: "insert", music: [{ media: "m2" }] as never, clips: [{ media: "m1", from: 3, to: 7.3 }, { media: "m1", from: 10, to: 12.4 }, { media: "m1", from: 20, to: 22.1 }] }], true)).t;
+  const span = (t: Edit, c: string) => clipSpans(t).find((s) => s.clip.id === c)!, over = (c: string, n: number) => ({ id: `o${n}`, type: "media" as const, mediaId: "m1", in: 25, at: { clip: c, offset: 0 }, duration: span(made, c).end - span(made, c).start });
+  const base = Timeline.parse({ ...made, overlays: [over("c1", 1), over("c2", 2)] }), { t } = await edit(id, base, [{ op: "beat" }]);
+  assert.notEqual(span(t, "c1").end, span(base, "c1").end);
+  t.overlays.forEach((o, i) => { const s = span(t, `c${i + 1}`); assert.ok(Math.abs(s.start + o.duration - s.end) < 0.002, `${o.id} lasts ${o.duration}, its clip ${s.end - s.start}`); });
+  const full = (await edit(id, blank(30), [{ op: "insert", music: [{ media: "m2" }] as never, clips: [{ media: "m1", from: 1, to: 23, hits: Array.from({ length: 30 }, (_, i) => ({ at: 1.5 + i * 0.7 })) }] }], true)).t, cpu = process.cpuUsage();
+  await edit(id, full, [{ op: "beat" }]); const used = process.cpuUsage(cpu); assert.ok((used.user + used.system) / 1e6 < 3, `${used.user / 1e6}s`);
+});
+
 test("the user's marks are kept by footage, shown in every version, and used by beat", async () => {
   const id = await start("Marks", 30, [150]), made = (await edit(id, blank(30), [{ op: "insert", music: [{ media: "m2" }] as never, clips: [{ media: "m1", from: 4.2, to: 6.5 }] }], true)).t;
   const { outputId } = await store.createOutput(id, "One", made, "");

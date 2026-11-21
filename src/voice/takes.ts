@@ -1,6 +1,7 @@
 /** Matches the user's own recordings to a script: every attempt at each line, the best one, and lines nobody said. */
 import { setImmediate } from "node:timers/promises";
 import type { Transcript } from "../core/schema.ts";
+import { ENDS_SENTENCE } from "../core/time.ts";
 import type { Token } from "./words.ts";
 import { find, pairUp, tokens, WALL } from "./words.ts";
 
@@ -60,7 +61,7 @@ function* matching(script: string[], recordings: Transcript[]): Generator<void, 
       const from = words[a]!, to = words[b]!, extra = Array.from({ length: b - a + 1 }, (_, n) => a + n).filter((n) => !paired.has(n)).length;
       const fillers = t.words.filter((w) => w.filler && w.start >= from.start && w.end <= to.end).length, pause = Math.max(0, ...pauses.slice(first + 1, last + 1));
       const unclear = words.slice(a, b + 1).filter((w) => (w.confidence ?? 1) < 0.4).length, whole = missing.length ? coverage : 1;
-      const joined = (x: number) => !!words[x] && !!words[x + 1] && words[x + 1]!.start - words[x]!.end < 0.5 && !/[.!?…]["')\]]*$/.test(words[x]!.text), runsOn = joined(a - 1) || joined(b);
+      const joined = (x: number) => !!words[x] && !!words[x + 1] && words[x + 1]!.start - words[x]!.end < 0.5 && !ENDS_SENTENCE.test(words[x]!.text), runsOn = joined(a - 1) || joined(b);
       found[i]!.push({
         mediaId: t.mediaId, from: from.id, to: to.id, start: from.start, end: to.end, coverage: whole, missing, extra, fillers, pause, runsOn,
         // People repeat a line until it is right, so of equals the last one wins.
