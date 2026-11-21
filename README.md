@@ -34,7 +34,11 @@ Ask in your own words. Name files by their full path.
 
 > Put the word FREE in huge letters behind me when I say it.
 
-> Cut a montage of my best parkour moments to song.mp3, on the beat.
+> Cut a montage of my best parkour moments to song.mp3, with every landing on the beat.
+
+> Turn this match into a funny short with a calm AI narrator.
+
+> Open with someone typing "how do I edit videos" into a search bar, tilted in 3D, with key clicks.
 
 > I left notes in Studio. Fix them.
 
@@ -44,9 +48,9 @@ Ask in your own words. Name files by their full path.
 
 Some assistants also list ready prompts: make_short, make_long_form, make_devlog, make_from_script, make_ready_to_post and apply_notes.
 
-A voice-over needs a picture for now: a sound-only recording can play under an edit, but cannot be cut or captioned.
+Voice-overs are made on your Mac by default. A larger local voice and ElevenLabs, with your own key, are optional: see [docs/SETUP.md](docs/SETUP.md). You can also use your own recording.
 
-**Studio** (`cutroom studio`, or the link your assistant gives) shows every edit and version. Play one, mark a moment or draw a box, write what should change, then tell your assistant to apply your notes. Old versions are kept.
+**Studio** (`cutroom studio`, or the link your assistant gives) shows every edit and version. Play one, mark a moment or draw a box, write what should change, then tell your assistant to apply your notes. Press H on a moment that should land on the beat. Old versions are kept. The Library page there shows every scene, style, format, guide and caption look, and which ones are yours.
 
 ## What you can shape
 
@@ -62,7 +66,7 @@ Your own go in `library/` inside the projects folder, and one with the same name
 ## Your files
 
 - Projects are kept in `~/Movies/Cutroom`. Choose another folder with `cutroom setup --folder PATH` or in Studio, under Library; your files move along. Originals are never changed.
-- Transcription, analysis and rendering happen on this computer. Your assistant sees the transcripts and the still frames it asks for, so those go to its provider.
+- Transcription, analysis and rendering happen on this computer. Your assistant sees the transcripts and the still frames it asks for, so those go to its provider. With an ElevenLabs voice, the script goes to ElevenLabs.
 - Stock searches go to the stock sites. Music and sounds need no key. Free keys for Pexels, Pixabay, GIPHY and Openverse are optional and go in `.env`; copy `.env.example`.
 - Licences of fetched media are recorded. You are responsible for having the rights to what you publish.
 
