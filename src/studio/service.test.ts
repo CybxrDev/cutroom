@@ -4,14 +4,14 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const dir = await mkdtemp(join(tmpdir(), "cutroom-service-")), HOME = process.env.CUTROOM_HOME = join(dir, "home");
+const dir = await realpath(await mkdtemp(join(tmpdir(), "cutroom-service-"))), HOME = process.env.CUTROOM_HOME = join(dir, "home");
 const { ensureStudio, serveStudio, stopStudio } = await import("./service.ts"), { startStudio } = await import("./server.ts"), { shareRender, sharedRender } = await import("./renders.ts");
 const { makeFixture } = await import("./fixture.ts"), store = await import("../core/store.ts"), { enqueue } = await import("../core/jobs.ts"), { REPO } = await import("../core/paths.ts"), { startRender } = await import("../mcp/studio.ts");
 const stateFile = join(HOME, ".locks", "studio.json"), state = async () => JSON.parse(await readFile(stateFile, "utf8")) as { pid: number; port: number; token: string; code: string };

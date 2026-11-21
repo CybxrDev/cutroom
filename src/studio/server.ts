@@ -266,11 +266,9 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
       if (!noteId && method === "POST") { const { t, strong } = await body(req, HitBody); return json(res, 201, await at(t, strong)); }
       if (noteId && method === "DELETE") return json(res, 200, { hits: await hitMarks(p, o, n, { remove: noteId }) } satisfies HitAnswer);
       if (noteId && method === "PATCH") {
-        const { t, strong } = await body(req, HitBody), old = (await hitMarks(p, o, n)).find((h) => h.id === noteId);
-        if (!old) throw new HttpError(404, "That mark no longer exists.");
-        // The new one first: when it is refused, the old one is still there. A mark this close by usually has just taken its place.
-        const made = await at(t, strong ?? old.strong ?? false);
-        return json(res, 200, made.id === noteId ? made : { ...made, hits: await hitMarks(p, o, n, { remove: noteId }) });
+        const { t, strong } = await body(req, HitBody);
+        const hits = await hitMarks(p, o, n, { move: noteId, to: t, ...(strong !== undefined && { strong }) }).catch((e) => { throw new HttpError(/no longer exists/.test(message(e)) ? 404 : 400, message(e)); });
+        return json(res, 200, { hits, id: noteId } satisfies HitAnswer);
       }
       throw new HttpError(405, "That action is not supported.");
     }

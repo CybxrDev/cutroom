@@ -386,7 +386,7 @@ p.note-box { display: block; } .danger { background: #6b2b1c; border-color: #8d3
   .panel footer { position: sticky; bottom: 0; background: var(--base); }
   .page-message { flex: 1; }
   .shelf-body { overflow: visible; padding: 0 12px 40px; } .shelf-tools { position: static; margin: 0 -12px; padding: 10px 12px; }
-  .shelf-intro { display: grid; } .shelf .topbar input { order: 5; width: 100%; } .chips .only-mine { margin-left: 0; }
+  .shelf-intro { display: grid; grid-template-columns: minmax(0, 1fr); } .place button { flex: none; } .place b { overflow-wrap: anywhere; } .shelf .topbar input { order: 5; width: 100%; } .chips .only-mine { margin-left: 0; }
   .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 10px; } .cards-style, .cards-format, .cards-guide { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
   .toast-area { bottom: 90px; width: 100%; }
 }

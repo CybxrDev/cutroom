@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
@@ -168,4 +168,68 @@ test("projects that are damaged or from a later Cutroom come along as they are",
   await F.changeFolder(B, "move"); assert.equal(home(), B);
   for (const [id, text] of Object.entries(odd)) assert.equal(await readFile(join(B, "projects", id, "project.json"), "utf8"), text);
   await F.removeOldFolder(); assert.ok(!existsSync(join(A, "projects")));
+});
+
+test("work written to the old folder while it is being removed is kept", async () => {
+  await F.changeFolder(B, "move"); let wrote = false;
+  const write = () => { if (wrote) return; wrote = true; execFileSync("/bin/sh", ["-c", 'mkdir -p "$0/projects/three" && echo new > "$0/projects/three/a.txt"', A]); };
+  await assert.rejects(F.removeOldFolder({ report: (f) => { if (f > 0.5) write(); } }), /wrote to it just now.*kept/s);
+  assert.equal(await readFile(join(A, "projects", "three", "a.txt"), "utf8"), "new\n"); assert.ok(existsSync(join(A, "projects", "one", "project.json"))); assert.ok(!existsSync(join(A, ".cutroom-removing")));
+  // Cut off in the middle: what was left is compared again, and what came late is brought along.
+  await mkdir(join(A, ".cutroom-removing")); await rename(join(A, "projects"), join(A, ".cutroom-removing", "projects"));
+  await F.removeOldFolder(); assert.deepEqual(await readdir(A), ["holiday.txt"]); assert.equal(await readFile(join(B, "projects", "three", "a.txt"), "utf8"), "new\n"); await rm(join(B, "projects", "three"), { recursive: true }); await whole(B);
+});
+test("first notes and new versions made during the switch arrive, though nobody used their locks before", async () => {
+  for (let i = 0; i < 1500; i++) await writeFile(join(A, "library", `x${i}`), "");
+  const stop = join(base, "stop"), out = join(base, "out"), c = child(`const { existsSync, writeFileSync } = await import("node:fs"); let i = 1; for (; !existsSync(${JSON.stringify(stop)}); i++) await store.updateNotes("one", "o", i, (all) => [...all, { id: "a", start: 0, text: "x", status: "open", createdAt: "x" }]); writeFileSync(${JSON.stringify(out)}, String(i - 1));`);
+  let err = ""; c.stderr!.on("data", (b) => { err += b; }); const gone = new Promise((r) => c.on("exit", r));
+  try { while (!(await store.getNotes("one", "o", 5)).length && c.exitCode === null) await sleep(10); await F.changeFolder(B, "move"); } finally { await writeFile(stop, ""); await gone; }
+  assert.equal(err, ""); const n = Number(await readFile(out, "utf8")); assert.ok(n > 5);
+  const lost: number[] = []; for (let i = 1; i <= n; i++) if ((await store.getNotes("one", "o", i)).length !== 1) lost.push(i); assert.deepEqual(lost, []);
+});
+test("whoever waits for a lock across the switch takes the one in the new folder, and a second move does not go on from the old one", async () => {
+  await mkdir(join(B, "projects"), { recursive: true });
+  const first = await takeLock("x", { pollMs: 5 }), second = takeLock("x", { pollMs: 5 }); await sleep(50); saveSettings(() => ({ home: B })); first();
+  const mine = await second; let waited = false; const third = takeLock("x", { pollMs: 5, onWait: () => { waited = true; } }); await sleep(60); assert.ok(waited, "two held the lock at once"); mine(); (await third)();
+  await rm(B, { recursive: true }); saveSettings(() => ({ home: A }));
+  const heavy = await takeLock("heavy", { pollMs: 5 }), late = assert.rejects(F.changeFolder(join(base, "C"), "move"), /just been changed somewhere else/); await sleep(300);
+  await mkdir(join(B, "projects"), { recursive: true }); saveSettings(() => ({ home: B })); heavy(); await late; assert.equal(home(), B); assert.ok(!existsSync(join(base, "C")));
+});
+test("a move done again does not bring back what was deleted in between", async () => {
+  await mkdir(B, { recursive: true }); execFileSync("cp", ["-R", join(A, "projects"), join(A, "library"), B]); await writeFile(join(B, ".cutroom-move.json"), JSON.stringify({ from: A, state: "copying", files: {} }));
+  await rm(join(A, "projects", "one"), { recursive: true }); await F.changeFolder(B, "move");
+  assert.deepEqual((await store.listProjects()).map((p) => p.id), ["two"]); const aside = (await readdir(B)).find((x) => x.startsWith("set aside"))!; assert.ok(existsSync(join(B, aside, "projects", "one", "project.json")));
+});
+test("links, locked files, long names and other people's things in the folder", async () => {
+  await mkdir(join(A, "myscenes", "foo"), { recursive: true }); await writeFile(join(A, "myscenes", "foo", "s"), "s"); await mkdir(join(A, "library", "scenes")); await symlink("../../myscenes/foo", join(A, "library", "scenes", "foo")); await symlink(join(A, "library", "styles", "mine.json"), join(A, "library", "styles", "same.json"));
+  const long = join(A, "projects", "one", "assets", `${"n".repeat(245)}.bin`); await writeFile(long, "long");
+  await mkdir(join(A, "Footage")); const raw = join(A, "Footage", "raw.mov"); await writeFile(raw, "raw"); await store.updateProject("one", (p) => { p.media.push({ ...p.media[0]!, id: "m3", path: raw }); });
+  const locked = join(A, "library", "styles", "mine.json"); if (process.platform === "darwin") execFileSync("chflags", ["uchg", locked]);
+  try {
+    await F.changeFolder(B, "move"); await whole(B);
+    assert.equal(await readFile(join(B, "library", "scenes", "foo", "s"), "utf8"), "s"); assert.equal(await readlink(join(B, "library", "styles", "same.json")), join(B, "library", "styles", "mine.json"));
+    assert.equal((await store.getProject("one")).media[2]!.path, raw); await F.removeOldFolder(); assert.equal(await readFile(raw, "utf8"), "raw"); assert.ok(!existsSync(join(A, "projects"))); await whole(B);
+  } finally { if (process.platform === "darwin") execFileSync("chflags", ["-R", "nouchg", base]); }
+});
+test("one place has one name, however it was typed", { skip: process.platform !== "darwin" }, async () => {
+  const typed = join(base, "case"); await mkdir(join(base, "Case")); await F.changeFolder(typed, "move"); assert.equal(home(), join(base, "Case")); await whole(join(base, "Case"));
+  // As an older project may have it.
+  await store.updateProject("one", (p) => { p.media[0]!.path = p.media[0]!.path.replace("/Case/", "/case/"); });
+  await F.changeFolder(B, "move"); await whole(B); await F.removeOldFolder(); await whole(B);
+});
+test("disks that tell capitals apart, and disks that keep whole seconds", { skip: process.platform !== "darwin" }, async () => {
+  const disk = async (fs: string, name: string, work: (at: string) => Promise<void>) => {
+    const image = join(base, `${name}.dmg`), at = join(base, name); await mkdir(at); execFileSync("hdiutil", ["create", "-size", "60m", "-fs", fs, "-volname", name, image], { stdio: "ignore" }); execFileSync("hdiutil", ["attach", image, "-mountpoint", at, "-nobrowse"], { stdio: "ignore" });
+    try { await work(join(at, "Cutroom")); } finally { execFileSync("hdiutil", ["detach", at, "-force"], { stdio: "ignore" }); }
+  };
+  await disk("Case-sensitive APFS", "caps", async (at) => {
+    await mkdir(at); await fill(at); saveSettings(() => ({ home: at })); const dir = join(at, "projects", "one", "assets"); await writeFile(join(dir, "Take.mov"), "AAAA"); await writeFile(join(dir, "take.mov"), "bbbb");
+    await assert.rejects(F.changeFolder(B, "move"), /same name on that disk/); assert.equal(home(), at); assert.equal(await readFile(join(dir, "Take.mov"), "utf8"), "AAAA"); assert.equal(await readFile(join(dir, "take.mov"), "utf8"), "bbbb");
+  });
+  await disk("HFS+", "slow", async (at) => {
+    await mkdir(at); await fill(at); saveSettings(() => ({ home: at })); const f = join(at, "projects", "one", "assets", "same.txt"); await writeFile(f, "BEFORE"); const { ino } = await lstat(f); let done = false;
+    // The same size, in the same second and in place, after the first copy.
+    await F.changeFolder(B, "move", { agreed: true, report: (_, stage) => { if (!done && /last changes/.test(stage)) { done = true; const s = execFileSync("stat", ["-f", "%Sm", "-t", "%Y%m%d%H%M.%S", f]).toString().trim(); execFileSync("/bin/sh", ["-c", 'printf after! > "$0" && touch -t "$1" "$0"', f, s]); } } });
+    assert.equal((await lstat(f)).ino, ino); assert.equal(await readFile(join(B, "projects", "one", "assets", "same.txt"), "utf8"), "after!");
+  });
 });

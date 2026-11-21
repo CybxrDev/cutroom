@@ -4,7 +4,7 @@
  */
 import { createSocket } from "node:dgram";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
 
 const { values: args } = parseArgs({ options: { out: { type: "string" }, app: { type: "string" } } });
-const temp = await mkdtemp(join(tmpdir(), "cutroom-shelf-")), HOME = join(temp, "Cutroom");
+const temp = await realpath(await mkdtemp(join(tmpdir(), "cutroom-shelf-"))), HOME = join(temp, "Cutroom");
 process.env.CUTROOM_SETTINGS = join(temp, "settings.json"); process.env.CUTROOM_HOME = HOME;
 const { makeFixture } = await import("./fixture.ts"), { startStudio } = await import("./server.ts"), { saveSettings, REPO, home } = await import("../core/paths.ts"), { getNotes, listProjects } = await import("../core/store.ts");
 const fx = await makeFixture();

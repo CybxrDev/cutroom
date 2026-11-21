@@ -151,7 +151,7 @@ export async function agentPrompt(projectId: string, outputId: string): Promise<
     ].filter(Boolean).map((x) => `   ${oneLine(String(x), 900)}`).join("\n");
     return `${i + 1}. [v${note.version} at ${clock(note.start)}${note.end === undefined ? "" : ` to ${clock(note.end)}`}, note ${noteRef(note)}] ${oneLine(note.text, 4000)}${context ? `\n${context}` : ""}`;
   });
-  const hits = latest ? await hitMarks(projectId, outputId, latest) : [];
+  const hits = latest ? await hitMarks(projectId, outputId, latest).catch(() => []) : [];
   return {
     open: open.length, hits: hits.length,
     text: [

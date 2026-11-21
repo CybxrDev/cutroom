@@ -1,4 +1,5 @@
 /** Moments that should fall on the music: the user's marks, and frames close enough together to mark one exactly. */
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,7 +20,7 @@ export const userHits = async (projectId: string): Promise<UserHit[]> => (await 
 
 /** Marks closer than this are the same moment. */
 const SAME = 0.05;
-export type HitChange = { /** Output seconds of the version, as the player shows them. */ add: number; strong?: boolean } | { remove: string };
+export type HitChange = { /** Output seconds of the version, as the player shows them. */ add: number; strong?: boolean } | { remove: string } | { /** The mark to move. */ move: string; to: number; strong?: boolean };
 /**
  * The user's marks as they fall in one version, in output order: `t` is where to draw it. With a change, stores it first. A mark next to an old one
  * takes its place. Marks on footage that this version does not show are kept, but not listed.
@@ -31,13 +32,16 @@ export async function hitMarks(projectId: string, outputId: string, version: num
     await serialize(`hits:${projectId}`, async () => {
       const marks = await userHits(projectId);
       if ("remove" in change) return writeJson(file(projectId), marks.filter((m) => m.id !== change.remove));
-      const spans = clipSpans(t), s = spans.find((x) => change.add >= x.start - 1e-6 && change.add < x.end);
-      if (!s) throw new Error(`Nothing plays at ${change.add}s in version ${version}.`);
+      const old = "move" in change ? marks.find((m) => m.id === change.move) : undefined, time = "move" in change ? change.to : change.add;
+      if ("move" in change && !old) throw new Error("That mark no longer exists.");
+      const spans = clipSpans(t), s = spans.find((x) => time >= x.start - 1e-6 && time < x.end);
+      if (!s) throw new Error(`Nothing plays at ${time}s in version ${version}.`);
       if (s.clip.freeze || getMedia(project, s.clip.mediaId).kind !== "video") throw new Error("Nothing moves there, so there is no hit to mark. Mark it in moving footage.");
       // The player shows a whole frame at a time: the moment is when that frame came up.
-      const { fps } = t.format, at = Math.round(outputToSource(s, Math.max(s.start, Math.floor(change.add * fps + 0.01) / fps)) * 1e4) / 1e4, near = marks.find((m) => m.mediaId === s.clip.mediaId && Math.abs(m.at - at) < SAME);
-      const id = near?.id ?? `h${Math.max(0, ...marks.map((m) => Number(m.id.slice(1)) || 0)) + 1}`, strong = change.strong ?? near?.strong;
-      await writeJson(file(projectId), Marks.parse([...marks.filter((m) => m !== near), { id, mediaId: s.clip.mediaId, at, ...(strong && { strong }) }]));
+      const { fps } = t.format, at = Math.round(outputToSource(s, Math.max(s.start, Math.floor(time * fps + 0.01) / fps)) * 1e4) / 1e4, near = old ?? marks.find((m) => m.mediaId === s.clip.mediaId && Math.abs(m.at - at) < SAME);
+      // Never a used name again: another window may still show the mark that had it.
+      const id = near?.id ?? `h${randomUUID().slice(0, 8)}`, strong = change.strong ?? near?.strong;
+      await writeJson(file(projectId), Marks.parse([...marks.filter((m) => m !== near && !(m.mediaId === s.clip.mediaId && Math.abs(m.at - at) < 0.002)), { id, mediaId: s.clip.mediaId, at, ...(strong && { strong }) }]));
     });
   }
   return hitsShown(t, await userHits(projectId));

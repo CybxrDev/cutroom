@@ -2,15 +2,15 @@
  * Moving the Cutroom folder. The old folder stays the one in use, whole and untouched, until everything is in the new one and has been compared.
  * The switch is one rename of the settings file. Removing the old folder is another step, which first makes sure that nothing in it is missing.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import { access, copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, statfs, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { run } from "./ffmpeg.ts";
-import { takeLock } from "./lock.ts";
-import { defaultHome, fixedHome, home, REPO, saveSettings, settings, settingsFile } from "./paths.ts";
+import { holdHeavy, shut, takeLock } from "./lock.ts";
+import { defaultHome, fixedHome, home, REPO, saveSettings, settings, settingsFile, versionName } from "./paths.ts";
 import { Project } from "./schema.ts";
 import { writeJson } from "./store.ts";
 
@@ -20,8 +20,14 @@ const RECORD = ".cutroom-move.json";
 const OWN = new Set(["projects", "library", "stated-rules.json"]);
 /** Made again when needed, or only meaningful to running processes. Not moved. */
 const SPARE = ["cache", ".locks"], NOISE = new Set([".DS_Store", ".localized", RECORD]);
-/** size and mtime of the original, its hash, and what the copy looked like when the move was done. */
-type Item = { size: number; mtime: number; hash: string; copy: { size: number; mtime: number; hash: string } };
+/** What tells that a file has not been touched. Some disks keep whole seconds only, so a new inode counts as well. */
+type Look = { size: number; mtime: number; ino?: number | undefined; ctime?: number | undefined };
+const lookOf = (s: { size: number; mtimeMs: number; ino: number; ctimeMs: number }): Look => ({ size: s.size, mtime: s.mtimeMs, ino: s.ino, ctime: s.ctimeMs });
+const alike = (a: Look, b: Look) => a.size === b.size && a.mtime === b.mtime && a.ino === b.ino && a.ctime === b.ctime;
+/** The original, its hash, when it was read, and what the copy looked like when the move was done. */
+type Item = Look & { hash: string; read?: number; copy: { size: number; mtime: number; hash: string } };
+/** Whether a file is still what was read. One that had just been written then may have been written again within the same tick of its disk's clock. */
+const untouched = (i: Item, now: Look) => alike(i, now) && i.read !== undefined && Math.max(i.mtime, i.ctime ?? 0) < i.read - 2500;
 type Record_ = { from: string; state: "copying" | "done"; files: Record<string, Item> };
 export type Progress = { signal?: AbortSignal; report?: (fraction: number, stage: string) => void };
 
@@ -36,7 +42,7 @@ const some = (names: string[]) => `${names.slice(0, 3).join(", ")}${names.length
 
 // ---- What is there
 
-type Found = { files: Map<string, { size: number; mtime: number }>; links: string[]; dirs: string[]; bytes: number };
+type Found = { files: Map<string, Look>; links: string[]; dirs: string[]; bytes: number };
 async function scan(root: string): Promise<Found> {
   const out: Found = { files: new Map(), links: [], dirs: [], bytes: 0 };
   const visit = async (dir: string) => {
@@ -45,7 +51,7 @@ async function scan(root: string): Promise<Found> {
       if (!dir && !OWN.has(e.name) || NOISE.has(e.name)) continue;
       if (e.isDirectory()) { out.dirs.push(rel); await visit(rel); }
       else if (e.isSymbolicLink()) out.links.push(rel);
-      else if (e.isFile()) { const s = await lstat(join(root, rel)).catch(orUndefined); if (s) { out.files.set(rel, { size: s.size, mtime: s.mtimeMs }); out.bytes += s.size; } }
+      else if (e.isFile()) { const s = await lstat(join(root, rel)).catch(orUndefined); if (s) { out.files.set(rel, lookOf(s)); out.bytes += s.size; } }
       else throw new Error(`"${join(root, rel)}" is not an ordinary file, so it cannot be moved. Take it out of the folder first.`);
     }
   };
@@ -119,11 +125,12 @@ export async function checkFolder(input: string): Promise<FolderCheck> {
   if (base === path) {
     const names = (await readdir(path)).filter((n) => !NOISE.has(n)), record = await readRecord(path);
     if (record?.state === "copying") {
-      if (record.from !== now) return no(`A move from ${record.from} to this folder was cut off, so it is not complete. Empty the folder, or choose another.`);
+      if (record.from !== now && !(await within(record.from, now) && await within(now, record.from))) return no(`A move from ${record.from} to this folder was cut off, so it is not complete. Empty the folder, or choose another.`);
       out.kind = "unfinished";
     } else if (names.length) {
       if (!await isCutroomFolder(path)) return no(`This folder has other things in it. Choose an empty or a new one, for example ${join(path, "Cutroom")}.`);
-      if (settings().moved?.from === path) return no("This is the old folder from before the move, so it is out of date. Remove it first, then you can move back to this place.");
+      const last = settings().moved?.from;
+      if (last && await within(path, last) && await within(last, path)) return no("This is the old folder from before the move, so it is out of date. Remove it first, then you can move back to this place.");
       Object.assign(out, { kind: "cutroom", there: await projectsIn(path) });
     }
   }
@@ -150,20 +157,24 @@ const FIXED = "The folder is set by CUTROOM_HOME, in your shell, in your assista
 const busy = () => { throw new Error("Cutroom is rendering, analyzing or drawing something in this folder. Try again when it has finished."); };
 /** Copies one file with its time. On APFS this takes no space or time. */
 async function copyOne(from: string, to: string, mtime: number, signal?: AbortSignal) {
-  const part = `${to}.cutroom-part`;
+  const part = join(dirname(to), `.${randomUUID().slice(0, 13)}${PART}`);
   await mkdir(dirname(to), { recursive: true });
-  await rm(part, { force: true });
   // Node does not clone files on macOS; cp does, and keeps the exact time.
   if (process.platform === "darwin") await run("/bin/cp", ["-c", "-p", from, part], signal ? { signal } : {});
   else { await copyFile(from, part); await utimes(part, mtime / 1000, mtime / 1000); }
-  await rename(part, to);
+  await rename(part, to).catch(async (e: NodeJS.ErrnoException) => {
+    // Locked in the Finder, and the copy with it.
+    if (e.code !== "EPERM" || process.platform !== "darwin") throw e;
+    await run("/usr/bin/chflags", ["nouchg", part]); await rename(part, to);
+  });
 }
+const PART = ".cutroom-part";
 async function pool<T>(items: T[], n: number, work: (x: T) => Promise<void>) {
   const left = [...items];
   await Promise.all(Array.from({ length: Math.min(n, left.length) }, async () => { for (let x; (x = left.shift()) !== undefined;) try { await work(x); } catch (e) { left.length = 0; throw e; } }));
 }
 /** Brings the copy up to date with the original and compares every file it copied. `last`: nobody else writes now, so a file that will not come out the same is an error; before that it is left for the last round. */
-async function mirror(from: string, to: string, had: Record<string, Item>, last: boolean, o: Progress): Promise<Record<string, Item>> {
+async function mirror(from: string, to: string, olds: string[], had: Record<string, Item>, last: boolean, o: Progress): Promise<Record<string, Item>> {
   const found = await scan(from), files: Record<string, Item> = {};
   for (const d of found.dirs) await mkdir(join(to, d), { recursive: true });
   let done = 0;
@@ -171,36 +182,58 @@ async function mirror(from: string, to: string, had: Record<string, Item>, last:
     o.signal?.throwIfAborted();
     const a = join(from, rel), b = join(to, rel);
     for (let i = 0; ; i++) {
-      const before = i ? await lstat(a).then((s) => ({ size: s.size, mtime: s.mtimeMs }), orUndefined) : look;
+      const before = i ? await lstat(a).then(lookOf, orUndefined) : look, read = Date.now();
       // Taken away meanwhile, such as a temporary file.
       if (!before) { await rm(b, { force: true }); break; }
-      const old = had[rel], same = !i && old && old.size === before.size && old.mtime === before.mtime && await lstat(b).then((s) => s.size === before.size, () => false);
-      if (same) { files[rel] = old; break; }
+      const old = had[rel], there = !i && old && old.size === before.size && await lstat(b).then((s) => s.size === before.size, () => false);
+      if (there && untouched(old, before)) { files[rel] = old; break; }
+      // Too fresh to tell by its times: reading it is quicker than another copy.
+      if (there && await hashOf(a, o.signal).catch(orUndefined) === old.hash && await lstat(a).then((s) => alike(lookOf(s), before), () => false)) { files[rel] = { ...old, ...before, read }; break; }
       try { await copyOne(a, b, before.mtime, o.signal); } catch (e) { if (!await lstat(a).catch(orUndefined)) continue; throw e; }
       const [x, y] = [await hashOf(a, o.signal).catch(orUndefined), await hashOf(b, o.signal)], s = await lstat(b), now = await lstat(a).catch(orUndefined);
-      if (x === y && now?.size === before.size && now.mtimeMs === before.mtime) { files[rel] = { ...before, hash: y, copy: { size: s.size, mtime: s.mtimeMs, hash: y } }; break; }
+      if (x === y && now && alike(lookOf(now), before)) { files[rel] = { ...before, hash: y, read, copy: { size: s.size, mtime: s.mtimeMs, hash: y } }; break; }
       if (i === 4 && !last) break;
       if (i === 4) throw new Error(`"${rel}" ${x === y ? "keeps changing" : "could not be copied correctly"}. Nothing was switched; your files are where they were.`);
     }
     done += look.size;
     o.report?.(found.bytes ? done / found.bytes : 1, `Copying and comparing ${plural(found.files.size, "file")}`);
   });
-  for (const rel of found.links) {
-    const target = resolve(dirname(join(from, rel)), await readlink(join(from, rel))), r = relative(from, target), inside = r === "" || !r.startsWith("..") && !isAbsolute(r);
-    await rm(join(to, rel), { force: true }); await mkdir(dirname(join(to, rel)), { recursive: true });
-    await symlink(inside ? join(to, r) : target, join(to, rel));
-  }
+  for (const rel of found.links) await linkOver(from, to, rel, olds);
   for (const rel of Object.keys(had)) if (!files[rel]) await rm(join(to, rel), { force: true });
+  // On a disk that takes "Take.mov" and "take.mov" for one name, the second would have replaced the first.
+  const by = new Map<number, string>();
+  for (const rel of Object.keys(files)) { const { ino } = await lstat(join(to, rel)), twin = by.get(ino); if (twin) throw new Error(`"${twin}" and "${rel}" have the same name on that disk, because it does not tell capital letters apart. Rename one of them first. Nothing was switched; your files are where they were.`); by.set(ino, rel); }
   return files;
 }
+/** A link, pointed at the new folder when what it points to has moved along. */
+async function linkOver(from: string, to: string, rel: string, olds: string[]) {
+  const target = resolve(dirname(join(from, rel)), await readlink(join(from, rel)));
+  await rm(join(to, rel), { force: true }); await mkdir(dirname(join(to, rel)), { recursive: true });
+  await symlink(forward(target, olds, to) ?? target, join(to, rel));
+}
+/** Where a path into the old folder is now. Undefined for a place outside it, and for things in it that are not Cutroom's: they stay. */
+function forward(path: string, olds: string[], to: string): string | undefined {
+  const old = olds.find((d) => path === d || path.startsWith(d + sep)), rest = old === undefined ? undefined : path.slice(old.length + 1);
+  return rest === undefined || rest && !OWN.has(rest.split(sep)[0]!) && !SPARE.includes(rest.split(sep)[0]!) ? undefined : rest ? join(to, rest) : to;
+}
 /** Every spelling under which files may name the old folder. */
-const spellings = async (dir: string) => [...new Set([dir, await realpath(dir).catch(() => dir)])];
+async function spellings(dir: string): Promise<string[]> {
+  const out = new Set([dir, await realpath(dir).catch(() => dir)]), it = await stat(dir).catch(orUndefined), seen = new Map<string, boolean>();
+  if (!it) return [...out];
+  const same = async (p: string) => { if (!seen.has(p)) seen.set(p, await stat(p).then((s) => s.dev === it.dev && s.ino === it.ino, () => false)); return seen.get(p)!; };
+  // Projects may name it with other capitals, or through a link that was used once.
+  for (const n of await readdir(join(dir, "projects")).catch(() => [] as string[])) {
+    const media = await readFile(join(dir, "projects", n, "project.json"), "utf8").then((s) => Project.parse(JSON.parse(s)).media).catch(() => []);
+    for (const m of media) for (let p = dirname(m.path); isAbsolute(p) && p !== dirname(p); p = dirname(p)) if (await same(p)) out.add(p);
+  }
+  return [...out];
+}
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 /** Full paths into the old folder, inside the projects of the new one. Returns the files that were changed. */
 async function repoint(to: string, olds: string[], files: Iterable<string>): Promise<string[]> {
-  const changed: string[] = [], moved = (s: string) => { const old = olds.find((d) => s === d || s.startsWith(d + sep)); return old === undefined ? s : to + s.slice(old.length); };
+  const changed: string[] = [], moved = (s: string) => forward(s, olds, to) ?? s;
   const walk = (v: unknown): unknown => typeof v === "string" ? moved(v) : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
-  const links = olds.map((d) => [xml(`${pathToFileURL(d).href}/`), xml(`${pathToFileURL(to).href}/`)] as const);
+  const links = olds.flatMap((d) => ["projects", "library"].map((k) => [xml(`${pathToFileURL(join(d, k)).href}/`), xml(`${pathToFileURL(join(to, k)).href}/`)] as const));
   for (const rel of files) {
     if (!rel.startsWith(`projects${sep}`)) continue;
     const file = join(to, rel);
@@ -246,25 +279,29 @@ async function proof(from: string, to: string, olds: string[]) {
     if (!b || b.media.length !== a.media.length || b.outputs.length !== a.outputs.length) throw new Error(`The project "${name}" could not be read in the new folder. Nothing was switched; your files are where they were.`);
     for (const [i, m] of a.media.entries()) {
       const copy = b.media[i]!;
-      if (olds.some((d) => m.path.startsWith(d + sep)) && (copy.path === m.path || await lstat(m.path).catch(orUndefined) && !await lstat(copy.path).catch(orUndefined))) throw new Error(`"${m.name}" of the project "${name}" is not in the new folder. Nothing was switched; your files are where they were.`);
+      if (forward(m.path, olds, to) && (copy.path === m.path || await lstat(m.path).catch(orUndefined) && !await lstat(copy.path).catch(orUndefined))) throw new Error(`"${m.name}" of the project "${name}" is not in the new folder. Nothing was switched; your files are where they were.`);
     }
+    for (const x of b.outputs) for (const v of x.versions) { const file = join("projects", name, "outputs", x.id, `${versionName(v.n)}.json`); if (!await lstat(join(to, file)).catch(orUndefined) && await lstat(join(from, file)).catch(orUndefined)) throw new Error(`Version ${v.n} of "${x.title}" is not in the new folder. Nothing was switched; your files are where they were.`); }
   }
-}
-/** Holds every lock that Cutroom processes use for short writes, in the order in which they are nested. */
-async function lockAll(dir: string): Promise<() => void> {
-  const rank = (n: string) => n.startsWith("output_") ? 0 : n.startsWith("project_") ? 2 : n === "projects" ? 3 : 1, held: (() => void)[] = [], deadline = Date.now() + 15_000;
-  const names = [...new Set([...(await readdir(join(dir, ".locks")).catch(() => [] as string[])).filter((n) => n.endsWith(".db")).map((n) => n.slice(0, -3)), "projects"])].filter((n) => n !== "heavy" && n !== "studio").sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1));
-  const free = () => held.splice(0).forEach((f) => f());
-  try { for (const n of names) held.push(await takeLock(n, { pollMs: 15, onWait: () => { if (Date.now() > deadline) throw new Error("Another Cutroom process keeps changing a project. Nothing was switched. Try again shortly."); } })); } catch (e) { free(); throw e; }
-  return free;
 }
 const remember = (list: string[] | undefined, now: string, next: string) => [now, ...(list ?? [])].filter((p, i, all) => p !== next && all.indexOf(p) === i).slice(0, 5);
 const choose = (from: string, to: string, moved: boolean) => saveSettings(({ moved: before, home: _, ...s }) => ({ ...s, ...(to !== defaultHome() && { home: to }), earlier: remember(s.earlier, from, to), ...(moved ? { moved: { from, to, at: new Date().toISOString() } } : before && before.to === to ? { moved: before } : {}) }));
+/** A move that was cut off may have brought things that are gone from the folder in use since. They must not come back, but nothing unknown is deleted. */
+async function setAside(to: string, files: Record<string, Item>, links: string[]) {
+  const found = await scan(to), aside = join(to, `set aside ${new Date().toISOString().slice(0, 19).replace(/:/g, ".")}`);
+  for (const rel of [...found.files.keys(), ...found.links]) {
+    if (files[rel] || links.includes(rel)) continue;
+    if (rel.endsWith(PART)) { await rm(join(to, rel), { force: true }); continue; }
+    await mkdir(dirname(join(aside, rel)), { recursive: true }); await rename(join(to, rel), join(aside, rel));
+  }
+  const dirs = new Set((await scan(home())).dirs);
+  for (const d of found.dirs.reverse()) if (!dirs.has(d)) await rmdir(join(to, d)).catch(() => {});
+}
 /** Takes away what a move that did not finish has put into the new folder, and nothing else. */
 async function undo(to: string, existed: boolean) {
   const found = await scan(to).catch(() => undefined), record = await readRecord(to);
   if (!found || record?.state !== "copying") return;
-  const from = await scan(record.from).catch(() => undefined), ours = (rel: string) => from?.files.has(rel) || rel in record.files || rel.endsWith(".cutroom-part");
+  const from = await scan(record.from).catch(() => undefined), ours = (rel: string) => from?.files.has(rel) || rel in record.files || rel.endsWith(PART);
   for (const rel of found.files.keys()) if (ours(rel)) await rm(join(to, rel), { force: true });
   for (const rel of found.links) if (from?.links.includes(rel)) await rm(join(to, rel), { force: true });
   await rm(join(to, RECORD), { force: true });
@@ -274,7 +311,8 @@ async function undo(to: string, existed: boolean) {
 export type MoveMode = /** Take everything along. */ "move" | /** Begin with an empty folder, or use another Cutroom folder; the old one is left alone. */ "switch";
 /** Changes the Cutroom folder. `agreed`: the user has seen the warnings of checkFolder. When it fails or is stopped, the old folder is still the one in use. */
 export async function changeFolder(input: string, mode: MoveMode, o: Progress & { agreed?: boolean } = {}): Promise<{ from: string; to: string; files: number; bytes: number }> {
-  const check = await checkFolder(input), { path: to } = check, from = home();
+  const check = await checkFolder(input), from = home();
+  let { path: to } = check;
   if (check.problem) throw new Error(check.problem);
   if (check.warnings.length && !o.agreed) throw new Error(check.warnings.join(" "));
   if (mode === "move" && check.kind === "cutroom") throw new Error("There is a Cutroom folder already, and two are not mixed. Use that one as it is, or choose an empty place.");
@@ -283,17 +321,25 @@ export async function changeFolder(input: string, mode: MoveMode, o: Progress & 
   const patience = Date.now() + 3000;
   const heavy = await lstat(from).catch(orUndefined) ? await takeLock("heavy", { pollMs: 50, onWait: () => { if (Date.now() > patience) busy(); } }) : () => {};
   try {
-    if (mode === "switch") { await mkdir(join(to, "projects"), { recursive: true }); await mkdir(join(to, ".locks"), { recursive: true }); choose(from, to, false); return { from, to, files: 0, bytes: 0 }; }
-    const existed = !!await lstat(to).catch(orUndefined), olds = await spellings(from), save = (r: Record_) => writeJson(join(to, RECORD), r);
+    // Another window may have moved everything while this one waited.
+    if (home() !== from) throw new Error("The Cutroom folder has just been changed somewhere else. Look at where it is now, and try again.");
+    const again = await checkFolder(to);
+    if (again.problem || again.kind !== check.kind) throw new Error(again.problem ?? "That folder has just changed. Look at it again.");
+    const existed = !!await lstat(to).catch(orUndefined);
     await mkdir(to, { recursive: true });
+    // As the disk itself spells it: projects hold full paths, and one place must not have two names.
+    to = await realpath(to);
+    if (mode === "switch") { await mkdir(join(to, "projects"), { recursive: true }); await mkdir(join(to, ".locks"), { recursive: true }); choose(from, to, false); return { from, to, files: 0, bytes: 0 }; }
+    const olds = await spellings(from), save = (r: Record_) => writeJson(join(to, RECORD), r);
     await save({ from, state: "copying", files: {} });
     try {
-      let files = await mirror(from, to, {}, false, { ...(o.signal && { signal: o.signal }), report: (f, s) => o.report?.(f * 0.94, s) });
+      let files = await mirror(from, to, olds, {}, false, { ...(o.signal && { signal: o.signal }), report: (f, s) => o.report?.(f * 0.94, s) });
       // Now nobody else writes for a moment, and what has changed since is copied again.
       o.report?.(0.95, "Checking the last changes");
-      const release = await lockAll(from);
+      const until = Date.now() + 15_000, release = await shut(from, { pollMs: 15, onWait: () => { if (Date.now() > until) throw new Error("Another Cutroom process keeps changing a project. Nothing was switched. Try again shortly."); } });
       try {
-        files = await mirror(from, to, files, true, o.signal ? { signal: o.signal } : {});
+        files = await mirror(from, to, olds, files, true, o.signal ? { signal: o.signal } : {});
+        if (check.kind === "unfinished") await setAside(to, files, (await scan(from)).links);
         o.report?.(0.97, "Changing the paths inside the projects");
         for (const rel of new Set([...await repoint(to, olds, Object.keys(files)), ...await restamp(from, to, olds, files)])) { const f = join(to, rel), s = await lstat(f), item = files[rel]; if (item) item.copy = { size: s.size, mtime: s.mtimeMs, hash: await hashOf(f) }; }
         await proof(from, to, olds);
@@ -350,15 +396,15 @@ export async function removeOldFolder(o: Progress = {}): Promise<OldFolder> {
   const record = await readRecord(to);
   if (record?.from !== from) keep("The list of what was moved is missing, so it cannot be compared.");
   // Work that began before the move may still be going on in the old folder.
-  const dir = join(from, ".locks");
-  const { DatabaseSync } = await import("node:sqlite");
-  await mkdir(dir, { recursive: true });
-  const lock = new DatabaseSync(join(dir, "heavy.db"), { timeout: 0 });
+  const patience = Date.now() + 5000, busyThere = () => { if (Date.now() > patience) keep("Another Cutroom process is still working in it. Try again when it has finished."); };
+  const locks: (() => void)[] = [], aside = join(from, ".cutroom-removing");
   try {
-    try { lock.exec("BEGIN EXCLUSIVE"); } catch { keep("Another Cutroom process is still working in it. Try again when it has finished."); }
+    locks.push(await holdHeavy(from, { pollMs: 50, onWait: busyThere })); locks.push(await shut(from, { pollMs: 15, onWait: busyThere }));
+    // An earlier removal was cut off: what is left takes its place again and is compared like everything else.
+    for (const n of await readdir(aside).catch(() => [] as string[])) if (!await lstat(join(from, n)).catch(orUndefined)) await rename(join(aside, n), join(from, n)); else keep(`Something new is in the way of what an earlier removal left in ${aside}.`);
     const found = await scan(from), olds = await spellings(from), files = record!.files;
     const changed: string[] = [], late: string[] = [], lost: string[] = [];
-    for (const [rel, s] of found.files) { const f = files[rel]; if (!f) late.push(rel); else if (f.size !== s.size || f.mtime !== s.mtime) changed.push(rel); }
+    for (const [rel, s] of found.files) { const f = files[rel]; if (!f) late.push(rel); else if (!untouched(f, s) && (f.size !== s.size || await hashOf(join(from, rel), o.signal) !== f.hash)) changed.push(rel); }
     if (changed.length) keep(`${plural(changed.length, "file")} in it changed after the move: ${some(changed)}. Another program still uses it, perhaps with CUTROOM_HOME set.`);
     // Finished after the move by a process that had begun before it.
     for (const rel of late) {
@@ -368,7 +414,9 @@ export async function removeOldFolder(o: Progress = {}): Promise<OldFolder> {
       await copyOne(a, b, s.mtimeMs, o.signal);
       if (await hashOf(a) !== await hashOf(b)) keep(`"${rel}" could not be copied to the new folder.`);
     }
+    for (const rel of found.links) if (!await lstat(join(to, rel)).catch(orUndefined)) await linkOver(from, to, rel, olds);
     const now = await scan(to);
+    for (const rel of now.links) { const at = resolve(dirname(join(to, rel)), await readlink(join(to, rel))), next = forward(at, olds, to); if (next) { await rm(join(to, rel), { force: true }); await symlink(next, join(to, rel)); } }
     await repoint(to, olds, now.files.keys());
     let done = 0;
     await pool([...found.files.keys()], 4, async (rel) => {
@@ -381,13 +429,28 @@ export async function removeOldFolder(o: Progress = {}): Promise<OldFolder> {
     if (lost.length) keep(`${plural(lost.length, "file")} of it ${lost.length === 1 ? "is" : "are"} no longer in the new folder: ${some(lost)}. If you deleted them yourself, delete the old folder by hand.`);
     o.signal?.throwIfAborted();
     o.report?.(0.97, "Removing the old folder");
-    for (const n of [...OWN, ...SPARE]) await rm(join(from, n), { recursive: true, force: true, maxRetries: 3 });
-    for (const n of NOISE) await rm(join(from, n), { force: true });
+    // Out of everyone's reach first, and then one more look: comparing took a while, and not every program asks for the locks.
+    await mkdir(aside, { recursive: true });
+    const taken: string[] = [];
+    for (const n of OWN) if (await lstat(join(from, n)).catch(orUndefined)) { await rename(join(from, n), join(aside, n)); taken.push(n); }
+    const then = await scan(aside), differs = [...new Set([...then.files.keys(), ...found.files.keys()])].filter((rel) => { const x = then.files.get(rel), y = found.files.get(rel); return !x || !y || !alike(x, y); });
+    if (differs.length || then.links.length !== found.links.length) {
+      for (const n of taken) if (!await lstat(join(from, n)).catch(orUndefined)) await rename(join(aside, n), join(from, n)); else keep(`Another program wrote to it just now. Part of it is in ${aside}.`);
+      await rmdir(aside).catch(() => {});
+      keep(`Another program wrote to it just now: ${some(differs)}.`);
+    }
+    try {
+// Unlocked first, or a file locked in the Finder stops everything halfway.
+      const clear = async (dir: string) => { if (process.platform === "darwin") await run("/usr/bin/find", ["-P", dir, "!", "-type", "l", "-flags", "+uchg", "-exec", "/usr/bin/chflags", "nouchg", "{}", "+"]).catch(() => {}); await rm(dir, { recursive: true, force: true }); };
+      await clear(aside);
+      for (const n of SPARE) await clear(join(from, n));
+      for (const n of NOISE) await rm(join(from, n), { force: true });
+    } catch (e) { throw new Error(`Everything is in the new folder, but the old one could not be removed completely (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}). Delete the rest by hand: ${from}`); }
     // Only when it is empty: things that are not Cutroom's stay.
     await rmdir(await realpath(from)).then(() => rm(from, { force: true }), () => {});
     await keepOldFolder();
     return { path: from, files: found.files.size, bytes: found.bytes };
-  } finally { lock.close(); }
+  } finally { for (const f of locks.reverse()) f(); }
 }
 /** For lists: the home folder as ~. */
 export const short = (path: string) => { const h = homedir(); return path === h ? "~" : path.startsWith(h + sep) ? `~${path.slice(h.length)}` : path; };

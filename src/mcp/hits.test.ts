@@ -111,6 +111,11 @@ test("the user's marks are kept by footage, shown in every version, and used by 
   const [mark] = await hitMarks(id, outputId, 1, { add: 0.81, strong: true });
   assert.ok(Math.abs(mark!.at - 5) < 1e-3 && mark!.strong && mark!.clip === "c1" && Math.abs(mark!.t - 0.8) < 1e-3, JSON.stringify(mark));
   assert.equal((await hitMarks(id, outputId, 1, { add: 0.84 })).length, 1); await hitMarks(id, outputId, 1, { add: 0.8 });
+  // Moving a mark leaves its neighbour alone, and a deleted name never comes back.
+  const near = (await hitMarks(id, outputId, 1, { add: 0.8 + 2 / 30 })).find((m) => m.id !== mark!.id)!, moved = await hitMarks(id, outputId, 1, { move: near.id, to: 0.8 + 1 / 30 });
+  assert.equal(moved.length, 2); assert.equal(moved.find((m) => m.id === mark!.id)!.at, mark!.at);
+  await hitMarks(id, outputId, 1, { remove: near.id }); await assert.rejects(hitMarks(id, outputId, 1, { move: near.id, to: 1 }), /no longer exists/);
+  const fresh = (await hitMarks(id, outputId, 1, { add: 1.5 })).find((m) => m.id !== mark!.id)!; assert.notEqual(fresh.id, near.id); await hitMarks(id, outputId, 1, { remove: fresh.id });
   const { t, notes } = await edit(id, made, [{ op: "beat" }]);
   assert.match(notes, /Hits on the music/); assert.equal(t.main[0]!.hits![0]!.user, true);
   const [again] = await hitMarks(id, outputId, 1, { remove: mark!.id }); assert.equal(again, undefined); assert.deepEqual(await userHits(id), []);

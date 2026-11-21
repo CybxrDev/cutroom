@@ -51,7 +51,10 @@ export async function preview(request: PreviewRequest): Promise<{ file: string }
   return { state: now.has(key) ? "drawing" : blocked ? "busy" : "waiting" };
 }
 /** For moving the folder: ends what is being drawn and starts nothing until it is called with false. */
-export async function pausePreviews(on: boolean) { paused = on; if (on) { wanted.clear(); await working; } }
+export async function pausePreviews(on: boolean) { paused = on; if (on) { wanted.clear(); drawing?.abort(new Error("Stopped for a move of the folder.")); await working; } }
+/** A picture or clip that takes longer than this keeps renders waiting. */
+const PATIENCE = 45_000;
+let drawing: AbortController | undefined;
 
 async function work() {
   for (;;) {
@@ -67,7 +70,7 @@ async function work() {
     try {
       try { await draw(batch); } catch (e) {
         // One broken scene must not take the others with it.
-        for (const i of batch) if (batch.length === 1) broken.set(i.key, message(e)); else await draw([i]).catch((x) => broken.set(i.key, message(x)));
+        if (!paused) for (const i of batch) if (batch.length === 1) broken.set(i.key, message(e)); else await draw([i]).catch((x) => broken.set(i.key, message(x)));
       }
     } finally { release(); now = new Set(); for (const i of batch) wanted.delete(i.key); }
   }
@@ -75,6 +78,10 @@ async function work() {
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 300);
 
 async function draw(items: Item[]) {
+  const stop = drawing = new AbortController(), timer = setTimeout(() => stop.abort(new Error("It takes too long to draw a preview.")), PATIENCE);
+  try { await drawAll(items, stop.signal); } catch (e) { throw stop.signal.aborted ? stop.signal.reason : e; } finally { clearTimeout(timer); drawing = undefined; }
+}
+async function drawAll(items: Item[], signal: AbortSignal) {
   const dir = await mkdtemp(join(tmpdir(), "cutroom-library-"));
   try {
     const requests: CaptureRequest[] = [], places: { item: Item; on?: number; at: number; frames: number }[] = [];
@@ -93,7 +100,7 @@ async function draw(items: Item[]) {
       // Tilted and blurred layers take the processor half a second a frame; as a loop they go to the graphics chip.
       requests.push({ scene, style, input: sceneInput(style, format, props, scene.duration, { face: null, captions: null, ...(whole && { whole: true }) }), images, imageKey, scale: SCALE, from, to, ...(scene.tags.includes("3d") && { loop: true }) });
     }
-    const { captured } = await captureAll(requests, join(dir, "frames"));
+    const { captured } = await captureAll(requests, join(dir, "frames"), { signal });
     await mkdir(folder(), { recursive: true });
     for (const p of places) await put(p.item, captured[p.at]!, p.on === undefined ? undefined : captured[p.on]!, p.frames, dir);
     // Loops are kept with the backdrops, where these are of no use to a render.

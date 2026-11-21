@@ -29,7 +29,8 @@ export function settings(): Settings {
   const bad = () => new Error(`Cutroom's settings file is damaged: ${file}. It says where your projects are. Correct it, or delete it to go back to ${defaultHome()}.`);
   let s: Settings;
   try { s = JSON.parse(readFileSync(file, "utf8")) as Settings; } catch { throw bad(); }
-  if (!s || typeof s !== "object" || s.home !== undefined && !(typeof s.home === "string" && isAbsolute(s.home))) throw bad();
+  const text = (x: unknown) => typeof x === "string";
+  if (!s || typeof s !== "object" || Array.isArray(s) || s.earlier !== undefined && !(Array.isArray(s.earlier) && s.earlier.every(text)) || s.moved !== undefined && !(s.moved && text(s.moved.from) && text(s.moved.to)) || s.home !== undefined && !(typeof s.home === "string" && isAbsolute(s.home))) throw bad();
   read = { key, settings: s };
   return s;
 }
