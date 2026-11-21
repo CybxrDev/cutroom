@@ -12,17 +12,20 @@ import { outputWords, resolveAnchor } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
 import { captureAll } from "../render/capture.ts";
 import type { CaptureRequest } from "../render/capture.ts";
+import type { SceneSound } from "../render/sfx.ts";
 import type { Source } from "../render/probe.ts";
 import { clipView, faceBox, rational } from "../render/video.ts";
 import type { Layer, VideoContext } from "../render/video.ts";
-import { captionBand, captionPages, loadFormat, loadScene, loadStyle, resolveProps, sceneFiles, sceneFormat, sceneInput, speechDuring } from "../scenes/index.ts";
+import { captionBand, captionPages, loadFormat, loadScene, loadStyle, resolveProps, sceneFiles, sceneFormat, sceneInput, soundLevel, speechDuring } from "../scenes/index.ts";
 import type { Scene, Surroundings } from "../scenes/index.ts";
 
 /** One picture with transparency, in output frames. order: what lies above has the higher number. */
 export type Drawn = { name: string; kind: "graphic" | "captions"; file: string; startFrame: number; endFrame: number; order: number };
 /** Pieces of 90 frames, as in the renderer, so that a finished render has already drawn them all. */
 const CHUNK = 90, CAPTIONS = 10_000;
-type Placed = { id: string; scene: Scene; given: Record<string, unknown>; startFrame: number; endFrame: number; layer: number; clip?: number; whole?: boolean; field?: boolean };
+/** What a graphic wants to be heard, from its first frame on. */
+export type Heard = { id: string; scene: string; startFrame: number; sounds: SceneSound[]; volume: number };
+type Placed = { heard?: number; id: string; scene: Scene; given: Record<string, unknown>; startFrame: number; endFrame: number; layer: number; clip?: number; whole?: boolean; field?: boolean };
 
 /** Finds faces in the parts of the footage that the edit uses. */
 export async function facesIn(projectId: string, t: Timeline, sources: Map<string, Source>, find: typeof faceTrack, signal?: AbortSignal): Promise<Map<string, FaceTrack>> {
@@ -48,7 +51,7 @@ export async function facesIn(projectId: string, t: Timeline, sources: Map<strin
  * Every graphic, and the captions of every main clip, as a ProRes 4444 file with transparency. This follows `prepare` in render.ts, which
  * is not exported; the test compares its pictures with a normal render.
  */
-export async function drawLayers(projectId: string, t: Timeline, x: { spans: Span[]; transcripts: Map<string, Transcript>; sources: Map<string, Source>; faces: Map<string, FaceTrack>; dir: string; signal?: AbortSignal | undefined; onProgress?: (f: number) => void }): Promise<{ drawn: Drawn[]; warnings: string[] }> {
+export async function drawLayers(projectId: string, t: Timeline, x: { spans: Span[]; transcripts: Map<string, Transcript>; sources: Map<string, Source>; faces: Map<string, FaceTrack>; dir: string; signal?: AbortSignal | undefined; onProgress?: (f: number) => void }): Promise<{ drawn: Drawn[]; heard: Heard[]; warnings: string[] }> {
   const { format } = t, { spans, transcripts, sources, faces } = x, total = spans.at(-1)!.endFrame, warnings: string[] = [], project = await getProject(projectId);
   const style = await loadStyle(t.style), info = format.id ? await loadFormat(format.id).catch(() => undefined) : undefined, size = sceneFormat(format, info), stop = x.signal ? { signal: x.signal } : {};
   const scenes: Placed[] = [], covers: { startFrame: number; endFrame: number; layer?: number }[] = [], hidden: [number, number][] = [], pages: [number, number][] = [], under: Layer[] = [];
@@ -60,7 +63,7 @@ export async function drawLayers(projectId: string, t: Timeline, x: { spans: Spa
     if (o.layer <= 0) endFrame = spans.find((s) => Math.abs(s.endFrame - endFrame) === 1)?.endFrame ?? endFrame;
     const scene = await loadScene(o.scene);
     if (scene.captions === "hide") hidden.push([startFrame, endFrame]);
-    scenes.push({ id: o.id, scene, given: o.props, startFrame, endFrame, layer: o.layer });
+    scenes.push({ id: o.id, scene, given: o.props, startFrame, endFrame, layer: o.layer, heard: soundLevel(scene, style, o.volume) });
     if (scene.stage && o.props.set !== "none") covers.push({ startFrame, endFrame });
   }
   const graphics = [...scenes];
@@ -168,5 +171,6 @@ export async function drawLayers(projectId: string, t: Timeline, x: { spans: Spa
     let next = 0, done = 0;
     await Promise.all([0, 1].map(async () => { for (let j; (j = jobs[next++]);) { x.signal?.throwIfAborted(); await j(); x.onProgress?.(0.6 + 0.4 * ++done / jobs.length); } }));
   } finally { await Promise.all(lists.map((f) => rm(f, { force: true }))); }
-  return { drawn, warnings };
+  const heard = graphics.flatMap((g): Heard[] => { const sounds = captured[parts.get(g)![0]!]!.sounds; return g.heard && sounds ? [{ id: g.id, scene: g.scene.id, startFrame: g.startFrame, sounds, volume: g.heard }] : []; });
+  return { drawn, heard, warnings };
 }

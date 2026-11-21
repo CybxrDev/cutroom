@@ -108,7 +108,9 @@ const overlayBase = {
   behind: z.boolean().optional(),
 };
 export const Overlay = z.discriminatedUnion("type", [
-  z.object({ ...overlayBase, type: z.literal("scene"), scene: id, props: z.record(z.string(), z.unknown()).default({}) }),
+  z.object({ ...overlayBase, type: z.literal("scene"), scene: id, props: z.record(z.string(), z.unknown()).default({}),
+    /** Of the sounds the scene makes by itself. Without it the style decides. */
+    volume: z.number().min(0).max(4).optional() }),
   z.object({
     ...overlayBase, type: z.literal("media"), mediaId: id, in: seconds.default(0),
     /** Omit rect to cover the full frame. */

@@ -2,6 +2,7 @@
   "description": "Progress marker: a word and a number that rolls over to its new value, a segmented track that fills by one, and an optional note. Use it at the start of each day or stage of a devlog, challenge or build, always with the same total so viewers feel the progress. Also works as Step 2 of 5 or Level 7.",
   "tags": ["progress", "timeline", "devlog", "counter"],
   "duration": 3,
+  "sounds": "accent",
   "props": {
     "unit": { "type": "text", "default": "Day", "description": "Day, Week, Step, Level, Attempt" },
     "value": { "type": "number", "default": 12 },

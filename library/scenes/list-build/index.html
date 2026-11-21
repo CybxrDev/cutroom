@@ -25,6 +25,7 @@
       const items = props.items.slice(0, 7), step = Math.min(1.2, duration * .6 / Math.max(1, items.length));
       rows = items.map((item, i) => {
         const at = Number.isFinite(props.times[i]) ? Math.max(0, props.times[i]) : .25 + i * step;
+        cutroom.sound("pop", at + .03, { volume: .17 });
         const row = document.createElement("div"), text = document.createElement("div");
         row.className = "item"; text.className = "text"; text.textContent = String(item);
         row.style.setProperty("--at", `${at}s`);

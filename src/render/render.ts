@@ -11,10 +11,11 @@ import { Timeline as TimelineSchema } from "../core/schema.ts";
 import { getMedia, getProject, getTranscript } from "../core/store.ts";
 import { clipSpans, outputWords, resolveAnchor } from "../core/time.ts";
 import type { Span } from "../core/time.ts";
-import { captionBand, captionPages, hashOf, loadFormat, loadScene, loadStyle, resolveProps, sceneFiles, sceneFormat, sceneInput, speechDuring } from "../scenes/index.ts";
+import { captionBand, captionPages, hashOf, loadFormat, loadScene, loadStyle, resolveProps, sceneFiles, sceneFormat, sceneInput, soundLevel, speechDuring } from "../scenes/index.ts";
 import type { Scene, Surroundings } from "../scenes/index.ts";
 import { checkCovered } from "../repair/index.ts";
 import { renderAudio } from "./audio.ts";
+import type { SceneTrack } from "./audio.ts";
 import { WARNINGS, backdropCache, captureAll, startsWith } from "./capture.ts";
 import type { CaptureRequest } from "./capture.ts";
 import { prepareFixes, tablesDir } from "./fixes.ts";
@@ -70,11 +71,11 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
     else if (split && view) short(sources.get(clip.secondary?.mediaId ?? clip.mediaId)!, (clip.secondary?.in ?? clip.in) + length, "The last frame of the second picture is held.");
   }
 
-  const layers: Layer[] = [], requests: CaptureRequest[] = [], pending: { layer: number; startFrame: number; request: number; whole: boolean; field: boolean; behind: boolean; begins: number; ends: number }[] = [];
+  const layers: Layer[] = [], requests: CaptureRequest[] = [], pending: { layer: number; startFrame: number; request: number; whole: boolean; field: boolean; behind: boolean; begins: number; ends: number; heard: number }[] = [], heard: SceneTrack[] = [];
   const hidden: [number, number][] = [];
-  type Placed = { scene: Scene; given: Record<string, unknown>; startFrame: number; endFrame: number; layer: number; behind?: boolean | undefined; whole?: boolean; field?: boolean };
+  type Placed = { scene: Scene; given: Record<string, unknown>; startFrame: number; endFrame: number; layer: number; behind?: boolean | undefined; whole?: boolean; field?: boolean; /** Volume of its sounds. */ heard?: number };
   const scenes: Placed[] = [], pages: [number, number][] = [];
-  const addScene = async ({ scene, given, startFrame, endFrame, layer, behind = false, whole = false, field = false }: Placed, around?: Surroundings) => {
+  const addScene = async ({ scene, given, startFrame, endFrame, layer, behind = false, whole = false, field = false, heard = 0 }: Placed, around?: Surroundings) => {
     const props = resolveProps(scene, hideInProps(given, scene.props, timeline.audio.hidden)), { images, key: imageKey } = await sceneFiles(scene, props, (id) => getMedia(project, id));
     const length = endFrame - startFrame, inputFor = sceneInput(style, sceneSize, props, Math.round(length / format.fps * 1000) / 1000, around);
     for (let from = 0; from < length; from += CHUNK_FRAMES) {
@@ -83,7 +84,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
       const leaving = o.only !== undefined && b === length && layer <= PICTURE_LAYER && o.only >= endFrame && near.some((s) => s.startFrame === endFrame && s.clip.transitionIn);
       if (!shown(startFrame + a, startFrame + b) && !leaving) continue;
       if (o.only !== undefined) { a = leaving ? length - 1 : o.only - startFrame; b = a + 1; }
-      pending.push({ layer, startFrame: startFrame + a, request: requests.length, whole, field, behind, begins: startFrame, ends: endFrame });
+      pending.push({ layer, startFrame: startFrame + a, request: requests.length, whole, field, behind, begins: startFrame, ends: endFrame, heard: from ? 0 : heard });
       requests.push({ scene, style, input: inputFor, images, imageKey, scale, from: a, to: b });
     }
   };
@@ -101,7 +102,7 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
     } else {
       const scene = await loadScene(x.scene);
       if (scene.captions === "hide") hidden.push([startFrame, endFrame]);
-      scenes.push({ scene, given: x.props, startFrame, endFrame, layer: x.layer, behind: x.behind });
+      scenes.push({ scene, given: x.props, startFrame, endFrame, layer: x.layer, behind: x.behind, heard: soundLevel(scene, style, x.volume) });
     }
   }
   if (timeline.captions.enabled && transcripts.size) {
@@ -199,10 +200,10 @@ async function prepare(projectId: string, input: Timeline, o: RenderOptions & { 
       if (some) context.backdrop = { dir: first.dir, x: first.x, y: first.y, w: first.w, h: first.h, files: files.map((f) => f ?? some) };
       for (const x of loop) warnings.push(...captured[x.request]!.warnings.map((w) => `The backdrop "${style.backdrop.scene}" ${WARNINGS[w]}.`));
     }
-    for (const p of pending) { const c = captured[p.request]!, r = requests[p.request]!; warnings.push(...c.warnings.map((w) => `Scene "${r.scene.id}" ${WARNINGS[w]}.`)); if (c.runs.some((x) => x.file)) layers.push({ kind: "scene", captured: c, layer: p.layer, startFrame: p.startFrame, endFrame: p.startFrame + r.to - r.from, whole: p.whole, field: p.field, ...(p.behind && { behind: true }), begins: p.begins, ends: p.ends }); }
+    for (const p of pending) { const c = captured[p.request]!, r = requests[p.request]!; if (p.heard && c.sounds) heard.push({ at: p.startFrame / format.fps, sounds: c.sounds, volume: p.heard }); warnings.push(...c.warnings.map((w) => `Scene "${r.scene.id}" ${WARNINGS[w]}.`)); if (c.runs.some((x) => x.file)) layers.push({ kind: "scene", captured: c, layer: p.layer, startFrame: p.startFrame, endFrame: p.startFrame + r.to - r.from, whole: p.whole, field: p.field, ...(p.behind && { behind: true }), begins: p.begins, ends: p.ends }); }
     layers.sort((a, b) => a.layer - b.layer);
   };
-  return { cwd: fixes && [...fixes.values()].some((f) => f.table) ? { cwd: tablesDir(projectId) } : {}, timeline, spans, sources, transcripts, layers, warnings, cacheDir, context, totalFrames, drawGraphics, media: new Map(project.media.map((m) => [m.id, m])) };
+  return { cwd: fixes && [...fixes.values()].some((f) => f.table) ? { cwd: tablesDir(projectId) } : {}, timeline, spans, sources, transcripts, layers, warnings, cacheDir, context, totalFrames, drawGraphics, heard, media: new Map(project.media.map((m) => [m.id, m])) };
 }
 
 /** Half size, kept even in both directions. */
@@ -269,10 +270,11 @@ export async function renderTimeline(projectId: string, input: Timeline, outFile
     const failure = new AbortController(), stop = signal ? AbortSignal.any([signal, failure.signal]) : failure.signal;
     let error: unknown;
     const guard = <T>(work: Promise<T>) => work.catch((e: unknown) => { error ??= e; failure.abort(); return undefined; });
-    const sound = guard(renderAudio({ timeline: p.timeline, spans: p.spans, sources: p.sources, transcripts: p.transcripts, media: p.media, layers: [...p.layers], dir: tmp, cacheDir: p.cacheDir, signal: stop, warnings: p.warnings }));
+    report(0.02, "Drawing captions and graphics");
+    const drawing = p.drawGraphics(stop, (f) => report(0.02 + f * 0.43, "Drawing captions and graphics"));
+    const sound = guard(renderAudio({ scenes: () => drawing.then(() => p.heard), timeline: p.timeline, spans: p.spans, sources: p.sources, transcripts: p.transcripts, media: p.media, layers: [...p.layers], dir: tmp, cacheDir: p.cacheDir, signal: stop, warnings: p.warnings }));
     const picture = guard((async () => {
-      report(0.02, "Drawing captions and graphics");
-      await p.drawGraphics(stop, (f) => report(0.02 + f * 0.43, "Drawing captions and graphics"));
+      await drawing;
       const codec = await encoder(quality);
       let next = 0, done = 0;
       report(0.45, "Cutting and compositing");

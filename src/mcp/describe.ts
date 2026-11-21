@@ -49,7 +49,7 @@ export function describe(ctx: Context, t: Timeline): string {
   const name = (id: string) => oneLine(ctx.project.media.find((m) => m.id === id)?.name ?? id, 40);
   const extra = (x: { id: string; at: Anchor }, what: string, length?: number) => { const at = resolveAnchor(t, x.at, ctx.transcripts); return `${x.id} ${at === undefined ? "nowhere" : `${sec(at)}${length === undefined ? "" : `-${sec(at + length)}`}`} ${what} (at ${place(x.at)})`; };
   const more = [
-    ...t.overlays.map((o) => extra(o, o.type === "scene" ? `scene ${o.scene} ${cut(JSON.stringify(o.props), 200)}` : `${o.mediaId} ${name(o.mediaId)}${o.rect ? " in a box" : ""}`, o.duration) + (o.behind ? " behind the person" : "")),
+    ...t.overlays.map((o) => extra(o, o.type === "scene" ? `scene ${o.scene} ${cut(JSON.stringify(o.props), 200)}${o.volume === undefined ? "" : `, volume ${o.volume}`}` : `${o.mediaId} ${name(o.mediaId)}${o.rect ? " in a box" : ""}`, o.duration) + (o.behind ? " behind the person" : "")),
     ...t.audio.music.map((m) => extra(m, `music ${m.mediaId} ${name(m.mediaId)}, volume ${m.volume}`)),
     ...t.audio.sfx.map((s) => extra(s, `sfx ${s.sound}`)),
     ...(t.audio.masks?.length ? [`Masked words: ${t.audio.masks.map((m) => `${m.mediaId}:${m.word} ${m.sound}`).join(", ")}`] : []),

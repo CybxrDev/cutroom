@@ -3,6 +3,7 @@
   "tags": ["3d", "character", "comment", "screenshot", "reaction"],
   "duration": 5,
   "stage": true,
+  "sounds": "accent",
   "props": {
     "text": { "type": "text", "default": "This will never work, just give up" },
     "author": { "type": "text", "default": "@someone" },

@@ -30,6 +30,9 @@
       const land = Math.min(.9, duration * .4);
       document.documentElement.style.setProperty("--land", `${land}s`);
       label.textContent = props.label;
+      // Quiet ticks that slow down with the count, and a soft pop when it lands.
+      for (let i = 1; i < 6; i++) cutroom.sound("tick", land * (1 - (1 - i / 6) ** (1 / 3)), { volume: .07 });
+      cutroom.sound("pop", land, { volume: .2 });
 
       const { safe } = format;
       const layout = (room) => {

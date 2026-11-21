@@ -1,6 +1,6 @@
 // Runs inside every scene page, in the renderer and in Studio. Plain browser JavaScript.
 (() => {
-  let now = 0, seed = 1, scene, grown = 1, squeezed = 1;
+  let now = 0, seed = 1, scene, grown = 1, squeezed = 1, sounds = [], mounting = false;
   const warnings = new Set();
   // Scenes must look the same every time frame t is drawn, so the wall clock and real randomness are replaced.
   Math.random = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
@@ -53,18 +53,29 @@
   // Fixed in place: a scene must not swap the functions the renderer calls. The renderer still checks what they return.
   Object.defineProperty(window, "cutroom", { value: Object.freeze({
     async mount(input) {
-      seed = 1;
+      seed = 1; sounds = []; mounting = true;
       scene = input;
       // The whole picture does not fade away to an empty background before the cut, so its exits are never reached.
       if (input.whole) { document.documentElement.classList.add("whole"); document.documentElement.style.setProperty("--duration", "9999s"); }
       await settle();
       await window.scene?.mount?.(input);
+      mounting = false;
       await settle();
       seek(0);
       await settle();
       return [...warnings];
     },
     seek,
+    /**
+     * Plays a built-in sound at `at` seconds from the scene's start. Call it in mount, with the time at which update or the CSS shows the same thing.
+     * volume goes from 0 to 1, pan from -1 (left) to 1. Sounds after the end of the scene are left out.
+     */
+    sound(name, at, { volume = .6, pan = 0 } = {}) {
+      if (!mounting) throw new Error("cutroom.sound works in mount only: all sounds are known before the first frame");
+      sounds.push({ sound: String(name), at: Number(at), volume: Number(volume), pan: Number(pan) });
+    },
+    /** For the renderer: what was asked for. */
+    sounds: () => sounds.filter((s) => !(s.at >= scene.duration)),
     /** For each frame in [from, to): an index into `states`. Equal states look identical and are drawn once; -1 is blank. */
     scan(from, to, fps) {
       const states = [], seen = new Map(), frames = [];

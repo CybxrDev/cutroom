@@ -789,7 +789,7 @@ export class Editor {
       const f = parse(OverlayForm.partial(), set, `overlay "${id}"`);
       if (f.seconds !== undefined && f.until !== undefined) fail("Give until or seconds, not both.");
       if ((f.scene && o.type !== "scene") || (f.media && o.type !== "media")) fail(`"${id}" is a ${o.type} overlay. Remove it and add another to change its kind.`);
-      if (o.type === "scene") { if (f.scene) o.scene = f.scene; o.props = { ...o.props, ...f.props }; }
+      if (o.type === "scene") { if (f.scene) o.scene = f.scene; o.props = { ...o.props, ...f.props }; if (f.volume !== undefined) o.volume = f.volume; }
       else Object.assign(o, pick({ mediaId: f.media, in: f.from, rect: rect(f.box), fit: f.fit, motion: f.motion, enter: f.enter, exit: f.exit, volume: f.volume }));
       Object.assign(o, pick({ duration: f.seconds, layer: f.layer, behind: f.behind }));
       if (!o.behind) delete o.behind;
@@ -890,14 +890,14 @@ export class Editor {
       if (f.until !== undefined && f.seconds !== undefined) fail(`${where}: give until or seconds, not both.`);
       let o: Overlay;
       if (f.scene) {
-        const wrong = (["from", "box", "fit", "motion", "enter", "exit", "volume"] as const).filter((k) => f[k] !== undefined);
+        const wrong = (["from", "box", "fit", "motion", "enter", "exit"] as const).filter((k) => f[k] !== undefined);
         if (wrong.length) fail(`${where}: ${wrong.join(", ")} only work with media. A scene is placed through its props.`);
         const scene = await loadScene(f.scene);
         // With nothing behind it the scene is the whole picture, so it belongs in the middle and not above a face.
         if (f.layer === PICTURE && scene.props.position?.options?.includes("middle") && f.props?.position === undefined && this.need(String(f.at)).every((i) => { const { clip } = this.items[i]!; return !clip.secondary && getMedia(project, clip.mediaId).kind === "audio"; })) f.props = { ...f.props, position: "middle" };
         resolveProps(scene, f.props ?? {});
         if (scene.backdrop || this.onStyle && scene.tags.includes("full-screen")) this.cards.add(this.nextId("o"));
-        o = { id: this.nextId("o"), type: "scene", scene: f.scene, props: f.props ?? {}, at: none, duration: f.seconds ?? scene.duration, layer: f.layer ?? 1 };
+        o = { id: this.nextId("o"), type: "scene", scene: f.scene, props: f.props ?? {}, at: none, duration: f.seconds ?? scene.duration, layer: f.layer ?? 1, ...(f.volume !== undefined && { volume: f.volume }) };
       } else {
         const m = getMedia(project, f.media!), from = f.from ?? 0;
         if (m.kind === "audio") fail(`${where}: "${m.id}" is sound only. Use music or sfx.`);

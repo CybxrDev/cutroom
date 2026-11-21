@@ -21,6 +21,8 @@ export const SceneInfo = z.strictObject({
   stage: z.boolean().optional(),
   /** A full-frame scene that stands on the style's moving backdrop, also when it is laid over footage. It draws no background of its own. */
   backdrop: z.boolean().optional(),
+  /** What the scene's sounds are. "part": the shot is made with them, as in typing. "accent": they only underline it, so the style's `sounds` decides how loud they are. */
+  sounds: z.enum(["part", "accent"]).optional(),
 });
 const Font = z.object({
   family: z.string(), weight: z.number().default(400),
@@ -50,6 +52,8 @@ export const StyleInfo = z.strictObject({
   backdrop: z.object({ scene: z.string().default("backdrop"), props: z.record(z.string(), z.unknown()).default({}),
     /** Full-screen cards over footage show it too, and fitted footage sits on it instead of on a blurred copy of itself, unless the edit says otherwise. */
     everywhere: z.boolean().default(false) }).prefault({}),
+  /** How loud the accents of scenes are: 1 as made, 0 for calm styles without them. An overlay's own volume goes before it. */
+  sounds: z.number().min(0).max(2).default(1),
   /** Captions that belong to the look. They go before what the format suggests. */
   captions: z.object({ preset: z.string(), position: z.enum(["top", "upper", "middle", "lower"]), maxWords: z.number().int() }).partial().optional(),
 });
@@ -69,6 +73,9 @@ export type FormatInfo = z.infer<typeof FormatInfo>;
 /** usesFace: the page reads `face` or `captions`, so they are worth working out. usesSpeech: it follows the words spoken while it is up. */
 export type Scene = SceneInfo & { dir: string; hash: string; usesFace: boolean; usesSpeech?: boolean };
 export type Style = StyleInfo & { fontFiles: Record<string, string>; hash: string };
+
+/** How loud the sounds of a scene are in an edit. Without `sounds` in scene.json they are accents. */
+export const soundLevel = (scene: Scene, style: Style, volume?: number) => volume ?? (scene.sounds === "part" ? 1 : style.sounds);
 
 export const hashOf = (...parts: (string | Buffer)[]) => {
   const h = createHash("sha256");

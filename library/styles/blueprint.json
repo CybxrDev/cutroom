@@ -47,5 +47,6 @@
       "look": "blueprint"
     },
     "everywhere": true
-  }
+  },
+  "sounds": 0.6
 }

@@ -1,0 +1,16 @@
+{
+  "description": "The product film shot: a screen lies tilted back in space, the camera glides in while text is typed fast with key clicks, then it is sent and something comes back. For a search, a message, a prompt to an AI or a command, as an opener or when the speaker says what they typed. Full frame on the style's moving background, with its own sound: add no typing sfx. Typing speeds up by itself when the time is short; about 6 seconds suit 40 letters.",
+  "tags": ["typing", "search", "message", "prompt", "terminal", "product", "3d", "full-screen"],
+  "duration": 6.5,
+  "captions": "hide",
+  "backdrop": true,
+  "sounds": "part",
+  "props": {
+    "text": { "type": "text", "default": "make a trailer from my best clips", "description": "What is typed. Up to about 80 letters" },
+    "result": { "type": "text", "default": "Your trailer is ready", "description": "What comes back: the title of the first result, the reply, the answer, or the output lines of a terminal, where a line that starts with ✓ is green. Empty for no words" },
+    "look": { "type": "choice", "options": ["search", "message", "prompt", "terminal"], "default": "search" },
+    "tilt": { "type": "number", "default": 38, "description": "Degrees the screen leans back at the start, 0 to 60. It straightens a little as the camera comes in" },
+    "camera": { "type": "choice", "options": ["glide", "follow", "turn", "still"], "default": "glide", "description": "glide flies in; follow goes closer and travels with the letters; turn flies in from the side; still only drifts" },
+    "speed": { "type": "number", "default": 16, "description": "Letters a second, 4 to 45. A fast typist writes 10, product films 14 to 24" }
+  }
+}

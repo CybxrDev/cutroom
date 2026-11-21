@@ -17,6 +17,7 @@ import { ffmpeg } from "../src/core/ffmpeg.ts";
 import { REPO } from "../src/core/paths.ts";
 import { captionBand, listLibrary, loadFormat, loadScene, loadStyle, resolveProps, sceneAsset, sceneFiles, sceneFormat, sceneInput, scenePage } from "../src/scenes/index.ts";
 import { launch } from "../src/render/capture.ts";
+import { sceneSounds } from "../src/render/sfx.ts";
 import type { Media, Rect } from "../src/core/schema.ts";
 import type { Scene } from "../src/scenes/index.ts";
 
@@ -51,6 +52,7 @@ const CASES: Record<string, Record<string, Props>> = {
   "end-card": { short: { title: "Bye", action: "", handle: "", slots: 1 }, long: { title: "Next week the whole village burns down and it is entirely your fault", action: "Wishlist it now, it really helps small teams", handle: "@the_unreasonably_long_channel_name" } },
 };
 Object.assign(CASES, {
+  "typing-shot": { message: { look: "message" }, "message long": { look: "message", text: "Can you send me the clips from last night, the ones where the whole team fell off the bridge?", result: "Sure, they are already in the shared folder, have a look at the third one first" }, prompt: { look: "prompt", camera: "turn" }, "prompt lines": { look: "prompt", text: "Make a trailer\nfast cuts, big titles", result: "" }, terminal: { look: "terminal", text: "npm run launch", result: "building 42 files\n✓ live in 3.1s" }, bare: { result: "", camera: "still" }, flat: { tilt: 0, speed: 45 }, steep: { tilt: 60, camera: "turn", look: "message" } },
   "character-scene": { walk: { action: "walk", set: "island", shot: "full" }, type: { action: "type", hold: "" }, fall: { action: "fall", shot: "full", set: "rooftop" }, extras: { extras: 6, shot: "wide", set: "classroom", hold: "phone", angle: "right" }, logo: { image: PHOTO, set: "studio", camera: "whip" }, over: { set: "none", shot: "close" }, skin: { skin: "skin", action: "celebrate", set: "machines" } },
   "dialogue-3d": { long: { lines: [{ who: "left", text: "I rewrote the entire networking layer over the weekend and nobody has complained yet", feel: "proud" }, { who: "right", text: "Nobody can log in" }, { who: "left", text: "Oh", feel: "shocked", do: "facepalm" }] }, nocuts: { cuts: "none", set: "classroom" }, skins: { leftSkin: "skin", right: "bit", set: "room" } },
   "react-card": { short: { text: "Wow", author: "" }, long: { title: "Tiny studio wins game of the year after eleven difficult years", text: "Critics called it unfinished, players called it home, and now it has outsold everything else this winter", author: "@the_daily_player", highlight: "outsold everything", reaction: "celebrate" }, picture: { text: "", author: "", image: PHOTO, reaction: "facepalm", set: "rooftop" }, fall: { reaction: "fall", set: "island" } },
@@ -218,6 +220,7 @@ async function checkScene(scene: Scene, styles: string[], formats: string[]) {
     const add = (what: string) => problems.set(what, [...problems.get(what) ?? [], where]);
     try {
       runs++;
+      try { sceneSounds(await o.page.evaluate(() => (window as any).cutroom.sounds()), `Scene "${scene.id}"`); } catch (e) { add((e as Error).message); }
       for (const p of [...o.errors, ...o.warnings]) add(p);
       if (o.errors.length) continue;
       // A callout goes where it is told, and a meme bar belongs on top of the picture.

@@ -1,0 +1,209 @@
+<style>
+  /* A terminal needs a monospaced face, whatever the style uses. */
+  @font-face { font-family: "Scene Mono"; src: url("JetBrainsMono.ttf"); font-weight: 100 800; }
+  #space { position: absolute; inset: 0; overflow: hidden; }
+  #rig { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-style: preserve-3d; transform-origin: 0 0; }
+  #rig > * { position: absolute; }
+  .sheet, .under { border-radius: calc(38 * var(--u)); } .square .sheet, .square .under { border-radius: calc(var(--radius) * .6); }
+  /* A lamp hangs over the card; the screen falls into shade away from it. */
+  .sheet { background: radial-gradient(ellipse calc(1300 * var(--u)) var(--reach) at var(--lampx, 50%) var(--lamp), var(--lit), var(--sheet) 34%, var(--dim)); box-shadow: inset 0 0 0 calc(2 * var(--u)) color-mix(in srgb, var(--ink) 14%, transparent); }
+  .under { background: color-mix(in oklab, var(--sheet), #000 42%); }
+  .shadow { border-radius: calc(120 * var(--u)); background: #000; opacity: .5; filter: blur(calc(70 * var(--u))); }
+  .bone, .sheet svg { position: absolute; } .bone { background: color-mix(in srgb, var(--ink) 11%, transparent); } .bone.strong { background: color-mix(in srgb, var(--ink) 24%, transparent); } .bone.mark { background: var(--color-accent); }
+  .card { border-radius: var(--round); background: var(--card); color: var(--ink); box-shadow: 0 0 0 calc(2 * var(--u)) color-mix(in srgb, var(--ink) 13%, transparent), 0 calc(18 * var(--u)) calc(46 * var(--u)) rgba(0, 0, 0, .28); }
+  .glow { border-radius: var(--round); box-shadow: 0 0 0 calc(4 * var(--u)) var(--color-accent), 0 0 calc(70 * var(--u)) color-mix(in srgb, var(--color-accent) 55%, transparent); }
+  .words { position: absolute; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; font: 500 calc(54 * var(--u))/1.32 var(--font-body); font-weight: max(500, var(--weight-body)); letter-spacing: -.01em; }
+  .terminal .words { font-family: "Scene Mono"; font-weight: 500; letter-spacing: 0; font-variant-ligatures: none; }
+  .words .rest { visibility: hidden; }
+  .caret { position: absolute; border-radius: calc(4 * var(--u)); background: var(--caret); }
+  .terminal .caret { border-radius: 0; }
+  .icon { position: absolute; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+  .send { position: absolute; display: grid; place-items: center; border-radius: 50%; background: var(--color-accent); color: var(--color-onAccent); } .square .send, .square .orb { border-radius: calc(var(--radius) * .6); }
+  .send svg { position: static; width: 52%; height: 52%; }
+  .ring { position: absolute; border-radius: 50%; border: calc(5 * var(--u)) solid var(--color-accent); }
+  .orb { position: absolute; border-radius: 50%; background: radial-gradient(circle at 32% 28%, color-mix(in oklab, var(--color-accent), #fff 55%), var(--color-accent) 58%, color-mix(in oklab, var(--color-accent), #000 35%)); }
+  .said { background: var(--color-accent); color: var(--color-onAccent); }
+  .dot { position: absolute; border-radius: 50%; background: color-mix(in srgb, var(--ink) 55%, transparent); }
+  .good { color: color-mix(in oklab, #35c46a 78%, var(--ink)); }
+</style>
+<div id="space"><div id="rig"></div></div>
+<script>
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), mix = (a, b, k) => a + (b - a) * k;
+  const smooth = (k) => { k = clamp(k); return k * k * k * (k * (k * 6 - 15) + 10); }, out = (k) => 1 - (1 - clamp(k)) ** 4, spring = (k) => { k = clamp(k); return 1 + 2.2 * (k - 1) ** 3 + 1.2 * (k - 1) ** 2; };
+  const bright = (hex) => [1, 3, 5].reduce((n, i, j) => n + parseInt(hex.slice(i, i + 2), 16) / 255 * [.3, .59, .11][j], 0);
+  const ICONS = { find: "M10.5 17.5a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM15.8 15.8 21 21", up: "M12 20V4M5 11l7-7 7 7", plane: "M3.5 11.5 20.5 4 14 20.5l-3-6.5z", plus: "M12 5v14M5 12h14" };
+  let draw;
+  window.scene = {
+    mount({ props, format, style, duration: D }) {
+      const W = innerWidth, H = innerHeight, u = Math.min(W, H) / 1080, tall = H > W * 1.2, wide = W > H * 1.2, look = props.look, rig = document.getElementById("rig"), root = document.documentElement, c = style.colors;
+      // ---- Colours. The terminal is always dark; the rest is what the style's cards look like.
+      const sheetColour = look === "terminal" ? c.bg : c.plate ?? c.surface, ink = look === "terminal" ? c.text : c.onPlate ?? c.text, light = bright(sheetColour) > .5, accentShows = Math.abs(bright(c.accent) - bright(sheetColour)) > .28;
+      const set = (k, v) => root.style.setProperty(k, v);
+      set("--sheet", light ? `color-mix(in oklab, ${sheetColour}, ${ink} 5%)` : sheetColour); set("--ink", ink); set("--reach", `${(tall ? 1500 : 900) * u}px`); set("--lit", light ? `color-mix(in oklab, ${sheetColour}, #fff 60%)` : `color-mix(in oklab, ${sheetColour}, ${ink} 17%)`); set("--dim", light ? `color-mix(in oklab, ${sheetColour}, ${ink} 34%)` : `color-mix(in oklab, ${sheetColour}, #000 55%)`);
+      set("--card", light ? `color-mix(in oklab, ${sheetColour}, #fff 65%)` : `color-mix(in oklab, ${sheetColour}, ${ink} 14%)`); set("--caret", accentShows ? c.accent : ink);
+      root.classList.add(look); if (style.radius < 10) root.classList.add("square");
+
+      // ---- The screen, in units of which 1080 span the short side of the frame.
+      const el = (parent, name, x, y, w, h, css = "") => { const e = document.createElement("div"); e.className = name; e.style.cssText = `left:${x * u}px;top:${y * u}px;${w == null ? "" : `width:${w * u}px;`}${h == null ? "" : `height:${h * u}px;`}${css}`; parent.append(e); return e; };
+      const icon = (parent, name, x, y, size, width = 2.2, css = "") => { const NS = "http://www.w3.org/2000/svg", s = document.createElementNS(NS, "svg"), p = document.createElementNS(NS, "path"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "icon"); s.setAttribute("stroke-width", width); p.setAttribute("d", ICONS[name]); s.append(p); s.style.cssText = `left:${x * u}px;top:${y * u}px;width:${size * u}px;height:${size * u}px;${css}`; parent.append(s); return s; };
+      /** Text in lines as wide as they need, up to `width`; long text gets smaller until it is no higher than `height`. */
+      const words = (parent, text, x, y, width, height, size) => {
+        const e = el(parent, "words", x, y, width, null, `font-size:${size * u}px;`);
+        e.dir = "auto"; e.textContent = text;
+        cutroom.fit(e, { width: width * u, height: height * u, min: 30 * u });
+        return e;
+      };
+      const high = (e) => e.offsetHeight / u, broad = (e) => { const r = document.createRange(); r.selectNodeContents(e); return Math.max(1, ...[...r.getClientRects()].map((b) => b.right)) / u - e.getBoundingClientRect().left / u; };
+      const at = (e, z) => { e.style.transform = `translateZ(${z * u}px)`; return e; };
+      const bones = [], bone = (x, y, w, h, r = 12, kind = "") => bones.push([x, y, w, h, r, kind]), text = props.text.replace(/\s+$/, ""), result = props.result.trim();
+      const S = tall ? 1040 : wide ? 1760 : 1340, middle = S / 2, column = tall ? 770 : wide ? 1180 : 960, left = middle - column / 2, letters = tall ? 62 : 54;
+
+      let sheetHigh, card, field, area, submit, ends, answer = () => {}, sent = () => {}, thread, reading;
+      const make = (x, y, w, h, z = 30, name = "card") => at(el(rig, name, x, y, w, h), z);
+      const round = (r) => `--round:${style.radius < 10 ? style.radius * .6 : r * u / 1}px`;
+      /** Bars that stand for text nobody needs to read. */
+      const lines = (x, y, w, n, step = 38, h = 16) => { for (let i = 0; i < n; i++) bone(x, y + i * step, w * [1, .86, .94, .62][(i + (n < 3 ? 2 : 0)) % 4], h, 8); };
+      const button = (parent, x, y, size, name) => { const b = el(parent, "send", x, y, size, size); icon(b, name, 0, 0, size, 2.6); b.append(b.querySelector("svg")); return b; };
+
+      if (look === "search") {
+        const top = tall ? 560 : 390;
+        bone(56, 48, 54, 54, 27, "strong"); bone(134, 66, 170, 18, 9); if (!tall) { bone(328, 66, 120, 18, 9); bone(472, 66, 140, 18, 9); }
+        bone(S - 236, 44, 180, 62, 31, "strong"); bone(middle - 44, top - 218, 88, 88, 44, "mark"); bone(middle - 150, top - 98, 300, 30, 15, "strong");
+        card = make(left, top, column, 100, 34); field = words(card, text, 112, 30, column - 230, tall ? 300 : 230, letters);
+        const h = high(field) + 60; card.style.height = `${h * u}px`; card.style.cssText += round(Math.min(h / 2, 62));
+        icon(card, "find", 40, 30 + (high(field) > 100 ? 14 : (high(field) - 50) / 2), 50, 2.4, "opacity:.6");
+        submit = button(card, column - 92, h / 2 - 36, 72, "up");
+        const y = top + h + 44, big = make(left, y, column, 200, 26), pic = tall ? 170 : 210, title = result && words(big, result, pic + 72, 36, column - pic - 112, 210, tall ? 50 : 48), th = title ? high(title) : 40, rh = Math.max(pic + 72, th + 150);
+        big.style.height = `${rh * u}px`; big.style.cssText += round(34);
+        el(big, "bone mark", 36, 36, pic, rh - 72, `border-radius:${style.radius < 10 ? 0 : 20 * u}px;background:linear-gradient(135deg,var(--color-accent),color-mix(in oklab,var(--color-accent),var(--ink) 55%))`);
+        if (!title) el(big, "bone strong", pic + 72, 46, column * .5, 34, `border-radius:${17 * u}px`);
+        for (const [i, w] of [.92, .7].entries()) el(big, "bone", pic + 72, 36 + th + 28 + i * 38, (column - pic - 112) * w, 16, `border-radius:${8 * u}px`);
+        const more = [0, 1, 2].map((i) => { const e = make(left, y + rh + 30 + i * 176, column, 146, 18); e.style.cssText += round(30); el(e, "bone", 32, 30, 86, 86, `border-radius:${18 * u}px`); el(e, "bone strong", 150, 40, column * [.42, .5, .36][i], 24, `border-radius:${12 * u}px`); el(e, "bone", 150, 88, column * [.66, .58, .7][i], 16, `border-radius:${8 * u}px`); return e; });
+        area = [left, top, column, h + 44 + rh]; sheetHigh = y + rh + (tall ? 1300 : 620); ends = .2;
+        answer = (t) => { for (const [i, e] of [big, ...more].entries()) { const k = out((t - i * .09) / .55); e.style.opacity = k; e.style.visibility = k ? "" : "hidden"; e.style.transform = `translate3d(0,${(1 - k) * 90 * u}px,${mix(120, i ? 18 : 30, k) * u}px)`; } };
+      } else if (look === "message") {
+        bone(56, 44, 76, 76, 38, "mark"); bone(158, 56, 220, 24, 12, "strong"); bone(158, 96, 130, 14, 7); bone(S - 130, 62, 66, 40, 20); bone(0, 160, S, 3, 0);
+        const top = tall ? 1150 : 900, wideBubble = column * .8;
+        card = make(left, top, column, 100, 34); field = words(card, text, 56, 32, column - 200, tall ? 300 : 230, letters);
+        const h = high(field) + 64; card.style.height = `${h * u}px`; card.style.cssText += round(Math.min(h / 2, 60));
+        submit = button(card, column - 100, h - (Math.min(h, 136) + 76) / 2, 76, "plane");
+        /** A bubble around its text. */
+        const bubble = (name, words_, right) => { const b = make(left, 0, wideBubble, 100, 22, name), e = words(b, words_, 40, 24, wideBubble - 80, 250, tall ? 50 : 46), w = Math.min(wideBubble, broad(e) + 86); e.style.width = `${(w - 78) * u}px`; const bh = high(e) + 48; b.style.width = `${w * u}px`; b.style.height = `${bh * u}px`; b.style.left = `${(right ? left + column - w : left) * u}px`; b.style.cssText += round(44); return { b, h: bh, w }; };
+        const mine = bubble("card said", text, true), reply = result && bubble("card", result, false), gap = 26, rh = reply ? reply.h + gap : 0;
+        const dots = reply && (() => { const b = make(left, 0, 170, 92, 22); b.style.cssText += round(46); return { b, all: [0, 1, 2].map((i) => el(b, "dot", 42 + i * 34, 37, 18, 18)) }; })();
+        thread = at(el(rig, "thread", 0, 0, S, top), 6);
+        let y = top - 60;
+        for (const [w, bh, right] of [[.46, 92, 0], [.62, 142, 1], [.5, 92, 0], [.36, 92, 0], [.58, 142, 1], [.44, 92, 0], [.5, 92, 1]]) { y -= bh + gap; if (y < 200) break; const x = right ? left + column * (1 - w) : left; el(thread, "bone", x, y, column * w, bh, `border-radius:${style.radius < 10 ? 0 : 44 * u}px;${right ? "background:color-mix(in srgb,var(--color-accent) 42%,transparent)" : ""}`); for (let i = 0; i < Math.round(bh / 70); i++) el(thread, "bone", x + 40, y + 38 + i * 44, (column * w - 80) * (i ? .6 : 1), 15, `border-radius:${8 * u}px`); }
+        area = [left, top - 60 - rh - mine.h, column, h + 60 + rh + mine.h]; sheetHigh = top + h + (tall ? 420 : 90); ends = 1;
+        const place = (e, y, k, right) => { e.style.top = `${y * u}px`; e.style.transformOrigin = `${right ? 100 : 0}% 100%`; e.style.opacity = clamp(k * 3); e.style.visibility = k > 0 ? "" : "hidden"; e.style.transform = `translateZ(${22 * u}px) scale(${mix(.5, 1, spring(k))})`; };
+        sent = (t) => {
+          const push = out(t / .45), again = reply ? out((t - .38) / .4) : 0, k = clamp(t / .4), more = reply ? mix(92 + gap, rh, out((t - ends) / .3)) * again : 0;
+          thread.style.transform = `translate3d(0,${-(mine.h + gap) * push * u - more * u}px,${6 * u}px)`;
+          place(mine.b, top - 34 - mine.h - more + (1 - push) * 90, k, true);
+          if (reply) { place(dots.b, top - 34 - 92, t < ends ? clamp((t - .38) / .3) : 0); dots.all.forEach((d, i) => { d.style.transform = `translateY(${-9 * u * Math.max(0, Math.sin((t - .5) * 9 - i * .9))}px)`; }); place(reply.b, top - 34 - reply.h, clamp((t - ends) / .42)); }
+        };
+      } else if (look === "prompt") {
+        const top = tall ? 620 : 400;
+        bone(56, 48, 54, 54, 27, "strong"); bone(134, 66, 210, 18, 9); bone(S - 130, 44, 66, 66, 33); if (wide) for (let i = 0; i < 7; i++) bone(56, 190 + i * 84, [170, 130, 190, 150, 120, 180, 140][i], 18, 9);
+        bone(middle - (tall ? 260 : 300), top - 118, tall ? 520 : 600, 40, 20, "strong");
+        card = make(left, top, column, 100, 36); field = words(card, text, 50, 44, column - 100, tall ? 400 : 240, letters);
+        const h = Math.max(high(field), 72) + 176; card.style.height = `${h * u}px`; card.style.cssText += round(52);
+        const bar = h - 106; icon(card, "plus", 48, bar + 14, 46, 2, "opacity:.6"); for (const [i, w] of [150, 190].entries()) el(card, "bone", 126 + (i ? 168 : 0), bar + 12, w, 50, `border-radius:${25 * u}px`);
+        submit = button(card, column - 118, bar - 2, 78, "up");
+        const y = top + h + 60, orb = at(el(rig, "orb", left + 6, y, 72, 72), 26), body = at(el(rig, "answer", left + 116, y, column - 116, 10, "color:var(--ink)"), 26), said = result && words(body, result, 0, 2, column - 130, 260, letters), rh = said ? high(said) : 70;
+        const spans = said ? cutroom.words(said, result) : [], bars = [.94, .82, .6].map((w, i) => el(body, "bone", 0, rh + 30 + i * 42, (column - 130) * w, 18, `border-radius:${9 * u}px;transform-origin:0 50%`));
+        area = [left, top, column, h + 60 + rh + 100]; sheetHigh = y + rh + (tall ? 1300 : 420); ends = .55;
+        answer = (t) => { const k = out((t + ends) / .4); orb.style.opacity = k; orb.style.visibility = k ? "" : "hidden"; orb.style.transform = `translateZ(${26 * u}px) scale(${k * (t < 0 ? 1 + .12 * Math.sin((t + ends) * 14) : 1)})`; spans.forEach((s, i) => { s.style.opacity = clamp((t - i * .07) / .16); }); bars.forEach((b, i) => { const p = out((t - spans.length * .07 - i * .1) / .4); b.style.opacity = p ? 1 : 0; b.style.transform = `scaleX(${p})`; }); };
+      } else {
+        const top = tall ? 640 : 330, pad = tall ? 110 : 90, wideText = S - pad * 2;
+        for (let i = 0; i < 3; i++) bone(48 + i * 46, 40, 28, 28, style.radius < 10 ? 3 : 14, i ? "strong" : "mark"); bone(middle - 110, 45, 220, 18, 9); bone(0, 106, S, 3, 0);
+        for (let i = 0, y = top - 76; y > 150; i++, y -= 58) bone(pad, y, wideText * [.44, .62, .3, .54, .38][i % 5], 20, 10);
+        card = make(pad, top, wideText, 100, 14, "line"); card.style.color = "var(--ink)";
+        const sign = words(card, "$", 0, 0, 60, 90, letters + 2); sign.style.color = "var(--caret)"; sign.style.fontWeight = 700;
+        field = words(card, text, letters * 1.15, 0, wideText - letters * 1.15, tall ? 420 : 240, letters + 2); sign.style.fontSize = field.style.fontSize;
+        const h = high(field); card.style.height = `${h * u}px`;
+        const y = top + h + 26, rows = [], box = at(el(rig, "line", pad, y, wideText, 10, "color:var(--ink)"), 14);
+        let down = 0; for (const line of result ? result.split(/\s*\n\s*/).slice(0, 6) : []) { const e = words(box, line, 0, down, wideText, 160, letters - 6); if (/^[✓✔]/.test(line)) e.classList.add("good"); down += high(e) + 10; rows.push(e); }
+        const again = el(box, "caret", 0, down + 14, letters * .56, letters * 1.05); const used = clamp(Math.max(letters * 1.15 + broad(field), ...rows.map(broad)) + 50, 620, wideText); area = [pad, top, used, h + 26 + down + 90]; reading = used; sheetHigh = y + down + (tall ? 1200 : 330); ends = .3;
+        answer = (t) => { rows.forEach((e, i) => { e.style.visibility = t >= i * .16 ? "" : "hidden"; }); again.style.visibility = t >= rows.length * .16 + .1 ? "" : "hidden"; };
+      }
+
+      // ---- Under and behind the card: thickness, shadow, and the sheet twice, sharp near the card and soft away from it.
+      const cardTop = parseFloat(card.style.top) / u, cardHigh = parseFloat(card.style.height) / u;
+      const sheet = (name, css) => { const e = el(rig, `sheet ${name}`, 0, 0, S, sheetHigh, css); for (const [x, y, w, h, r, kind] of bones) el(e, `bone ${kind}`, x, y, w, h, `border-radius:${(style.radius < 10 ? Math.min(r, 3) : r) * u}px`); rig.prepend(e); return e; };
+      if (reading) set("--lampx", "32%"); set("--lamp", `${(cardTop + cardHigh / 2) * u}px`);
+      const a = area[1] - 30, b = area[1] + area[3] + 30, px = (y) => `${y * u}px`;
+      sheet("sharp", `-webkit-mask-image:linear-gradient(transparent ${px(a - 330)},#000 ${px(a - 210)},#000 ${px(b + 210)},transparent ${px(b + 330)});`);
+      at(sheet("soft", `filter:blur(${11 * u}px);-webkit-mask-image:linear-gradient(#000 ${px(a - 200)},transparent ${px(a)},transparent ${px(b)},#000 ${px(b + 200)});`), -1);
+      if (thread) thread.style.webkitMaskImage = `linear-gradient(transparent ${px(170)},#0006 ${px(330)},#000 ${px(620)})`;
+      rig.prepend(at(el(rig, "under", 0, 0, S, sheetHigh), -16)); rig.prepend(at(el(rig, "shadow", 40, 120, S - 80, sheetHigh), -240));
+      const glow = look === "terminal" ? undefined : make(parseFloat(card.style.left) / u, cardTop, parseFloat(card.style.width) / u, cardHigh, 33, "glow"); if (glow) { glow.style.setProperty("--round", card.style.getPropertyValue("--round")); card.before(glow); }
+
+      // ---- When each letter is typed: fast and a little uneven, with a breath after a comma and one moment of thought.
+      const all = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map((s) => s.segment), start = Math.min(.75, D * .12), tail = Math.min(D * .5, look === "message" && result ? 3 : 2.5), room = Math.max(D * .25, D - start - tail);
+      const spaces = all.flatMap((s, i) => (/\s/.test(s) && i > all.length * .35 && i < all.length * .8 ? [i] : [])), think = all.length > 14 ? spaces[Math.floor(spaces.length / 2)] : -1;
+      let burst = 1; const waits = all.map((s, i) => { const before = all[i - 1] ?? ""; if (/\s/.test(before)) burst = .8 + Math.random() * .45; return i ? burst * (.62 + Math.random() * .76) * (before === s ? .8 : 1) * (/[.,!?;:]/.test(before) ? 2.2 : 1) * (i === think + 1 ? 3 : 1) : 0; });
+      const whole = waits.reduce((n, w) => n + w, 0) || 1, typing = all.length < 2 ? 0 : Math.min(all.length / clamp(props.speed, 4, 45), room); let sum = 0;
+      const times = waits.map((w) => start + (sum += w) / whole * typing), done = start + typing, press = done + Math.min(.42, D * .07), back = press + ends;
+
+      // ---- Sounds, at the same times. The hand is wide: keys on the left are heard a little to the left.
+      const ROWS = ["1234567890", "qwertyuiop", "asdfghjkl;", "zxcvbnm,./"], side = (s) => { const i = ROWS.map((r) => r.indexOf(s.toLowerCase())).find((i) => i >= 0); return i === undefined ? 0 : (i - 4.5) / 4.5 * .22; };
+      const closest = Math.max(.03, typing / 480); let last = -1;
+      all.forEach((s, i) => { if (times[i] - last < closest) return; last = times[i]; cutroom.sound(s === "\n" ? "return" : /\s/.test(s) ? "space" : "key", times[i], { volume: .46, pan: side(s) }); });
+      if (all.length) cutroom.sound("return", press, { volume: .55, pan: .2 });
+      if (look === "message") { cutroom.sound("send", press + .05, { volume: .16, pan: .1 }); if (result) cutroom.sound("pop", back, { volume: .2, pan: -.1 }); }
+      else if (look === "terminal") { if (result) cutroom.sound("tick", back, { volume: .16 }); } else cutroom.sound("send", back - .06, { volume: .1 });
+
+      // ---- Where the caret stands after each letter, measured while everything is still flat.
+      const typed = document.createTextNode(""), rest = document.createElement("span"), node = field.firstChild ?? field.appendChild(document.createTextNode("")), origin = field.getBoundingClientRect(), size = parseFloat(getComputedStyle(field).fontSize), rtl = getComputedStyle(field).direction === "rtl", spots = [], r = document.createRange();
+      const lineHigh = size * 1.32; let n = 0; spots.push(null);
+      for (const s of all) { r.setStart(node, n); n += s.length; r.setEnd(node, n); const b = [...r.getClientRects()].at(-1); const p = spots.at(-1); spots.push(s === "\n" ? { x: rtl ? origin.width : 0, y: (p?.y ?? 0) + lineHigh } : b ? { x: Math.min(origin.width, (rtl ? b.left : b.right) - origin.left), y: Math.round((b.top + b.height / 2 - origin.top - lineHigh / 2) / lineHigh) * lineHigh } : p); }
+      spots[0] = { x: rtl ? origin.width : 0, y: 0 };
+      field.textContent = ""; rest.className = "rest"; field.append(typed, rest);
+      const block = look === "terminal", caret = document.createElement("div"); caret.className = "caret"; caret.style.cssText = `width:${(block ? size * .58 : 6 * u)}px;height:${size * 1.12}px;top:${(lineHigh - size * 1.12) / 2}px;left:${block ? 2 * u : 3 * u}px`; field.append(caret);
+      const glyphs = [0]; for (const s of all) glyphs.push(glyphs.at(-1) + s.length);
+
+      // ---- The camera: a point of the screen stays on a point of the frame, at a scale, a tilt and a turn.
+      const tilt = clamp(props.tilt, 0, 60), turned = props.camera === "turn", { safe } = format, view = { l: safe.left + 10 * u, r: W - safe.right - 10 * u, t: safe.top + 6 * u, b: H - safe.bottom - 6 * u }, X = (view.l + view.r) / 2, Y = (view.t + view.b) / 2, deep = 1900 * u, space = document.getElementById("space");
+      space.style.perspective = `${deep}px`; space.style.perspectiveOrigin = `${X}px ${Y}px`;
+      /** Where a point of the screen, z above it, is seen. */
+      const see = (p, x, y, z = 34) => { const a = p.roll * Math.PI / 180, q = p.tilt * Math.PI / 180, w = p.yaw * Math.PI / 180, dx = (x - p.x) * u * p.s, dy = (y - p.y) * u * p.s, dz = (z - 34) * u * p.s, x1 = dx * Math.cos(a) - dy * Math.sin(a), y1 = dx * Math.sin(a) + dy * Math.cos(a), y2 = y1 * Math.cos(q) - dz * Math.sin(q), z2 = y1 * Math.sin(q) + dz * Math.cos(q), x3 = x1 * Math.cos(w) + z2 * Math.sin(w), z3 = -x1 * Math.sin(w) + z2 * Math.cos(w), k = deep / Math.max(1, deep - z3); return [X + x3 * k, Y + y2 * k]; };
+      /** The closest pose in which a part of the screen is whole inside `share` of the clear part of the frame. */
+      const fit = ([x, y, w, h], pose, share = 1, most = 3) => {
+        const p = { ...pose, x: x + w / 2, y: y + h / 2 }, hw = (view.r - view.l) / 2 * share, hh = (view.b - view.t) / 2 * share;
+        for (p.s = most; p.s > .2; p.s *= .985) { const all = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(([a, b]) => see(p, a, b)), xs = all.map((q) => q[0]), ys = all.map((q) => q[1]), ox = X - (Math.min(...xs) + Math.max(...xs)) / 2, oy = Y - (Math.min(...ys) + Math.max(...ys)) / 2; if (Math.max(...xs) - Math.min(...xs) <= hw * 2 && Math.max(...ys) - Math.min(...ys) <= hh * 2) { p.ox = ox; p.oy = oy; return p; } }
+        return { ...p, ox: 0, oy: 0 };
+      };
+      const cardArea = [parseFloat(card.style.left) / u, cardTop, reading ?? parseFloat(card.style.width) / u, cardHigh], still = props.camera === "still";
+      const first = fit([0, Math.max(0, cardTop - (tall ? 700 : 420)), S, tall ? 1650 : 1050], { tilt, roll: turned ? -16 : tall ? -5 : -7, yaw: turned ? 24 : 0 }, tall ? 1.16 : 1.06);
+      const near = still ? { ...first, s: first.s * 1.05 } : fit(cardArea, { tilt: tilt * .72, roll: turned ? 3 : -2.5, yaw: turned ? -7 : 0 }, tall ? 1 : .94, 1.7);
+      const final = still ? { ...first, s: first.s * 1.07 } : fit(area, { tilt: tilt * .5, roll: turned ? 2 : -1.5, yaw: turned ? -4 : 0 }, tall ? 1 : .96, 1.6);
+      const between = (a, b, k) => Object.fromEntries(Object.keys(a).map((key) => [key, key === "s" ? Math.exp(mix(Math.log(a.s), Math.log(b.s), k)) : mix(a[key], b[key], k)]));
+      const shown = (t) => { let i = 0; while (i < times.length && times[i] <= t) i++; return i; };
+      /** The caret, smoothed over the letters around this moment, so that the camera travels and does not jump. */
+      const travel = (t) => { let x = 0, y = 0; for (let i = -8; i <= 8; i++) { const p = spots[shown(t + i * .06)]; x += p.x / 17; y += p.y / 17; } const fx = parseFloat(field.style.left) + parseFloat(card.style.left), fy = parseFloat(field.style.top) + parseFloat(card.style.top); return [(fx + x) / u, (fy + y) / u + size * .66 / u]; };
+      const close = props.camera === "follow" ? { ...near, s: near.s * (tall ? 1.35 : 1.5), ox: 0, oy: 0 } : near, arrive = Math.max(done + .1, start + .9), leave = press + .08, settle = back + (look === "message" && result ? .1 : .6), half = .5 / format.fps;
+
+      draw = (t) => {
+        // A letter and its sound are never more than half a frame apart.
+        const now = t + half, count = shown(now), gone = look === "message" && now >= press, n = gone ? 0 : count, spot = spots[n];
+        typed.data = gone ? "" : text.slice(0, glyphs[n]); rest.textContent = gone ? "" : text.slice(glyphs[n]);
+        caret.style.transform = `translate(${spot.x}px,${spot.y}px)`;
+        // It blinks before and after the typing, and not under the fingers.
+        const idle = now < start ? now : now - done, over = now >= press && look !== "message";
+        caret.style.visibility = over || now > settle + .7 && look !== "message" || idle > 0 && now < settle + 1 && idle % 1.06 > .56 ? "hidden" : "";
+        const hit = now - press, down = hit < 0 ? 0 : hit < .07 ? hit / .07 : 1 - out((hit - .07) / .35);
+        if (submit) submit.style.transform = `scale(${1 - .16 * down})`;
+        if (glow) glow.style.opacity = Math.round(100 * (hit < 0 ? .3 * smooth((now - start + .3) / .4) + 0 : .3 + .7 * (hit < .12 ? hit / .12 : 1 - smooth((hit - .12) / .7)) - .3 * smooth(hit / .8))) / 100;
+        sent(hit); answer(now - back);
+        // Camera: one long glide while typing, then a slower one to what came back.
+        let p = between(first, close, smooth(mix(smooth(t / arrive), t / arrive, .5)));
+        if (props.camera === "follow") { const k = smooth(t / Math.min(arrive, start + .8)), [x, y] = travel(t); p.x = mix(first.x, mix(x, cardArea[0] + cardArea[2] / 2, .12), k); p.y = mix(first.y, y, k); }
+        p = between(p, final, smooth((t - leave) / (settle + .35 - leave)));
+        rig.style.transform = `translate(${X + p.ox}px,${Y + p.oy}px) rotateY(${p.yaw}deg) rotateX(${p.tilt}deg) rotateZ(${p.roll}deg) scale3d(${p.s},${p.s},${p.s}) translate3d(${-p.x * u}px,${-p.y * u}px,${-34 * u}px)`;
+        const enter = out(t / .35); space.style.opacity = enter;
+      };
+    },
+    update(t) { draw?.(t); },
+  };
+</script>

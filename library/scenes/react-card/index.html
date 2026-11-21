@@ -11,6 +11,8 @@
       // In a tall picture the card takes the whole width from the first moment. Its words keep clear of the buttons apps draw on the right.
       const EDGE = .03, aside = tall ? Math.max(0, (1 - EDGE - s.region.r) / (1 - EDGE * 2) - .056) : 0;
       const card = await s.card({ text: p.text, title: p.title, author: p.author, image: p.image || undefined, kind: "comment", aside, width: tall ? 1.25 : 2.1, ...(tall && !p.image && !p.title && p.text.length <= 70 && { letters: .17 }) }, tall ? { at: [1.55, 1.5, .5], face: -.2, enter: "pop", from: -.16 } : { at: [1.02, 1.42, .1], face: -.26, enter: "pop" });
+      cutroom.sound("pop", .06, { volume: .22 });
+      cutroom.sound("whoosh", Math.max(0, read - .16), { volume: .2 });
       const who = await s.person(p.model ? { modelFile: p.model } : p.skin ? { skinFile: p.skin } : p.character, { at: tall ? [-.25, 0, .35] : [-.85, 0, .4], face: .3 });
       const [feel, act] = REACT[p.reaction];
       if (p.highlight) card.highlight(p.highlight, { at: read * .45, for: .4 });

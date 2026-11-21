@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { faceTrack } from "../analyze/index.ts";
 import type { FaceTrack } from "../analyze/types.ts";
@@ -15,7 +15,7 @@ import { renderStill } from "../render/index.ts";
 import { probeSource, trackGains } from "../render/probe.ts";
 import type { Source } from "../render/probe.ts";
 import { cameraAt, cameraPath } from "../render/reframe.ts";
-import { RATE, sfxFile } from "../render/sfx.ts";
+import { RATE, mixScene, sfxFile } from "../render/sfx.ts";
 import { clipView, fitSize } from "../render/video.ts";
 import type { Chapter } from "./chapters.ts";
 import { coveredCopy } from "./covered.ts";
@@ -298,10 +298,20 @@ export async function handoff(projectId: string, t: Timeline, x: { transcripts: 
   }
 
   x.report?.(0.2, "Drawing graphics with transparency");
-  const { drawn, warnings: more } = await drawLayers(projectId, t, { spans, transcripts, sources, faces, dir: media, signal, onProgress: (f) => x.report?.(0.2 + f * 0.75, "Drawing graphics with transparency") });
+  const { drawn, heard, warnings: more } = await drawLayers(projectId, t, { spans, transcripts, sources, faces, dir: media, signal, onProgress: (f) => x.report?.(0.2 + f * 0.75, "Drawing graphics with transparency") });
   warnings.push(...more);
   if (drawn.some((d) => d.kind === "graphic")) lost.add("Titles and graphics are pictures too: to change their text, change the edit in Cutroom and publish again.");
   for (const [i, d] of drawn.entries()) { const a = await asset(d.file, d.file, d.name, { width: W, height: H }); items.push({ startFrame: d.startFrame, endFrame: d.endFrame, order: d.order * 1000 + 500 + i, make: (lane, offset) => node("asset-clip", { ref: a.id, lane, offset: write(offset), name: d.name, start: "0s", duration: write(at(d.endFrame - d.startFrame)), format: a.format, tcFormat: "NDF", videoRole: d.kind === "captions" ? "titles.captions" : "titles" }) }); }
+
+  // The sounds of a graphic are one file under it: hundreds of key presses would bury the timeline.
+  for (const h of heard) {
+    const data = mixScene(h.sounds, (total - h.startFrame) / fps, h.volume);
+    if (!data) continue;
+    const raw = join(media, `.${h.id}.f32`), wav = join(media, `sound-${h.scene}-${h.id}.wav`), name = `Sound of ${h.scene} (${h.id})`;
+    try { await writeFile(raw, new Uint8Array(data.buffer)); await ffmpeg(["-f", "f32le", "-ar", String(RATE), "-ac", "2", "-i", raw, "-c:a", "pcm_s24le", wav], stop); } finally { await rm(raw, { force: true }); }
+    const a = await asset(wav, wav, name, {}), frames = Math.min(total - h.startFrame, Math.max(1, Math.floor(a.length * fps)));
+    sounds.push({ startFrame: h.startFrame, endFrame: h.startFrame + frames, order: 2, make: (lane, offset) => node("asset-clip", { ref: a.id, lane, offset: write(offset), name, start: "0s", duration: write(at(frames)), audioRole: "effects" }, volume(otherGain)) });
+  }
 
   // Lanes: whatever overlaps in time gets lanes in stacking order, and captions share the one on top.
   const parent = (f: number) => spine[Math.max(0, spans.findLastIndex((s) => s.startFrame <= f))]!, placed: { item: Item; lane: number }[] = [], overlap = (a: Item, b: Item) => a.startFrame < b.endFrame && b.startFrame < a.endFrame;

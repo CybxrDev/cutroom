@@ -2,6 +2,7 @@
   "description": "One number counts up and lands, with a label under it. Use it the moment a statistic, price, score, time or result is spoken: anchor it so the count lands on the spoken number (about 0.9 seconds after it appears). One number at a time; for several figures use list-build.",
   "tags": ["number", "statistic", "counter"],
   "duration": 3,
+  "sounds": "accent",
   "props": {
     "value": { "type": "number", "default": 12400, "description": "The final number" },
     "from": { "type": "number", "default": 0, "description": "Where the count starts. Higher than value counts down" },

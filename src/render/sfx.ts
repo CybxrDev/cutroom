@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 
 export const RATE = 48_000;
 /** Deterministic noise, so a cached sound never differs from a fresh one. */
@@ -40,6 +41,32 @@ const SOUNDS: Record<string, () => Float32Array> = {
   ding: () => make(1.4, (t) => Math.min(1, t / 0.002) * [[1, 1, 3], [2.76, 0.45, 5], [5.4, 0.2, 9]].reduce((v, [m, a, d]) => v + a! * Math.sin(TAU * 1175 * m! * t) * Math.exp(-t * d!), 0)),
 };
 export const SFX = Object.keys(SOUNDS);
+
+/** Small steady randomness: the same seed always gives the same row of numbers, from 0 to 1. */
+const dice = (seed: number) => { let s = (seed * 7919 + 17) % 2147483647 || 1; for (let i = 0; i < 5; i++) s = (s * 48271) % 2147483647; return () => (s = (s * 48271) % 2147483647) / 2147483647; };
+/** What tells one kind of key from another: length, the pitch of its body, how long that rings, how bright the click is, and how much it rattles. */
+type Key = { seconds: number; body: number; ring: number; click: number; rattle: number; weight: number };
+const KEY: Record<string, Key & { variants: number }> = {
+  key: { variants: 24, seconds: 0.15, body: 255, ring: 1, click: 1, rattle: 0.2, weight: 0.8 },
+  space: { variants: 6, seconds: 0.19, body: 150, ring: 1.7, click: 0.6, rattle: 0.5, weight: 0.95 },
+  return: { variants: 4, seconds: 0.24, body: 118, ring: 2.1, click: 0.85, rattle: 0.6, weight: 1.15 },
+};
+/** One press of a mechanical key: the cap is touched, the switch hits the plate a few milliseconds later, and the key comes up again. */
+function press(k: Key, seed: number): Float32Array {
+  const r = dice(seed), n = noise(), click = band(), plate = band(), up = band(), vary = (by: number) => 1 + by * (r() * 2 - 1);
+  for (let i = Math.floor(r() * 5000); i > 0; i--) n();
+  const f = k.body * vary(0.13), f2 = f * 3.1 * vary(0.1), f3 = 1900 * vary(0.2), bright = 3600 * vary(0.25), low = 1150 * vary(0.2), land = 0.0065 * vary(0.35), lift = (k.seconds * 0.55) * vary(0.18), soft = 0.75 + 0.25 * r();
+  const from = (t: number, at: number, attack: number, decay: number) => (t < at ? 0 : Math.min(1, (t - at) / attack) * Math.exp(-(t - at) * decay));
+  return make(k.seconds, (t) => {
+    const x = n(), hit = t - land;
+    return 1.15 * k.click * click(x, bright, 0.7) * from(t, 0, 0.0003, 420) + 1.5 * soft * plate(x, low, 0.6) * from(t, land, 0.0005, 170 / k.ring)
+      + 0.42 * Math.sin(TAU * f * hit) * from(t, land, 0.001, 62 / k.ring) + 0.3 * Math.sin(TAU * f2 * hit) * from(t, land, 0.0007, 120 / k.ring) + 0.22 * k.click * Math.sin(TAU * f3 * hit) * from(t, land, 0.0005, 230)
+      + (0.16 + 0.2 * k.rattle) * up(x, bright * 0.8, 0.8) * from(t, lift, 0.0006, 330) + 0.16 * k.rattle * Math.sin(TAU * f2 * 1.5 * (t - lift)) * from(t, lift, 0.001, 150);
+  });
+}
+/** Heard only in scenes: a sent message, rising and soft. */
+const SEND = () => { const n = noise(), b = band(), s = sweep(); return make(0.34, (t, p) => (0.5 * b(n(), 700 + 3200 * p ** 1.4, 0.45) + 0.45 * s(380 + 620 * p ** 0.8)) * Math.sin(Math.PI * p ** 0.55) ** 2); };
+
 const BUZZY = new Set(["coin", "jump", "error", "glitch"]);
 
 /** Writes a built-in sound as mono 48kHz float and returns its path, or undefined if the name is not built in. */
@@ -54,4 +81,50 @@ export async function sfxFile(name: string, dir: string): Promise<string | undef
   await mkdir(dir, { recursive: true });
   await writeFile(file, new Uint8Array(data.buffer));
   return file;
+}
+
+// ---- Sounds that scenes make
+
+/** What a scene may play. key, space and return are a new variation at every press. */
+export const SCENE_SOUNDS = [...Object.keys(KEY), "send", ...SFX];
+export type SceneSound = { sound: string; at: number; volume: number; pan: number };
+/** A scene is not trusted: its list is short, its names are known, and none of it is loud. */
+const MOST = 600;
+export const SceneSounds = z.array(z.object({ sound: z.enum(SCENE_SOUNDS as [string, ...string[]]), at: z.number().min(0).max(3600), volume: z.number().min(0).max(1), pan: z.number().min(-1).max(1) })).max(MOST);
+/** The list as a scene page gave it, checked. Throws words of ours only. */
+export function sceneSounds(raw: unknown, name: string): SceneSound[] {
+  const r = SceneSounds.safeParse(raw);
+  if (r.success) return r.data;
+  if (Array.isArray(raw) && raw.length > MOST) throw new Error(`${name} asks for ${raw.length} sounds. The most is ${MOST}.`);
+  throw new Error(`${name} asks for a sound that cannot be played. Give cutroom.sound a name, a time in seconds from the start, and a volume and pan in range. Names: ${SCENE_SOUNDS.join(", ")}.`);
+}
+
+const pressed = new Map<string, Float32Array[]>();
+/** All variations of a key at one loudness, so that no press sticks out. */
+const presses = (kind: string) => { let all = pressed.get(kind); if (!all) { const k = KEY[kind]!; pressed.set(kind, all = Array.from({ length: k.variants }, (_, i) => levelled(press(k, i * 31 + k.body), 0.4 * k.weight))); } return all; };
+/** Brought to a peak, with the last milliseconds faded, so that nothing ends in a click. */
+const levelled = (x: Float32Array, to: number) => { const top = x.reduce((m, v) => Math.max(m, Math.abs(v)), 0) || 1; return x.map((v, i) => v * to / top * Math.min(1, (x.length - 1 - i) / 240)); };
+const others = new Map<string, Float32Array>();
+const played = (name: string) => { let x = others.get(name); if (!x) others.set(name, x = levelled((name === "send" ? SEND : SOUNDS[name]!)(), BUZZY.has(name) ? 0.34 : 0.7)); return x; };
+
+/** Mixes the sounds of one scene to stereo samples: at most `seconds` long, the same every time, and never clipping. Undefined when there is nothing to hear. */
+export function mixScene(sounds: SceneSound[], seconds: number, volume: number): Float32Array | undefined {
+  const list = sounds.filter((s) => s.volume > 0 && s.at < seconds && volume > 0).sort((a, b) => a.at - b.at), limit = Math.round(seconds * RATE), r = dice(list.length + 3), recent = new Map<string, number[]>();
+  if (!list.length) return undefined;
+  const parts = list.map((s) => {
+    let data: Float32Array, gain = s.volume;
+    if (Object.hasOwn(KEY, s.sound)) {
+      const all = presses(s.sound), last = recent.get(s.sound) ?? [], free = all.map((_, i) => i).filter((i) => !last.includes(i)), i = free[Math.floor(r() * free.length)]!;
+      // A key does not come back until half of the others were heard, and no two are pressed equally hard.
+      recent.set(s.sound, [...last, i].slice(-Math.floor(all.length / 2)));
+      data = all[i]!; gain *= 10 ** ((r() * 4 - 2) / 20);
+    } else data = played(s.sound);
+    return { data, start: Math.round(s.at * RATE), left: gain * volume * Math.min(1, 1 - s.pan), right: gain * volume * Math.min(1, 1 + s.pan) };
+  });
+  const length = Math.min(limit, Math.max(...parts.map((p) => p.start + p.data.length))), out = new Float32Array(length * 2);
+  for (const p of parts) for (let i = 0, n = Math.min(p.data.length, length - p.start); i < n; i++) { out[(p.start + i) * 2]! += p.data[i]! * p.left; out[(p.start + i) * 2 + 1]! += p.data[i]! * p.right; }
+  const top = out.reduce((m, v) => Math.max(m, Math.abs(v)), 0), down = Math.min(1, 0.89 / (top || 1));
+  // Where the edit ends before the last sound does, it fades.
+  for (let i = 0; i < length; i++) { const k = down * Math.min(1, (length - 1 - i) / 240); out[i * 2]! *= k; out[i * 2 + 1]! *= k; }
+  return out;
 }

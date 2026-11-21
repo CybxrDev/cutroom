@@ -57,7 +57,7 @@ export const OverlayForm = z.strictObject({
   fit: z.enum(["cover", "contain"]).optional(),
   motion: z.enum(["none", "push-in", "pull-out", "pan"]).optional(),
   enter: z.enum(["cut", "fade", "pop", "slide"]).optional(), exit: z.enum(["cut", "fade", "pop", "slide"]).optional(),
-  volume: z.number().min(0).max(4).optional().describe("Default 0: silent"),
+  volume: z.number().min(0).max(4).optional().describe("Media: default 0, silent. Scene: of the sounds it makes itself; default 1, less or none in calm styles; 0 is off"),
   layer: z.number().int().optional(),
   behind: z.boolean().optional().describe("Behind the person in the footage"),
 });

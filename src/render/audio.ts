@@ -11,7 +11,8 @@ import { trackGains } from "./probe.ts";
 import type { Source } from "./probe.ts";
 import { coverBoth, coverFile, coverSound, coverTimes } from "../repair/index.ts";
 import type { Cover } from "../repair/index.ts";
-import { RATE, SFX, sfxFile } from "./sfx.ts";
+import { RATE, SFX, mixScene, sfxFile } from "./sfx.ts";
+import type { SceneSound } from "./sfx.ts";
 import type { Layer } from "./video.ts";
 
 const RAW = ["-f", "f32le", "-ar", String(RATE), "-ac", "2"];
@@ -25,6 +26,8 @@ export const DUCK = 0.32;
 export const VOICE_LUFS = -16;
 /** Leaves room for the overshoot AAC adds, so the finished file stays under -1 dBTP. */
 const CEILING_DB = -1.8;
+/** Where the loudest moment of an edit with nothing but effects is put. */
+const ALONE_DB = -6;
 const n6 = (v: number) => String(+num(v).toFixed(6));
 const samples = (seconds: number) => Math.round(seconds * RATE);
 /** The short window keeps word onsets within a few milliseconds; the default one smears them. */
@@ -32,7 +35,9 @@ const tempo = (speed: number) => speed === 1 ? [] : [`rubberband=tempo=${speed}:
 /** afftdn delays its output by this much. */
 const DENOISE_DELAY = 0.025;
 
-export type AudioContext = { timeline: Timeline; spans: Span[]; sources: Map<string, Source>; transcripts: Map<string, Transcript>; media: Map<string, Media>; layers: Layer[]; dir: string; cacheDir: string; signal?: AbortSignal; warnings: string[] };
+/** The sounds of one scene, from second `at` of the edit. */
+export type SceneTrack = { at: number; sounds: SceneSound[]; volume: number };
+export type AudioContext = { /** Known once the scenes are drawn. */ scenes?: () => Promise<SceneTrack[]>; timeline: Timeline; spans: Span[]; sources: Map<string, Source>; transcripts: Map<string, Transcript>; media: Map<string, Media>; layers: Layer[]; dir: string; cacheDir: string; signal?: AbortSignal; warnings: string[] };
 
 /** Filters that turn an input's audio tracks into one stream, ready for more filters. */
 const soundOf = (input: number, src: Source) => {
@@ -198,9 +203,18 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
     items.push({ at: l.startFrame / t.format.fps, ...await laid(l.overlay.mediaId, l.overlay.in, length), filters: [`afade=t=in:d=${FADE}`, `afade=t=out:st=${Math.max(0, length - 0.05)}:d=0.05`, `volume=${l.overlay.volume}`] });
   }
 
-  let bus = voice;
+  const effects = items.length === t.audio.sfx.length;
+  const scenes = await c.scenes?.() ?? [];
+  for (const [i, s] of scenes.entries()) {
+    const data = mixScene(s.sounds, total - s.at, s.volume), file = join(dir, `scene${i}.f32`);
+    if (data) { await writeFile(file, new Uint8Array(data.buffer)); items.push({ at: s.at, args: read(file), filters: [] }); }
+  }
+
+  let bus = voice, alone = false;
   if (items.length) {
     const { lufs } = await measureLoudness(read(voice), undefined, signal);
+    // Clicks and pops by themselves have hardly any loudness to measure. Brought to the target like speech they would only be crushed.
+    alone = lufs === undefined && effects && scenes.length > 0;
     const speech: { start: number; end: number }[] = [];
     // Words on a track that the editor muted are not heard, so nothing ducks for them.
     const muted = new Set(c.spans.filter(({ clip }) => { const v = c.sources.get(clip.mediaId)!.voiceTrack; return v !== undefined && clip.trackVolumes?.[v] === 0; }).map((s) => `${s.clip.id} ${s.clip.mediaId}`));
@@ -239,7 +253,7 @@ export async function renderAudio(c: AudioContext): Promise<string[]> {
   const before = await measureLoudness(read(bus), undefined, signal), target = t.audio.targetLufs;
   if (before.lufs === undefined) return read(bus);
   const chain = (db: number) => `volume=${db.toFixed(2)}dB,aresample=${RATE * 4},alimiter=limit=${(10 ** (CEILING_DB / 20)).toFixed(4)}:attack=4:release=90:level=disabled:latency=1,aresample=${RATE}`;
-  let gain = Math.min(35, target - before.lufs);
+  let gain = Math.min(35, target - before.lufs, alone ? ALONE_DB - before.peak : 35);
   // Limiting lowers the loudness a little, so correct once from a measurement of the limited sound.
   if (before.peak + gain > CEILING_DB) { const after = await measureLoudness(read(bus), chain(gain), signal); if (after.lufs !== undefined) gain = Math.min(35, gain + target - after.lufs); }
   const out = join(dir, "final.f32");

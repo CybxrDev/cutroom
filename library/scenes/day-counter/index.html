@@ -30,7 +30,7 @@
 </div></div>
 <script>
   window.scene = {
-    mount({ props, format }) {
+    mount({ props, format, style }) {
       const $ = (s) => document.querySelector(s), stage = $(".stage"), value = Math.round(props.value), total = Math.max(0, Math.round(props.total));
       $(".unit").textContent = props.unit; $(".new").textContent = value;
       if (value > 0) $(".old").textContent = value - 1; else $(".old").remove();
@@ -46,6 +46,10 @@
         }
       } else { $(".total").remove(); $(".track").remove(); }
       if (props.note) $(".note").textContent = props.note; else $(".note").remove();
+      // The number rolls over, then the new part of the track fills.
+      const step = .42 * style.motion.pace;
+      cutroom.sound("tick", step * 1.25, { volume: .16 });
+      if (total) cutroom.sound("pop", step * 1.6, { volume: .16 });
       const layout = () => {
         for (const el of [$(".count"), $(".note")]) if (el) el.style.fontSize = "";
         const card = getComputedStyle($(".card"));
