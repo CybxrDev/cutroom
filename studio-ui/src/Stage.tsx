@@ -9,7 +9,7 @@ export type Side = { view: VersionView; version: VersionSummary };
 type Props = {
   lead: Side; second?: Side; numbers: Map<string, number>; notes: NoteView[]; selected?: string;
   rect?: Rect; onRect: (r: Rect | undefined, done: boolean) => void; onPick: (n: NoteView) => void;
-  onRender?: (q: Quality) => void; children?: ReactNode;
+  onRender?: (q: Quality) => void; onFull: () => void; children?: ReactNode;
 };
 const LABEL = 26, GAP = 14;
 
@@ -66,7 +66,7 @@ function Video({ url, poster, size, dim, attach, label }: { url: string; poster:
     onLoadedMetadata={(e) => player.ready(e.currentTarget)} onError={() => setFailed(true)} />;
 }
 
-function Lead({ lead: { view, version }, size, rect, onRect, notes, numbers, selected, onPick, onRender }: Props & { size: Size }) {
+function Lead({ lead: { view, version }, size, rect, onRect, notes, numbers, selected, onPick, onRender, onFull }: Props & { size: Size }) {
   const layer = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number; mode: "draw" | "move" | "resize"; from?: Rect; moved: boolean } | null>(null);
   const at = (e: PointerEvent) => { const b = layer.current!.getBoundingClientRect(); return { x: clamp((e.clientX - b.left) / b.width, 0, 1), y: clamp((e.clientY - b.top) / b.height, 0, 1) }; };
@@ -103,7 +103,7 @@ function Lead({ lead: { view, version }, size, rect, onRect, notes, numbers, sel
   return (
     <div className="frame" style={size}>
       <Video url={version.video.url} poster={version.video.poster} size={size} attach={player.attach} label={`Version ${version.n}`} />
-      <div className="region-layer" ref={layer} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { drag.current = null; }}>
+      <div className="region-layer" ref={layer} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { drag.current = null; }} onDoubleClick={(e) => { if (e.target === e.currentTarget) onFull(); }}>
         <NoteRegions {...{ notes, numbers, selected, onPick, view }} />
         {rect && <div className="region draft" style={place(rect)} tabIndex={0} role="group" onKeyDown={key}
           aria-label="Marked area. Arrow keys move it, Shift and arrow keys resize it, Enter writes the note."><span className="region-corner" /></div>}

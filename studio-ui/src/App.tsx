@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode, RefObject } from "react";
+import type { CSSProperties, RefObject } from "react";
 import type { Rect } from "../../src/core/schema.ts";
 import type { ChangeEvent, Library, NoteView, OutputSummary, Quality, VersionView } from "../../src/studio/types.ts";
 import { api } from "./api.ts";
 import type { Ref } from "./api.ts";
 import { Composer } from "./Composer.tsx";
 import type { Draft } from "./Composer.tsx";
+import { Transport, VideoBar } from "./Controls.tsx";
+import { Edge, LayoutButtons, PARTS, useLayout } from "./layout.tsx";
 import { Notes, Transcript } from "./Panel.tsx";
-import { player, useMuted, usePlaying, useTime } from "./player.ts";
+import { player } from "./player.ts";
 import { keyOf, Rail } from "./Rail.tsx";
 import { Stage } from "./Stage.tsx";
 import { Timeline } from "./Timeline.tsx";
@@ -15,6 +17,8 @@ import { byTime, clamp, clock, isTyping, latest, nearestMoment, sameMoment } fro
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 const DRAFTS = "cutroom-drafts";
+/** Below this width the page scrolls and the list is a drawer, as in style.css. */
+const narrow = () => matchMedia("(max-width: 860px)").matches;
 const savedDrafts = (): Record<string, Draft> => { try { return JSON.parse(sessionStorage.getItem(DRAFTS) ?? "{}"); } catch { return {}; } };
 /** Keeps the old object when nothing changed, so an unrelated update does not redraw the page. */
 const keep = <T,>(next: T) => (old: T | undefined) => JSON.stringify(old) === JSON.stringify(next) ? old : next;
@@ -49,6 +53,8 @@ export function App() {
   const [tab, setTab] = useState<"notes" | "transcript">("notes");
   const [zoom, setZoomRaw] = useState(1);
   const [rail, setRail] = useState(false);
+  const layout = useLayout();
+  const [full, setFull] = useState(false);
   const [drafts, setDrafts] = useState(savedDrafts);
   const [saveProblem, setSaveProblem] = useState<string>();
   const [toast, setToast] = useState<{ text: string; undo?: () => void }>();
@@ -243,10 +249,26 @@ export function App() {
     if (next) pick(next);
   };
 
+  // The whole page goes fullscreen, so notes, messages and keys work there too. Where a browser refuses, the video fills the window.
+  const toggleFull = () => {
+    setFull(!full);
+    if (full) { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); return; }
+    // Chrome can leave Escape to the page, so it cancels a note first. Holding it still leaves fullscreen.
+    const keys = (navigator as { keyboard?: { lock?: (codes: string[]) => Promise<void> } }).keyboard;
+    document.documentElement.requestFullscreen?.().then(() => keys?.lock?.(["Escape"])).catch(() => {});
+  };
+  useEffect(() => {
+    const change = () => { if (!document.fullscreenElement) setFull(false); };
+    document.addEventListener("fullscreenchange", change);
+    return () => document.removeEventListener("fullscreenchange", change);
+  }, []);
+
   // Keyboard. One listener that always sees the latest state.
   const onKey = useRef<(e: KeyboardEvent) => void>(undefined);
   onKey.current = (e) => {
-    if (e.defaultPrevented || isTyping(e.target) || help.current?.open || fallback !== undefined || !view) return;
+    if (e.defaultPrevented || isTyping(e.target) || help.current?.open || fallback !== undefined) return;
+    if (e.key === "Escape" && full && !draftRef.current.mark) return toggleFull();
+    if (!view) return;
     if ((e.metaKey || e.ctrlKey) && e.key === "z" && undo.current) { e.preventDefault(); return undo.current(); }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const picked = notes?.find((n) => n.id === selected);
@@ -260,7 +282,10 @@ export function App() {
       "]": () => { player.pause(); const s = draftRef.current.mark?.start, t = player.time; setMark({ start: s !== undefined && s < t ? s : Math.max(0, t - 1), end: t || 1 / view.fps }, true); },
       r: () => { if (!version?.video) return; player.pause(); setRect(draftRef.current.rect ?? { x: 0.3, y: 0.4, w: 0.4, h: 0.2 }, false); requestAnimationFrame(() => document.querySelector<HTMLElement>(".region.draft")?.focus()); },
       e: () => { if (picked) edit(picked); }, Delete: () => { if (picked) remove(picked); }, Backspace: () => { if (picked) remove(picked); },
-      c: () => { toggleCompare(); }, t: () => setTab(tab === "notes" ? "transcript" : "notes"), m: () => player.toggleMute(),
+      c: () => { toggleCompare(); }, t: () => { setTab(tab === "notes" ? "transcript" : "notes"); layout.show("panel", true); },
+      f: () => { if (version?.video || full) toggleFull(); }, "<": () => player.changeSpeed(-1), ">": () => player.changeSpeed(1),
+      ...(!full && Object.fromEntries(PARTS.map(({ part, key: k }) => [k, () => part === "rail" && narrow() ? setRail(!rail) : layout.toggle(part)]))),
+      m: () => player.toggleMute(),
       "=": () => setZoom(zoom * 1.6), "+": () => setZoom(zoom * 1.6), "-": () => setZoom(zoom / 1.6), "?": () => help.current?.showModal(),
       Escape: () => { if (rail) setRail(false); else if (draftRef.current.mark) cancel(); else if (other) setOther(undefined); else setSelected(undefined); },
     };
@@ -281,8 +306,10 @@ export function App() {
   const newer = output?.versions.findLast((v) => v.n > (current?.n ?? 0) && fresh.has(keyOf({ ...current!, n: v.n })));
   const second = other && output?.versions.find((v) => v.n === other.n);
   const foreignEdit = !!draft.editing && draft.editing.version !== current?.n;
+  const { sizes, shows } = layout, bar = full || !shows("timeline"), chosen = here.find((n) => n.id === selected);
+  const frame = { ...(sizes.rail && { "--rail": `${sizes.rail}px` }), ...(sizes.panel && { "--panel": `${sizes.panel}px` }), ...(view && { "--ratio": view.width / view.height }) } as CSSProperties;
   return (
-    <div className="app">
+    <div className={`app ${full ? "is-full" : ""} ${shows("rail") ? "" : "no-rail"} ${shows("panel") ? "" : "no-panel"} ${view && view.width / view.height < 0.8 && !other ? "is-tall" : ""}`} style={frame}>
       {offline && <div className="offline" role="alert">Studio has stopped. Saved notes are safe. Ask your agent to open Studio again; this page reconnects by itself.</div>}
       <header className="topbar">
         <button className="rail-toggle" aria-expanded={rail} onClick={() => setRail(!rail)}>Versions</button>
@@ -302,30 +329,37 @@ export function App() {
         )}
         {version?.published && <CopyFolder key={version.published} path={version.published} />}
         {version?.video && <a className="download" href={`${version.video.url}&download`} download>Download</a>}
+        <LayoutButtons layout={layout} />
         <button className="help-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => help.current?.showModal()}>?</button>
       </header>
 
       {rail && <div className="scrim" onClick={() => setRail(false)} />}
-      <aside className={`rail ${rail ? "is-open" : ""}`}><Rail library={library} current={current} fresh={fresh} go={go} /></aside>
+      <aside id="part-rail" className={`rail ${rail ? "is-open" : ""}`}><Rail library={library} current={current} fresh={fresh} go={go} /></aside>
+      <Edge part="rail" layout={layout} />
 
       {!current || !output || !version ? <main className="page-message"><FirstRun library={library} /></main>
         : viewProblem ? <main className="page-message"><strong>v{current.n} could not be opened</strong><p>{viewProblem}</p><button className="primary" onClick={() => loadView()}>Try again</button></main>
         : !view || view.n !== current.n ? <main className="page-message"><p className="quiet-in">Loading v{current.n}…</p></main> : <>
           <main className="centre">
             <Stage key={key} lead={{ view, version }} second={other && second && { view: other.view, version: second }} notes={here} numbers={numbers} selected={selected}
-              rect={foreignEdit ? undefined : draft.rect} onRect={setRect} onPick={pick} onRender={library.canRender ? startRender : undefined}>
+              rect={foreignEdit ? undefined : draft.rect} onRect={setRect} onPick={pick} onRender={library.canRender ? startRender : undefined} onFull={toggleFull}>
               {newer && <div className="arrival" role="status">v{newer.n} {newer.video ? "is ready" : "was created"}
                 <button className="primary" onClick={() => { go({ ...current, n: newer.n }); player.seek(0); }}>{newer.video ? "Watch it" : "Open it"}</button>
                 <button aria-label="Dismiss" onClick={() => setFresh((f) => { const x = new Set(f); x.delete(keyOf({ ...current, n: newer.n })); return x; })}>×</button></div>}
+              {bar && <VideoBar view={view} disabled={!version.video} full={full} notes={here} numbers={numbers} mark={foreignEdit ? undefined : draft.mark}
+                spoken={full || !shows("panel") ? chosen : undefined} onPick={pick} onFull={toggleFull} onNote={newNote} />}
             </Stage>
-            <Transport view={view} disabled={!version.video} zoom={zoom} setZoom={setZoom} />
-            <Composer draft={draft} view={view} input={input} error={saveProblem} onChange={setDraft} onBegin={begin} onSave={save} onCancel={cancel} onLeave={leave} />
-            <Timeline view={view} notes={here} numbers={numbers} selected={selected} mark={foreignEdit ? undefined : draft.mark} zoom={zoom} setZoom={setZoom} onMark={setMark} onPick={pick} />
+            {!bar && <Transport view={view} disabled={!version.video} zoom={zoom} setZoom={setZoom} onFull={toggleFull} onHide={() => layout.show("timeline", false)} />}
+            <Composer draft={draft} view={view} timeline={shows("timeline")} input={input} error={saveProblem} onChange={setDraft} onBegin={begin} onSave={save} onCancel={cancel} onLeave={leave} />
+            <Edge part="timeline" layout={layout} />
+            {shows("timeline") && <Timeline height={sizes.timeline} view={view} notes={here} numbers={numbers} selected={selected} mark={foreignEdit ? undefined : draft.mark} zoom={zoom} setZoom={setZoom} onMark={setMark} onPick={pick} />}
           </main>
-          <aside className="panel" aria-label="Notes and transcript">
+          <Edge part="panel" layout={layout} />
+          <aside id="part-panel" className="panel" aria-label="Notes and transcript">
             <div className="tabs" role="tablist">
               <button role="tab" aria-selected={tab === "notes"} onClick={() => setTab("notes")}>Notes{openCount > 0 && <span className="count">{openCount}</span>}</button>
               <button role="tab" aria-selected={tab === "transcript"} onClick={() => setTab("transcript")}>Transcript</button>
+              <span className="grow" /><button className="hide-panel" aria-label="Hide the notes" title="Hide the notes (3)" onClick={() => layout.show("panel", false)}>×</button>
             </div>
             <div className="panel-body" role="tabpanel">
               {tab === "transcript" ? <Transcript view={view} onMark={(m) => setMark(m, true)} />
@@ -343,25 +377,6 @@ export function App() {
   );
 }
 
-function Transport({ view, disabled, zoom, setZoom }: { view: VersionView; disabled: boolean; zoom: number; setZoom: (z: number) => void }) {
-  const rate = usePlaying(), muted = useMuted();
-  return (
-    <div className="transport">
-      <button className="play" disabled={disabled} aria-label={rate ? "Pause" : "Play"} title={rate ? "Pause (Space)" : "Play (Space)"} onClick={() => player.toggle()}>
-        <Icon>{rate ? <path d="M4 3h3v10H4zM9 3h3v10H9z" /> : <path d="M4 2.5v11l9-5.5z" />}</Icon></button>
-      <button aria-label="Back one frame" title="Back one frame (←)" onClick={() => player.step(-1)}><Icon><path d="M10.5 3v10L4.5 8zM3 3h1.4v10H3z" /></Icon></button>
-      <button aria-label="Forward one frame" title="Forward one frame (→)" onClick={() => player.step(1)}><Icon><path d="M5.5 3v10l6-5zM11.6 3H13v10h-1.4z" /></Icon></button>
-      <Clock duration={view.duration} />
-      {rate !== 0 && rate !== 1 && <span className="rate">{rate}×</span>}
-      <span className="grow" />
-      <button aria-pressed={muted} onClick={() => player.toggleMute()} title="Mute (M)">{muted ? "Unmute" : "Mute"}</button>
-      <span className="zoom"><button aria-label="Zoom timeline out" disabled={zoom <= 1} onClick={() => setZoom(zoom / 1.6)}>−</button><button disabled={zoom <= 1} onClick={() => setZoom(1)}>Fit</button><button aria-label="Zoom timeline in" onClick={() => setZoom(zoom * 1.6)}>+</button></span>
-    </div>
-  );
-}
-const Icon = ({ children }: { children: ReactNode }) => <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">{children}</svg>;
-function Clock({ duration }: { duration: number }) { const t = useTime(); return <span className="clock"><b>{clock(t)}</b> / {clock(duration)}</span>; }
-
 function FirstRun({ library }: { library: Library }) {
   const some = library.projects.some((p) => !p.error);
   return <><strong>{some ? "No edits to review yet" : "Nothing to review yet"}</strong>
@@ -373,8 +388,9 @@ function FirstRun({ library }: { library: Library }) {
 const KEYS: [string, string][] = [
   ["N", "Note this moment"], ["[ and ]", "Mark the start and end of a stretch"], ["R", "Mark an area, then arrows and Shift+arrows"], ["Enter", "Save the note"], ["Esc", "Cancel"],
   ["↑ ↓", "Previous or next note"], ["E", "Edit the selected note"], ["Delete", "Delete it (⌘Z brings it back)"],
-  ["Space or K", "Play or pause"], ["J and L", "Play back or forward; press again for faster"], ["← →", "One frame; with Shift, one second"], ["Home End", "Start or end"],
+  ["Space or K", "Play or pause"], ["J and L", "Play back or forward; press again for faster"], ["< and >", "Slower or faster"], ["← →", "One frame; with Shift, one second"], ["Home End", "Start or end"],
   ["C", "Compare with the previous version"], ["T", "Notes or transcript"], ["M", "Mute"], ["+ −", "Zoom the timeline (or pinch)"],
+  ["F", "Fullscreen (or double-click the video)"], ["1, 2, 3", "Show or hide the versions, the timeline, the notes"],
 ];
 function Help({ dialog }: { dialog: RefObject<HTMLDialogElement | null> }) {
   return <dialog ref={dialog} aria-label="Keyboard shortcuts" onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>

@@ -26,6 +26,8 @@ export type VersionView = {
   untranscribed: string[];
   /** Overlays whose anchor was cut. */
   dropped: string[];
+  /** The sound of the rendered file as a picture, stretched over its whole length. */
+  wave?: { url: string };
   strip?: { url: string; count: number; columns: number; rows: number };
 };
 export type NoteView = Note & { version: number };

@@ -1,12 +1,18 @@
 import { useSyncExternalStore } from "react";
 import { clamp } from "./util.ts";
 
+export const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2];
+const SPEED = "cutroom-speed";
+const savedSpeed = () => { try { const s = Number(localStorage.getItem(SPEED)); return SPEEDS.includes(s) ? s : 1; } catch { return 1; } };
+
 /**
  * Owns playback. Time lives outside React so playing does not re-render the page.
  * Time is always the start of a whole frame; seeks land mid-frame so browsers cannot round to the neighbour.
  */
 export class Player {
-  time = 0; playing = false; rate = 1; muted = false;
+  time = 0; playing = false; muted = false;
+  /** The speed the user chose, and the one in use now, which J and L change until playback stops. */
+  speed = savedSpeed(); rate = this.speed;
   /** True when the second video has no matching moment. */
   gap = false;
   private fps = 30; private duration = 0;
@@ -62,7 +68,14 @@ export class Player {
   /** Moves by whole frames and stops playback. */
   step(frames: number) { this.pause(); this.seek((Math.round(this.time * this.fps) + frames) / this.fps); }
   get canPlay() { return !!this.lead; }
-  play(rate = 1) {
+  setSpeed(speed: number) {
+    this.speed = speed;
+    try { localStorage.setItem(SPEED, String(speed)); } catch { /* It still holds until reload. */ }
+    if (this.playing && this.rate > 0) this.play(speed); else { if (!this.playing) this.rate = speed; this.emitState(); }
+  }
+  /** The next faster or slower speed in the menu. */
+  changeSpeed(direction: 1 | -1) { const next = direction > 0 ? SPEEDS.find((s) => s > this.speed) : SPEEDS.findLast((s) => s < this.speed); if (next) this.setSpeed(next); }
+  play(rate = this.speed) {
     if (!this.lead) return;
     if (rate > 0 && this.time >= this.duration - 1.5 / this.fps) this.seek(0);
     this.rate = rate; this.playing = true; this.exact = this.time; this.last = performance.now();
@@ -77,13 +90,13 @@ export class Player {
     if (!this.playing) return;
     this.playing = false; cancelAnimationFrame(this.raf);
     if (this.lead) { this.lead.pause(); if (this.rate > 0) this.setTime(this.lead.currentTime); this.put(this.lead, this.time); }
-    this.rate = 1; this.follow(); this.emitState();
+    this.rate = this.speed; this.follow(); this.emitState();
   }
   toggle() { if (this.playing) this.pause(); else this.play(); }
-  /** J and L: repeated presses go 1x, 2x, 4x in that direction. */
+  /** J and L: starts at the chosen speed; each further press in that direction doubles it, up to 4x. */
   shuttle(direction: 1 | -1) {
     const same = this.playing && Math.sign(this.rate) === direction;
-    this.play(direction * (same ? Math.min(4, Math.abs(this.rate) * 2) : 1));
+    this.play(direction * (same ? Math.min(4, Math.abs(this.rate) * 2) : this.speed));
   }
   private tick = (now: number) => {
     const v = this.lead;
@@ -104,5 +117,6 @@ export class Player {
 export const player = new Player();
 export const useTime = () => useSyncExternalStore(player.onTime, () => player.time);
 export const usePlaying = () => useSyncExternalStore(player.onState, () => player.playing ? player.rate : 0);
+export const useSpeed = () => useSyncExternalStore(player.onState, () => player.speed);
 export const useMuted = () => useSyncExternalStore(player.onState, () => player.muted);
 export const useGap = () => useSyncExternalStore(player.onState, () => player.gap);

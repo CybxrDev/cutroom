@@ -12,7 +12,7 @@ import { Note, Rect } from "../core/schema.ts";
 import { getTimeline, updateNotes } from "../core/store.ts";
 import { outputDuration } from "../core/time.ts";
 import { allRenders, sharedRender, shareRender, shown } from "./renders.ts";
-import { poster, strip } from "./thumbs.ts";
+import { poster, strip, wave } from "./thumbs.ts";
 import type { ChangeEvent, Library, Quality } from "./types.ts";
 import { agentPrompt, findVersion, HttpError, message, outputNotes, projectSummaries, renderFile, versionView, VIDEO_TYPES } from "./view.ts";
 import { watchProjects } from "./watch.ts";
@@ -246,10 +246,10 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
     const file = await renderFile(p, o, version);
     if (!file) throw new HttpError(404, "This version has not been rendered.");
     if (kind === "video") return sendVideo(req, res, file, query.has("download") ? `${o}-v${n}${extname(file.path)}` : undefined);
-    if (kind !== "poster.jpg" && kind !== "strip.jpg") throw new HttpError(404, "Not found.");
+    if (kind !== "poster.jpg" && kind !== "strip.jpg" && kind !== "wave.png") throw new HttpError(404, "Not found.");
     const view = await versionView(p, o, n);
-    const picture = kind === "poster.jpg" ? await poster(file, view.duration) : await strip(file, view.duration, view.strip!);
-    res.writeHead(200, { ...SECURITY, "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400" });
+    const picture = kind === "poster.jpg" ? await poster(file, view.duration) : kind === "wave.png" ? await wave(file, view.duration) : await strip(file, view.duration, view.strip!);
+    res.writeHead(200, { ...SECURITY, "Content-Type": kind === "wave.png" ? "image/png" : "image/jpeg", "Cache-Control": "private, max-age=86400" });
     res.end(picture);
   }
 

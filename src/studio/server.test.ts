@@ -159,10 +159,10 @@ test("video supports range requests", async () => {
   assert.deepEqual([head.status, head.headers["content-length"], head.body.length], [200, String(size), 0]);
   assert.deepEqual([parseRange("bytes=5-2", 10), parseRange("bytes=0-0", 10), parseRange("bytes=-0", 10), parseRange("junk", 10)], [undefined, { start: 0, end: 0 }, null, undefined]);
 });
-test("preview pictures are JPEG", async () => {
-  for (const kind of ["poster.jpg", "strip.jpg"]) {
+test("preview pictures of the video and its sound", async () => {
+  for (const [kind, type, start] of [["poster.jpg", "image/jpeg", "ffd8"], ["strip.jpg", "image/jpeg", "ffd8"], ["wave.png", "image/png", "8950"]] as const) {
     const r = await raw(media.replace("video", kind));
-    assert.deepEqual([r.status, r.body.subarray(0, 2).toString("hex")], [200, "ffd8"], kind);
+    assert.deepEqual([r.status, r.headers["content-type"], r.body.subarray(0, 2).toString("hex")], [200, type, start], kind);
   }
 });
 

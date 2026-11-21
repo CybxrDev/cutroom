@@ -101,13 +101,15 @@ export async function versionView(projectId: string, outputId: string, n: number
     ...t.audio.sfx.flatMap((s) => lane("sfx", s.id, s.sound, resolveAnchor(t, s.at, map), 0.4)),
   ];
   const file = await renderFile(projectId, outputId, version);
+  const stamp = file && Math.round(file.mtimeMs).toString(36);
   const count = Math.max(4, Math.min(80, Math.ceil(duration * 2)));
   return {
     projectId, outputId, n, width: t.format.width, height: t.format.height, fps: t.format.fps, duration,
     clips: clipSpans(t).map(({ clip: c, start, end }) => ({ id: c.id, mediaId: c.mediaId, name: name(c.mediaId), start, end, in: c.in, out: c.out, speed: c.speed, layout: c.layout.type })),
     overlays, audio, dropped, untranscribed: mute.map(name),
     words: outputWords(t, map).map((w) => ({ key: `${w.clipId}:${w.id}`, clipId: w.clipId, text: t.captions.corrections[`${w.mediaId}:${w.id}`] ?? w.text, start: w.start, end: w.end, filler: w.filler ?? false })),
-    strip: file && { url: `${base(projectId, outputId, n)}/strip.jpg?v=${Math.round(file.mtimeMs).toString(36)}`, count, columns: 10, rows: Math.ceil(count / 10) },
+    wave: file && { url: `${base(projectId, outputId, n)}/wave.png?v=${stamp}` },
+    strip: file && { url: `${base(projectId, outputId, n)}/strip.jpg?v=${stamp}`, count, columns: 10, rows: Math.ceil(count / 10) },
   };
 }
 /** Prefer the words on a graphic to its template name: that is how the user recognises it. */

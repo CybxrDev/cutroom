@@ -37,5 +37,10 @@ export const wordsIn = (v: VersionView, start: number, end = start) => {
   const hits = v.words.filter((w) => w.start < Math.max(end, start + 0.01) && w.end > start).map((w) => w.text);
   return hits.length > 7 ? `${hits.slice(0, 3).join(" ")} … ${hits.slice(-3).join(" ")}` : hits.join(" ");
 };
+/** The frame of the preview sheet nearest to a time, as a background `height` pixels tall. */
+export function stripTile(v: VersionView, t: number, height: number) {
+  const s = v.strip!, w = height * v.width / v.height, i = clamp(Math.floor(t / v.duration * s.count), 0, s.count - 1);
+  return { backgroundImage: `url("${s.url}")`, backgroundSize: `${s.columns * w}px ${s.rows * height}px`, backgroundPosition: `${-(i % s.columns) * w}px ${-Math.floor(i / s.columns) * height}px` };
+}
 export const byTime = (a: NoteView, b: NoteView) => a.version - b.version || a.start - b.start;
 export const isTyping = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));

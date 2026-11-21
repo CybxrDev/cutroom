@@ -1,16 +1,17 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, PointerEvent } from "react";
-import type { LaneItem, NoteView, VersionView } from "../../src/studio/types.ts";
+import type { NoteView, VersionView } from "../../src/studio/types.ts";
 import { player } from "./player.ts";
-import { clamp, clock, shortClock } from "./util.ts";
+import { clamp, clock, shortClock, stripTile } from "./util.ts";
 
 type Mark = { start: number; end?: number };
 type Props = {
   view: VersionView; notes: NoteView[]; numbers: Map<string, number>; selected?: string; mark?: Mark;
-  zoom: number; setZoom: (z: number) => void;
+  /** Chosen by the user. Without it the timeline is as tall as its rows. */
+  height?: number; zoom: number; setZoom: (z: number) => void;
   onMark: (m: Mark | undefined, done: boolean) => void; onPick: (n: NoteView) => void;
 };
-const PAD = 12, CLIP_H = 46, PIN = 22;
+const PAD = 12, CLIP_H = 46, CLIP_MOST = 200, PIN = 22, LABEL = 170, RULER = 24, NOTE_H = 24, ROW_H = 18, ROW_MOST = 26, GAP = 3, END = 8;
 
 /** Packs overlapping items into as few rows as possible. */
 function rows<T extends { start: number; end: number }>(items: T[]) {
@@ -22,9 +23,9 @@ function rows<T extends { start: number; end: number }>(items: T[]) {
   return out;
 }
 
-export function Timeline({ view, notes, numbers, selected, mark, zoom, setZoom, onMark, onPick }: Props) {
+export function Timeline({ view, notes, numbers, selected, mark, height, zoom, setZoom, onMark, onPick }: Props) {
   const scroller = useRef<HTMLDivElement>(null), head = useRef<HTMLDivElement>(null), ghost = useRef<HTMLDivElement>(null);
-  const [port, setPort] = useState({ left: 0, width: 0 });
+  const [port, setPort] = useState({ left: 0, width: 0, height: 0, bar: 0 });
   const drag = useRef<{ x: number; t: number; mode: "scrub" | "range"; moved: boolean } | null>(null);
   const { duration, fps } = view;
   const scale = Math.max(0.01, (port.width - PAD * 2) / duration) * zoom;
@@ -36,7 +37,7 @@ export function Timeline({ view, notes, numbers, selected, mark, zoom, setZoom, 
 
   useLayoutEffect(() => {
     const el = scroller.current!;
-    const read = () => setPort({ left: el.scrollLeft, width: el.clientWidth });
+    const read = () => setPort({ left: el.scrollLeft, width: el.clientWidth, height: el.clientHeight, bar: el.offsetHeight - el.clientHeight });
     const o = new ResizeObserver(read);
     o.observe(el); el.addEventListener("scroll", read, { passive: true });
     return () => { o.disconnect(); el.removeEventListener("scroll", read); };
@@ -103,34 +104,50 @@ export function Timeline({ view, notes, numbers, selected, mark, zoom, setZoom, 
   const overlayRows = useMemo(() => rows(view.overlays), [view]), audioRows = useMemo(() => rows(view.audio), [view]);
 
   // Overlapping notes stack so each stays clickable. The lane keeps its height while there are none.
-  const noteRows = useMemo(() => {
-    const items = notes.map((note) => { const start = Math.min(note.start, duration - PIN / scale); return { note, start, end: Math.max(note.end ?? 0, start + PIN / scale) }; });
-    const all = rows(items);
+  const [noteRows, labelledRows] = useMemo(() => {
+    const pack = (room: number) => rows(notes.map((note) => {
+      const flip = note.end === undefined && x(note.start) + room > width, start = flip ? note.start - room / scale : note.start;
+      return { note, flip, start, end: Math.max(note.end ?? 0, start + (note.end === undefined ? room : PIN) / scale) };
+    }));
+    const all = pack(PIN);
     // Past three rows the footage matters more; the rest share the last row and stay reachable from the list.
-    return all.length > 3 ? [...all.slice(0, 2), all.slice(2).flat()] : all.length ? all : [[]];
-  }, [notes, scale, duration]);
+    return [all.length > 3 ? [...all.slice(0, 2), all.slice(2).flat()] : all.length ? all : [[]], pack(LABEL)];
+  }, [notes, scale, width]);
 
+
+  // A taller timeline first shows every note with its words, then the sound, then larger pictures and rows.
+  const others = 1 + overlayRows.length + audioRows.length;
+  const natural = RULER + Math.min(3, notes.length ? noteRows.length : 1) * NOTE_H + CLIP_H + others * (ROW_H + GAP) + END;
+  let free = height === undefined ? 0 : Math.max(0, port.height - natural);
+  const take = (n: number) => { free -= n; return n; };
+  const more = (labelledRows.length - noteRows.length) * NOTE_H, labelled = notes.length > 0 && free >= Math.max(16, more + 8);
+  const lanes = labelled ? labelledRows : noteRows;
+  if (labelled) take(Math.max(0, more));
+  const waveH = view.wave && free >= 32 ? take(clamp(Math.round(free * 0.3), 28, 100) + GAP) - GAP : 0;
+  const clipH = CLIP_H + take(Math.min(CLIP_MOST - CLIP_H, Math.round(free * 0.8)));
+  const rowH = ROW_H + Math.min(ROW_MOST - ROW_H, Math.floor(free / others)), row = { height: rowH, lineHeight: `${rowH}px` };
   return (
-    <section className="timeline" aria-label="Timeline">
+    <section id="part-timeline" className="timeline" aria-label="Timeline" style={{ height: height ?? natural + port.bar + 1, maxHeight: height === undefined ? "50%" : undefined }}>
       <div className="timeline-scroll" ref={scroller}>
         <div className="timeline-body" style={{ width: zoom === 1 ? "100%" : width }}>
           <div className="ruler" onPointerDown={(e) => down(e, "scrub")} {...lost}>
             {ticks.map((t) => <span key={t} style={{ left: x(t) }}>{step < 1 ? clock(t).replace(/0$/, "") : shortClock(t)}</span>)}
           </div>
           <div className="lanes" onPointerDown={(e) => down(e, "range")} {...lost}>
-            {noteRows.map((r, i) => <div key={i} className="lane lane-notes">
-              {r.map(({ note: n }) => (
-                <button key={n.id} className={`pin ${n.end === undefined ? "" : "pin-range"} ${x(n.start) + PIN > width ? "pin-flip" : ""} ${n.status} ${n.id === selected ? "is-selected" : ""}`} style={n.end === undefined ? { left: x(n.start) } : box(n.start, n.end)}
-                  title={n.text} aria-label={`Note ${numbers.get(n.id)} at ${clock(n.start)}: ${n.text}`} onPointerDown={(e) => e.stopPropagation()} onClick={() => onPick(n)}>{numbers.get(n.id)}</button>
+            {lanes.map((r, i) => <div key={i} className="lane lane-notes">
+              {r.map(({ note: n, flip }) => (
+                <button key={n.id} className={`pin ${n.end === undefined ? "" : "pin-range"} ${flip ? "pin-flip" : ""} ${n.status} ${n.id === selected ? "is-selected" : ""}`} style={n.end === undefined ? { left: x(n.start) } : box(n.start, n.end)}
+                  title={n.text} aria-label={`Note ${numbers.get(n.id)} at ${clock(n.start)}: ${n.text}`} onPointerDown={(e) => e.stopPropagation()} onClick={() => onPick(n)}>{numbers.get(n.id)}{labelled && <span>{n.text}</span>}</button>
               ))}
             </div>)}
-            <div className="lane lane-clips" style={{ height: CLIP_H }}>
-              <Film view={view} scale={scale} from={from} to={to} />
+            <div className="lane lane-clips" style={{ height: clipH }}>
+              <Film view={view} height={clipH} scale={scale} from={from} to={to} />
               {visible(view.clips).map((c) => <div key={c.id} className={`clip ${(c.end - c.start) * scale < 12 ? "thin" : ""}`} style={box(c.start, c.end)} title={`${c.name}, ${clock(c.in)} to ${clock(c.out)}${c.speed === 1 ? "" : `, ${c.speed}x`}`}>{(c.end - c.start) * scale > 44 && <span>{c.name}{c.speed === 1 ? "" : ` ${c.speed}x`}</span>}</div>)}
             </div>
-            <div className="lane lane-words">{visible(view.words).map((w) => <div key={w.key} className="word" style={box(w.start, w.end)} title={w.text}>{scale > 45 && w.text}</div>)}</div>
-            {overlayRows.map((r, i) => <div key={i} className="lane lane-items">{visible(r).map((o) => <div key={o.id} className={`item ${o.kind}`} style={box(o.start, o.end)} title={o.label}>{o.label}</div>)}</div>)}
-            {audioRows.map((r, i) => <div key={i} className="lane lane-items lane-audio">{visible(r).map((o) => <div key={o.id} className={`item ${o.kind}`} style={box(o.start, o.end)} title={o.label}>{o.label}</div>)}</div>)}
+            {waveH > 0 && <div className="lane lane-wave" style={{ height: waveH }}><img src={view.wave!.url} alt="" draggable={false} style={box(0, duration)} onError={(e) => { e.currentTarget.hidden = true; }} /></div>}
+            <div className="lane lane-words" style={row}>{visible(view.words).map((w) => <div key={w.key} className="word" style={box(w.start, w.end)} title={w.text}>{scale > 45 && w.text}</div>)}</div>
+            {overlayRows.map((r, i) => <div key={i} className="lane lane-items" style={row}>{visible(r).map((o) => <div key={o.id} className={`item ${o.kind}`} style={box(o.start, o.end)} title={o.label}>{o.label}</div>)}</div>)}
+            {audioRows.map((r, i) => <div key={i} className="lane lane-items lane-audio" style={row}>{visible(r).map((o) => <div key={o.id} className={`item ${o.kind}`} style={box(o.start, o.end)} title={o.label}>{o.label}</div>)}</div>)}
           </div>
           <div className="ghost" ref={ghost} />
           {mark && <MarkBand mark={mark} x={x} duration={duration} fps={fps} timeAt={timeAt} onMark={onMark} />}
@@ -160,13 +177,11 @@ function MarkBand({ mark, x, duration, fps, timeAt, onMark }: { mark: Mark; x: (
 }
 
 /** Frames along the clip lane, drawn only where visible. */
-const Film = memo(function Film({ view, scale, from, to }: { view: VersionView; scale: number; from: number; to: number }) {
-  const s = view.strip;
-  if (!s) return null;
-  const w = CLIP_H * view.width / view.height, total = view.duration * scale, tiles = [];
+const Film = memo(function Film({ view, height, scale, from, to }: { view: VersionView; height: number; scale: number; from: number; to: number }) {
+  if (!view.strip) return null;
+  const w = height * view.width / view.height, total = view.duration * scale, tiles = [];
   for (let i = Math.max(0, Math.floor(from * scale / w)); i * w < Math.min(total, to * scale); i++) {
-    const frame = clamp(Math.floor((i + 0.5) * w / total * s.count), 0, s.count - 1);
-    tiles.push(<div key={i} className="film" style={{ left: PAD + i * w, width: Math.min(w, total - i * w), backgroundImage: `url("${s.url}")`, backgroundSize: `${s.columns * w}px ${s.rows * CLIP_H}px`, backgroundPosition: `${-(frame % s.columns) * w}px ${-Math.floor(frame / s.columns) * CLIP_H}px` }} />);
+    tiles.push(<div key={i} className="film" style={{ left: PAD + i * w, width: Math.min(w, total - i * w), ...stripTile(view, (i + 0.5) * w / scale, height) }} />);
   }
   return tiles;
 });

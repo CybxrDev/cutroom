@@ -1,7 +1,7 @@
 /**
  * Drives the real app in Chromium and prints one line per check.
  *   node src/studio/walkthrough.ts [--out <folder for screenshots>] [--footage <folder with talking-raw.mp4, devlog.mp4, talking-retakes.mp4>]
- * With --footage it also checks a 12 minute edit.
+ * With --footage it also checks a 12 minute edit. With --app <folder> it uses an app built there and leaves the served one alone.
  */
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
 import type { Page } from "playwright-core";
 
-const { values: args } = parseArgs({ options: { out: { type: "string" }, footage: { type: "string" } } });
+const { values: args } = parseArgs({ options: { out: { type: "string" }, app: { type: "string" }, footage: { type: "string" } } });
 const temp = await mkdtemp(join(tmpdir(), "cutroom-walk-"));
 process.env.CUTROOM_HOME = join(temp, "home");
 const { makeFixture, addLongEdit } = await import("./fixture.ts");
@@ -32,7 +32,7 @@ const near = (a: number, b: number, by: number, what: string) => want(Math.abs(a
 const file = (name: string) => { const f = args.footage && join(args.footage, name); return f && existsSync(f) ? f : undefined; };
 const fx = await makeFixture({ talk: file("talking-raw.mp4"), wide: file("devlog.mp4") });
 const { projectId, outputId } = fx.short;
-let studio = await startStudio({ port: 0 });
+let studio = await startStudio({ appDir: args.app, port: 0 });
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: studio.url });
@@ -159,8 +159,8 @@ await check("copies a prompt with every open note", async () => {
   want(open.length > 5 && open.every((n) => text.includes(n.text) && text.includes(n.id)), "a note is missing");
 });
 await check("J, K and L", async () => {
-  await press("Home", "l"); await page.waitForTimeout(500); await press("l"); await page.getByText("2×", { exact: true }).waitFor(); await page.waitForTimeout(600); await press("j");
-  await page.getByText("-1×", { exact: true }).waitFor(); const a = await clockText(); await page.waitForTimeout(700); const b = await clockText(); await press("k"); want(b < a - 0.3, `did not go back: ${a} to ${b}`);
+  await press("Home", "l"); await page.waitForTimeout(500); await press("l"); await page.locator(".rate", { hasText: /^2×$/ }).waitFor(); await page.waitForTimeout(600); await press("j");
+  await page.locator(".rate", { hasText: /^-1×$/ }).waitFor(); const a = await clockText(); await page.waitForTimeout(700); const b = await clockText(); await press("k"); want(b < a - 0.3, `did not go back: ${a} to ${b}`);
   const c = await clockText(); await page.waitForTimeout(200); want(await clockText() === c, "K did not stop");
 });
 await check("a new version appears live without taking over", async () => {
@@ -175,6 +175,90 @@ await check("a version without a render explains itself and hides the render act
   await page.locator(".output-head", { hasText: "Square teaser" }).click(); await page.getByText("v1 is not rendered yet").waitFor();
   want(await page.getByRole("button", { name: /Render/ }).count() === 0, "render offered without a callback"); await shot("1440-unrendered");
   await dragTo(await lane(5), await lane(9)); await page.keyboard.type("x"); await input.fill(""); await press("Escape");
+});
+
+// Layout. Everything below leaves the layout and speed as it found them.
+const box = async (selector: string) => (await page.locator(selector).boundingBox())!;
+const open = async (at: Parameters<typeof studio.link>[0]) => { await page.goto("about:blank"); await page.goto(studio.link(at)); await page.locator(".region-layer").waitFor(); await settled(); };
+const drag = async (part: string, dx: number, dy: number) => { const b = await box(`.split-${part}`), at = { x: b.x + b.width / 2, y: b.y + b.height / 2 }; await dragTo(at, { x: at.x + dx, y: at.y + dy }); };
+const speedOver = async (ms: number) => { const read = () => page.evaluate(() => { const v = [...document.querySelectorAll("video")].at(-1)!; return [v.currentTime, performance.now() / 1000] as const; }); const [a, s] = await read(); await page.waitForTimeout(ms); const [b, e] = await read(); return (b - a) / (e - s); };
+await check("plays at half and double speed, by menu and keys, and remembers it", async () => {
+  await open({ projectId, outputId, version: 2, t: 0 });
+  await page.getByLabel("Playback speed").selectOption("2"); await press("Space"); await page.waitForTimeout(600); const fast = await speedOver(2000); await press("k");
+  await press("Home"); for (let i = 0; i < 5; i++) await press("Shift+<"); await press("Space"); await page.waitForTimeout(400); const slow = await speedOver(1500);
+  await press("Shift+>"); near(await lead.evaluate((v: HTMLVideoElement) => v.playbackRate), 0.75, 0.001, "changed while playing"); await press("k");
+  want(await lead.evaluate((v: HTMLVideoElement) => v.preservesPitch), "pitch is not kept");
+  near(fast, 2, 0.12, "double"); near(slow, 0.5, 0.05, "half");
+  await page.reload(); await settled(); want(await page.getByLabel("Playback speed").inputValue() === "0.75", "forgotten on reload"); return `measured ${fast.toFixed(2)}x and ${slow.toFixed(2)}x`;
+});
+await check("double speed stays together when comparing", async () => {
+  await page.getByLabel("Playback speed").selectOption("2"); await page.getByLabel("Compare with").selectOption("1"); await page.locator(".frame.second video").waitFor(); await press("Home"); await settled(); await press("Space"); await page.waitForTimeout(1000);
+  const drift: number[] = []; for (let i = 0; i < 20; i++) { drift.push(await page.evaluate(() => { const [b, a] = document.querySelectorAll("video"); return Math.abs(b!.currentTime - a!.currentTime - 1); })); await page.waitForTimeout(60); }
+  const speed = await speedOver(1000); await press("k", "Escape"); await page.getByLabel("Playback speed").selectOption("1");
+  want(Math.max(...drift) < 0.2, `drift ${drift.map((q) => q.toFixed(2))}`); near(speed, 2, 0.15, "speed"); return `worst drift ${(Math.max(...drift) * 1000).toFixed(0)}ms`;
+});
+await check("edges drag, stop at their limits, remember, and reset on double-click", async () => {
+  await page.setViewportSize({ width: 1440, height: 900 }); await open({ projectId, outputId, version: 2, t: 7 });
+  const was = { rail: await box(".rail"), panel: await box(".panel"), timeline: await box(".timeline") }, clip = (await box(".lane-clips")).height;
+  await shot("layout-default");
+  await drag("rail", 60, 0); near((await box(".rail")).width, was.rail.width + 60, 2, "rail"); await drag("panel", -120, 0); near((await box(".panel")).width, was.panel.width + 120, 2, "panel");
+  await drag("timeline", 0, -200); near((await box(".timeline")).height, was.timeline.height + 200, 2, "timeline");
+  want((await box(".lane-clips")).height > clip * 1.8, "pictures did not grow"); await page.locator(".lane-wave img").waitFor(); await page.waitForFunction(() => document.querySelector<HTMLImageElement>(".lane-wave img")!.naturalWidth > 0);
+  want(await page.locator(".pin span").count() > 3, "notes do not show their words"); await shot("layout-large-timeline");
+  await page.reload(); await settled(); near((await box(".timeline")).height, was.timeline.height + 200, 2, "remembered");
+  await drag("timeline", 0, -900); want((await box(".stage")).height >= 119, "video squeezed away"); await shot("layout-largest-timeline");
+  await drag("rail", 900, 0); await drag("panel", -900, 0); want((await box(".centre")).width > 400, "centre squeezed away");
+  for (const p of ["rail", "panel", "timeline"] as const) { const b = await box(`.split-${p}`); await page.mouse.dblclick(b.x + b.width / 2, b.y + b.height / 2); }
+  near((await box(".rail")).width, was.rail.width, 1, "rail reset"); near((await box(".panel")).width, was.panel.width, 1, "panel reset"); near((await box(".timeline")).height, was.timeline.height, 1, "timeline reset");
+});
+await check("edges and areas by keyboard, and by dragging shut", async () => {
+  const was = (await box(".timeline")).height; await page.locator(".split-timeline").focus(); await press("ArrowUp", "ArrowUp", "Shift+ArrowUp"); near((await box(".timeline")).height, was + 96, 2, "arrows");
+  want(Number(await page.locator(".split-timeline").getAttribute("aria-valuenow")) > was, "value not told"); await press("Enter"); await page.locator(".timeline").waitFor({ state: "detached" }); await press("Enter"); near((await box(".timeline")).height, was + 96, 2, "came back smaller");
+  await drag("timeline", 0, 500); await page.locator(".timeline").waitFor({ state: "detached" }); await drag("timeline", 0, -180); near((await box(".timeline")).height, 180, 8, "pulled open");
+  await page.locator(".split-timeline").dblclick(); await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  const wide = (await box(".centre")).width; await press("1", "3"); near((await box(".centre")).width, 1440, 1, "both sides hidden"); want(wide < 1000, "odd start"); await shot("layout-no-sides"); await press("1", "3"); near((await box(".centre")).width, wide, 1, "both back");
+});
+const barHidden = () => page.waitForFunction(() => getComputedStyle(document.querySelector(".video-bar")!).opacity === "0");
+const barShown = () => page.waitForFunction(() => getComputedStyle(document.querySelector(".video-bar")!).opacity === "1");
+await check("without the timeline, controls lie on the video", async () => {
+  await page.getByRole("button", { name: "Hide the timeline" }).click(); await page.locator(".video-bar").waitFor(); want(await page.locator(".transport").count() === 0, "two sets of controls");
+  await page.getByRole("button", { name: "Hide the notes" }).click();
+  const p = await box(".progress"); await page.mouse.move(p.x + p.width * 0.51, p.y + 9); await page.locator(".bubble").getByText("0:10.").waitFor(); await page.waitForTimeout(200); await shot("bar-bubble");
+  await page.mouse.click(p.x + p.width * 0.25, p.y + 9); near(await clockText(), 5, 0.1, "seek"); await dragTo({ x: p.x + p.width * 0.25, y: p.y + 9 }, { x: p.x + p.width * 0.4, y: p.y + 9 }); near(await clockText(), 8, 0.1, "drag");
+  await page.locator(".progress-mark[aria-label*='Too slow']").click(); await page.locator(".bar-note").waitFor();
+  await press("Space"); await page.mouse.move(700, 300); await barHidden(); await shot("bar-asleep"); await page.mouse.move(705, 310); await barShown(); await barHidden();
+  await page.getByRole("button", { name: "Pause", exact: true }).focus(); await barShown(); await page.waitForTimeout(3000); await barShown(); await press("Enter"); want(await page.evaluate(() => [...document.querySelectorAll("video")].every((v) => v.paused)), "button did not pause");
+  await page.reload(); await page.locator(".video-bar").waitFor(); want(await page.locator(".timeline").count() === 0 && !await page.locator(".panel").isVisible(), "not remembered");
+  await settled(); await shot("bar-1440-tall"); await open({ ...fx.wide, version: 1, t: 10 }); await page.waitForTimeout(200); await shot("bar-1440-wide");
+});
+await check("fullscreen: keys, controls and a note", async () => {
+  for (const [name, at] of [["wide", { ...fx.wide, version: 1, t: 10 }], ["tall", { projectId, outputId, version: 2, t: 9 }]] as const) {
+    await open(at); await page.evaluate(() => (document.activeElement as HTMLElement).blur()); await press("f"); await page.waitForFunction(() => !!document.fullscreenElement);
+    await page.waitForFunction(() => Math.abs(document.querySelector(".stage")!.clientHeight - innerHeight) < 2); await page.waitForTimeout(200); await shot(`full-${name}`);
+    const v = await box(".region-layer"), size = page.viewportSize()!; want(v.height > size.height - 3 || v.width > size.width - 3, `video does not fill: ${JSON.stringify(v)}`);
+    await press("ArrowRight"); await press("Space"); await page.waitForTimeout(500); await press("n"); await page.keyboard.type(`From fullscreen, ${name}`); await page.waitForTimeout(100); await shot(`full-${name}-note`);
+    const c = await box(".composer"); want(c.y + c.height < size.height && c.x >= 0 && c.x + c.width <= size.width && await input.evaluate((e) => e === document.activeElement), "note field is not there"); if (name === "tall") want(c.x > v.x + v.width, "note covers an upright video");
+    await press("Enter"); await page.waitForFunction(() => [...document.querySelectorAll("video")].some((x) => !x.paused)); await press("k");
+    let saved = false; for (let i = 0; i < 40 && !saved; i++) { saved = (await getNotes(at.projectId, at.outputId, at.version)).some((n) => n.text === `From fullscreen, ${name}`); if (!saved) await page.waitForTimeout(50); } want(saved, "not saved");
+    await press("n"); await page.keyboard.type("no"); await press("Escape"); want(await page.evaluate(() => !!document.querySelector(".is-full")), "Escape left fullscreen instead of the note");
+    await press("Escape"); await page.waitForFunction(() => !document.fullscreenElement && !document.querySelector(".is-full"));
+  }
+  await page.locator(".region-layer").dblclick({ position: { x: 60, y: 60 } }); await page.waitForFunction(() => !!document.fullscreenElement); await page.mouse.move(400, 400); await page.getByRole("button", { name: "Leave fullscreen" }).click(); await page.waitForFunction(() => !document.querySelector(".is-full"));
+});
+await check("small windows with every combination of areas", async () => {
+  const bad: string[] = [];
+  for (const [w, h] of [[1280, 720], [900, 700], [700, 800], [420, 860]] as const) {
+    await page.setViewportSize({ width: w, height: h });
+    for (const hidden of [[], ["timeline"], ["panel"], ["rail", "timeline", "panel"]]) for (const sizes of [{}, { rail: 400, panel: 560, timeline: 600 }]) {
+      await page.evaluate((s) => localStorage.setItem("cutroom-layout", s), JSON.stringify({ sizes, hidden }));
+      const wide = w === 1280 || w === 700, name = `fit-${w}-${hidden.length === 3 ? "none" : hidden[0] ?? "all"}${"rail" in sizes ? "-large" : ""}`;
+      await open(wide ? { ...fx.wide, version: 1, t: 10 } : { projectId, outputId, version: 2, t: 9 }); await page.waitForTimeout(150); await shot(name);
+      const o = await page.evaluate(() => ({ over: document.documentElement.scrollWidth - innerWidth, video: document.querySelector("video")!.getBoundingClientRect().height,
+        cut: [...document.querySelectorAll<HTMLElement>(".centre button:not(.pin):not(.region):not(.progress-mark), .centre select, .topbar button, .topbar select")].filter((e) => e.offsetParent && (() => { const b = e.getBoundingClientRect(), c = (e.closest(".centre") ?? document.documentElement).getBoundingClientRect(); return b.right > c.right + 1 || b.left < c.left - 1; })()).map((e) => e.ariaLabel || e.innerText) }));
+      if (o.over > 0 || o.cut.length || o.video < 100) bad.push(`${name} ${JSON.stringify(o)}`);
+    }
+  }
+  await page.evaluate(() => localStorage.removeItem("cutroom-layout")); want(!bad.length, bad.join("; "));
 });
 for (const [w, h] of [[1440, 900], [1024, 768], [420, 860]] as const) await check(`fits ${w}px, vertical and wide`, async () => {
   await page.setViewportSize({ width: w, height: h });
@@ -214,14 +298,14 @@ if (long) await check("a 12 minute edit stays smooth", async () => {
 });
 await check("no errors in the browser console", async () => want(!complaints.length, complaints.slice(0, 3).join(" | ")));
 await check("says when Studio stops, and reconnects", async () => {
-  const { port } = studio; await studio.close(); await page.getByText("Studio has stopped").waitFor(); studio = await startStudio({ port });
+  const { port } = studio; await studio.close(); await page.getByText("Studio has stopped").waitFor(); studio = await startStudio({ appDir: args.app, port });
   await page.getByText("Studio has stopped").waitFor({ state: "detached" });
 });
 await check("renders from the app when it can, showing progress and failure", async () => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const { port } = studio; await studio.close();
   let finish = () => {}, tries = 0;
-  studio = await startStudio({ port, onRender: ({ version }) => enqueue("render", `v${version}`, async ({ report }) => {
+  studio = await startStudio({ appDir: args.app, port, onRender: ({ version }) => enqueue("render", `v${version}`, async ({ report }) => {
     if (++tries === 1) throw new Error("No space left on disk");
     report(0.42, "Encoding"); await new Promise<void>((r) => { finish = r; }); await fx.renderTeaser();
   }) });
@@ -232,7 +316,7 @@ await check("renders from the app when it can, showing progress and failure", as
 });
 await check("an empty folder explains the first step, and the first edit opens by itself", async () => {
   const { port } = studio; await studio.close(); const full = process.env.CUTROOM_HOME!;
-  process.env.CUTROOM_HOME = join(temp, "empty"); studio = await startStudio({ port });
+  process.env.CUTROOM_HOME = join(temp, "empty"); studio = await startStudio({ appDir: args.app, port });
   await page.goto("about:blank"); await page.goto(studio.url); await page.getByText("Nothing to review yet").waitFor(); await shot("1440-empty");
   await cp(join(full, "projects", projectId), join(temp, "empty", "projects", projectId), { recursive: true });
   await page.locator(".timeline").waitFor();
