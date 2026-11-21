@@ -250,6 +250,11 @@ test("a sentence broken off or joined in the middle is reported, fillers and an 
   assert.equal(await about([{ from: "p0", to: "p2" }, { from: "p5" }]), "");
   assert.equal(await about([{ from: "w7", to: "w9" }, { from: "w10", to: "w14" }]), "");
 });
+test("a chosen frame rate stays when the format changes", async () => {
+  const { t } = await make([{ from: "p0" }]), set = async (b: Timeline, s: object) => (await revise(b, { op: "set", set: s })).t;
+  const one = await set(await set(t, { format: "short" }), { fps: 60 }); assert.equal(one.format.fps, 60);
+  const two = await set(one, { format: "youtube" }); assert.deepEqual([two.format.width, two.format.fps], [1920, 60]);
+});
 test("a start for the second picture is kept or explained", async () => {
   const { t, e } = await make([{ from: "p4", layout: "pip", second: { media: "m2", from: 28 } }]);
   assert.equal(t.main[0]!.in, 28); assert.match(e.notes.join(), /m2 ends at 30\.0s.*last frame is held.*start it at 25\.5s or earlier/);

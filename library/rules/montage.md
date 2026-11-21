@@ -11,6 +11,7 @@ description: Clips cut to music, without commentary. Gameplay montages, travel, 
 3. The best shot belongs on the drop. Music `from` = time of the drop minus the time its clip starts in the edit.
 
 ## Choose the clips
+- Footage recorded at 60 frames a second: create the edit with `fps: 60`. Movement is smoother and hits land twice as exactly.
 - One idea per clip, clear in half a second. Look at the frames before using a moment.
 - Neighbours should differ in size, place or direction of movement. Never two alike in a row, unless the movement carries on from one into the other.
 - Start a clip when the movement starts, not before it, and leave half a second of footage free around it, so that it can move.

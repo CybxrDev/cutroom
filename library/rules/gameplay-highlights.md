@@ -12,6 +12,7 @@ description: Best moments from raw gameplay, with or without commentary. Montage
 4. Start each clip 2 to 4 seconds before the payoff, just enough to see what is at stake. End 0.5 to 1.5 seconds after it: include the reaction, then leave.
 
 ## Cutting
+- Footage recorded at 60 frames a second: create the edit with `fps: 60`.
 - Do not cut inside the decisive action. An unbroken take proves that it happened.
 - Remove running, menus, loading and respawning. If a wait builds tension, speed it up 2 to 4 times instead.
 - Replay a moment at 0.4 to 0.5 speed only if it was too fast to follow, and only after showing it at full speed. At most one replay per 30 seconds.

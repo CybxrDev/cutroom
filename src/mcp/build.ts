@@ -914,7 +914,10 @@ export class Editor {
       if (this.info && c.preset === usual.preset && c.position === usual.position && c.maxWords === usual.maxWords) { const { preset, position, maxWords } = { ...this.info.captions, ...now.captions }; Object.assign(c, { preset, position, maxWords }); }
       this.t.style = f.style; this.onStyle = now.backdrop.everywhere;
     }
-    if (f.format) { this.info = await loadFormat(f.format); this.t.format = { id: f.format, width: this.info.width, height: this.info.height, fps: this.info.fps }; }
+    // A frame rate that was chosen stays when only the shape of the picture changes.
+    const was = this.info ?? (this.t.format.id ? await loadFormat(this.t.format.id).catch(() => undefined) : undefined), own = was && this.t.format.fps !== was.fps ? this.t.format.fps : undefined;
+    if (f.format) { this.info = await loadFormat(f.format); this.t.format = { id: f.format, width: this.info.width, height: this.info.height, fps: own ?? this.info.fps }; }
+    if (f.fps) this.t.format.fps = f.fps;
     if (f.captions) await this.captions(f.captions);
     if (f.mask) this.mask(f.mask);
     if (f.denoise !== undefined) this.t.audio.denoise = f.denoise;

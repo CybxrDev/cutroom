@@ -20,7 +20,7 @@ import type { Context } from "./build.ts";
 import { describe, review } from "./describe.ts";
 import { largeFaces } from "./faces.ts";
 import { mediaFiles } from "./files.ts";
-import { CaptionsForm, ClipForm, ColorForm, MusicForm, Operation, OverlayForm, SfxForm, When } from "./forms.ts";
+import { Fps, CaptionsForm, ClipForm, ColorForm, MusicForm, Operation, OverlayForm, SfxForm, When } from "./forms.ts";
 import { alwaysRules, changeAlways, changeStated, getGuide, guideFor, guides, pickGuide, projectRules } from "./guides.ts";
 import { picture, sheet } from "./images.ts";
 import type { Frame } from "./images.ts";
@@ -300,7 +300,7 @@ Facecam over gameplay: clips from the facecam's words with layout "pip" or "spli
 Narration from a sound file: clips from its words, each with second as its picture: {"media": footage or image} or {"scene": id, "props": {...}}. Footage runs on under the voice.
 For several versions or lengths, create several edits. To change an edit, use revise_edit.`,
     input: z.strictObject({
-      project, title: z.string(), format: z.string().describe("Format id, such as short (vertical) or long (landscape). See library"), style: z.string().optional().describe("Style id. See library"),
+      project, title: z.string(), format: z.string().describe("Format id, such as short (vertical) or long (landscape). See library"), fps: Fps.optional(), style: z.string().optional().describe("Style id. See library"),
       clips: z.array(ClipForm).min(1), overlays: z.array(OverlayForm).optional().describe("Titles, graphics, b-roll and images on top"),
       music: z.array(MusicForm).optional(), sfx: z.array(SfxForm).optional(), captions: CaptionsForm.optional(),
       max_pause: z.number().min(0.1).max(10).optional().describe("Longest pause kept, seconds. Default: the format's advice, about 0.3 in short formats and 0.7 in long"),
@@ -308,7 +308,7 @@ For several versions or lengths, create several edits. To change an edit, use re
     }),
     run: async (a) => {
       const ctx = await loadContext(a.project), info = await loadFormat(a.format), guide = await guideFor(ctx.project, info.width > info.height), style = a.style ?? guide?.style ?? "clean", look = await loadStyle(style), first = { ...info.captions, ...look.captions };
-      const blank = Timeline.parse({ schema: 1, format: { id: info.id, width: info.width, height: info.height, fps: info.fps }, style, main: [{ id: "c0", mediaId: "none", in: 0, out: 1 }], captions: { preset: first.preset, position: a.captions?.position ?? first.position, maxWords: first.maxWords } });
+      const blank = Timeline.parse({ schema: 1, format: { id: info.id, width: info.width, height: info.height, fps: a.fps ?? info.fps }, style, main: [{ id: "c0", mediaId: "none", in: 0, out: 1 }], captions: { preset: first.preset, position: a.captions?.position ?? first.position, maxWords: first.maxWords } });
       const e = new Editor(ctx, blank, info, a);
       e.onStyle = look.backdrop.everywhere;
       await e.looks(a.clips);

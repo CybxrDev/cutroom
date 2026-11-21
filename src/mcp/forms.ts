@@ -93,8 +93,10 @@ export const Operation = z.strictObject({
   at: When.optional(), seconds: z.number().min(0.1).max(30).optional(),
 });
 export type Operation = z.infer<typeof Operation>;
+/** Speeds that players and platforms take. */
+export const Fps = z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(50), z.literal(60)]).describe("Default 30. 60 for gameplay recorded at 60");
 export const SetEdit = z.strictObject({
-  style: z.string().optional(), format: z.string().optional(), captions: CaptionsForm.optional(),
+  style: z.string().optional(), format: z.string().optional(), fps: Fps.optional(), captions: CaptionsForm.optional(),
   denoise: z.boolean().optional(), loudness: z.number().min(-30).max(-8).optional(),
   mask: z.strictObject({ words: z.array(z.string()).min(1), sound: z.enum(["bleep", "mute", "none"]).optional() }).optional(),
 });

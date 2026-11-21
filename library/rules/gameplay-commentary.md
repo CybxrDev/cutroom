@@ -21,6 +21,7 @@ Go through the footage with `find_highlights` and `look_at_footage`, and write a
 - Write three versions of the first line and of the last, and keep the best. Read the script with the events beside it, and delete every line that would fit any other video.
 
 ## 4. Voice, then cut
+- Footage recorded at 60 frames a second: create the edit with `fps: 60`.
 - `narrate` the lines. The clips follow the voice: start each clip so that its event falls on its word. Speed 1.2 to 2 on the way to an event, normal speed for the event itself.
 - **Let the game answer.** Two or three times, no voice for 1 to 3 seconds: the goal, the crash, the silence after a big promise. Game sound at 1 there, 0.15 to 0.25 under the voice.
 
