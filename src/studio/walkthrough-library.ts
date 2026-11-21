@@ -146,5 +146,7 @@ await check("narrow windows", async () => { await page.setViewportSize({ width: 
 await check("no errors, and nothing asked for from anywhere else", async () => { want(!complaints.length, complaints.slice(0, 3).join(" | ")); want(!elsewhere.length, elsewhere.slice(0, 3).join(" | ")); want(reached === 0, "a connection was made"); return `${previews} preview requests`; });
 await check("the sockets that caught nothing do work", async () => { await fetch(`http://${out}/`).catch(() => {}); udp.send("x", Number(stun.split(":")[1]), "127.0.0.1"); await new Promise((r) => setTimeout(r, 300)); want(reached === 2, `${reached} of 2`); });
 
+// Without the settings file the folder would be the default one, the user's, and a picture that is still being drawn would go there.
+process.env.CUTROOM_HOME = TO;
 await browser.close(); await studio.close(); tcp.close(); udp.close(); await rm(temp, { recursive: true, force: true });
 console.log(failed ? `${failed} FAILED` : "ALL PASSED"); process.exit(failed ? 1 : 0);

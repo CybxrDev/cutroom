@@ -11,6 +11,8 @@ import { pathToFileURL } from "node:url";
 
 const top = await mkdtemp(join(tmpdir(), "cutroom-folder-"));
 process.env.CUTROOM_SETTINGS = join(top, "config", "settings.json");
+// Between tests there is no settings file. The default folder must not be the user's own then.
+process.env.HOME = top;
 delete process.env.CUTROOM_HOME;
 const { home, saveSettings, settings, defaultHome, REPO } = await import("./paths.ts"), F = await import("./folder.ts"), store = await import("./store.ts"), { takeLock } = await import("./lock.ts");
 delete process.env.CUTROOM_HOME;
