@@ -251,7 +251,7 @@ test("a sentence broken off or joined in the middle is reported, fillers and an 
   assert.equal(await about([{ from: "w7", to: "w9" }, { from: "w10", to: "w14" }]), "");
 });
 test("a chosen frame rate stays when the format changes", async () => {
-  const { t } = await make([{ from: "p0" }]), set = async (b: Timeline, s: object) => (await revise(b, { op: "set", set: s })).t;
+  const { t } = await make([{ from: "p0" }]), set = async (b: Timeline, s: object) => (await revise(b, { op: "set", set: s } as Operation)).t;
   const one = await set(await set(t, { format: "short" }), { fps: 60 }); assert.equal(one.format.fps, 60);
   const two = await set(one, { format: "youtube" }); assert.deepEqual([two.format.width, two.format.fps], [1920, 60]);
 });
