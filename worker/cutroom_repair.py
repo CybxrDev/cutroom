@@ -382,7 +382,7 @@ def grid(v, times, period):
 def beats(path):
     pcm = np.fromfile(path, "<i2").astype(np.float32) / 32768
     length = len(pcm) / BEAT_SR
-    none = {"duration": round(length, 3), "bpm": None, "steady": 0, "beats": [], "strong": [], "changes": [], "drift": 0, "bars": 0, "parts": []}
+    none = {"duration": round(length, 3), "bpm": None, "steady": 0, "beats": [], "strong": [], "changes": [], "drift": 0, "bars": 0, "parts": [], "accents": []}
     if length < 4 or np.abs(pcm).max() < 1e-3:
         return none
     # Sound at time 0 needs something before it to rise from.
@@ -454,7 +454,24 @@ def beats(path):
     out = [round(float(t), 3) for t in seconds]
     progress(0.95)
     return {**none, "bpm": round(60 * RATE / period, 2), "steady": round(steady, 3), "beats": out, "strong": out[strong::4], "bars": round(sure, 3),
-            "drift": round(drift, 4), "changes": changes(bands, seconds, length, zero, period), "parts": [round(p, 3) for p in (clear, agree, hit)]}
+            "drift": round(drift, 4), "changes": changes(bands, seconds, length, zero, period), "parts": [round(p, 3) for p in (clear, agree, hit)],
+            "accents": accents(v, zero, length)}
+
+
+def accents(v, zero, length):
+    """The clearest onsets with their strength from 0 to 1, on the beat or not: [time, strength], in order."""
+    reach = int(0.09 * RATE)
+    size = np.convolve(v, [0.5, 1, 0.5], "same")
+    tops = [i for i in range(reach, len(v) - reach) if size[i] > 0 and size[i] == size[i - reach:i + reach + 1].max()]
+    if not tops:
+        return []
+    full = np.percentile(size[tops], 97) + 1e-9
+    out = []
+    for i in tops:
+        at, power = (peak_time(v, i)[0] - zero) * HOP / BEAT_SR, min(1.0, float(size[i] / full))
+        if power >= 0.35 and 0 <= at <= length:
+            out.append([round(float(at), 3), round(power, 2)])
+    return out
 
 
 def changes(bands, seconds, length, zero, period):

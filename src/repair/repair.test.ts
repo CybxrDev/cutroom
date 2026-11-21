@@ -175,9 +175,20 @@ test("cuts move to beats, prefer bars and drops, and leave speech and short foot
   assert.ok(Math.abs(ends[1]! - 3.5) < 0.02 && cuts[1]!.length <= 1.6);
   assert.equal(cuts[2]!.on, "none"); assert.ok(Math.abs(cuts[2]!.length - 2.33) < 0.02);
   assert.equal(cuts[3]!.on === "beat" || cuts[3]!.on === "bar", true);
-  assert.ok(ends.every((e) => Math.abs(e * 30 - Math.round(e * 30)) < 1e-3));
+  // The shot with speech keeps its length to the last bit, and the one after it still ends on a frame.
+  assert.ok([0, 1, 3, 4].every((i) => Math.abs(ends[i]! * 30 - Math.round(ends[i]! * 30)) < 1e-3));
   const drop = snapCuts([{ length: 9.4 }], b, { fps: 30 });
   assert.equal(drop[0]!.on, "drop"); assert.ok(Math.abs(drop[0]!.length - 10) < 0.02);
+});
+test("hits move onto marks of the music that is playing, also far into a song, and an accent between beats counts", () => {
+  const beats = Array.from({ length: 400 }, (_, i) => i * 0.5), b = { beats, bars: [], changes: [{ t: 104, kind: "drop" as const, size: 8 }], accents: [{ t: 101.25, strength: 1 }] }, o = { fps: 60, music: 100, starts: 100, until: 200 };
+  const [one, two] = snapCuts([{ length: 2, from: 0, to: 60, hits: [{ at: 11.2, out: 1.2 }] }, { length: 3.4, from: 0, to: 60, hits: [{ at: 30, out: 1.6, strong: true, ramp: true }] }], b, o);
+  assert.equal(one!.hits[0]!.on, "accent"); assert.ok(Math.abs(one!.hits[0]!.t - 1.25) <= 0.5 / 60 + 1e-6);
+  assert.equal(two!.hits[0]!.on, "drop"); assert.equal(two!.hits[0]!.t, 4); assert.deepEqual(two!.pieces!.map((p) => p.speed), [2, 0.5]); assert.equal(two!.pieces![1]!.in, 30);
+  // Too close together for any beats, or no footage before it: it says so and does not force it.
+  const close = snapCuts([{ length: 2, from: 0, to: 60, hits: [{ at: 10, out: 1 }, { at: 10.04, out: 1.04 }] }], b, o)[0]!;
+  assert.equal(close.hits.filter(Boolean).length, 1);
+  assert.ok(snapCuts([{ length: 2, from: 9.99, to: 60, hits: [{ at: 10, out: 0.01 }] }], b, o)[0]!.pieces!.every((p) => p.in >= 9.98));
 });
 
 // ---------- screens ----------

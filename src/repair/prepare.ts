@@ -28,7 +28,7 @@ export type Cutout = Prepared<Omit<z.infer<typeof CutoutInfo>, keyof typeof Comm
 
 /** Frames beyond the wanted stretch, so that small trims and transitions reuse the work. */
 const HANDLE = 1, MOST_SECONDS = 600, MOST_BYTES = 6e9;
-const versions = { steady: 1, cutout: 2, beats: 2 };
+const versions = { steady: 1, cutout: 2, beats: 3 };
 
 /** One folder per source file as it is now: an edited source has another name, so nothing stale is reused. */
 export async function place(projectId: string, media: Media, kind: keyof typeof versions, settings: string) {

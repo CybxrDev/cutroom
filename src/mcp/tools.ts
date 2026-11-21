@@ -27,7 +27,7 @@ import type { Frame } from "./images.ts";
 import { catalogue, item, save } from "./library.ts";
 import { PublishForm, startPublish } from "./publish.ts";
 import { tryRepair } from "./repair.ts";
-import { findBeats } from "../repair/index.ts";
+import { CLOSE, closeFrames, findBeats, offBeat, userHits } from "../repair/index.ts";
 import { matchScript, voiceScript } from "./narrate.ts";
 import { allNotes, answerNotes, checkAnswers, describeNotes } from "./notes.ts";
 import { enough, uniqueSpeech } from "./speech.ts";
@@ -239,13 +239,17 @@ With script and recordings: finds every take of each line in the user's own reco
   }),
   tool({
     name: "look_at_footage", title: "See frames of footage", readOnly: true,
-    description: "Shows frames of a video or image as one picture, each labelled with its source time in seconds. Start wide, then narrow start and end.",
+    description: "Shows frames of a video or image as one picture, each labelled with its source time in seconds. Start wide, then narrow start and end. Up to 2s: exact times.",
     input: z.strictObject({ project, media: z.string(), start: z.number().min(0).optional(), end: z.number().positive().optional(), count: z.number().int().min(1).max(24).optional().describe("Default 12") }),
     run: async (a) => {
-      const m = getMedia(await getProject(a.project), a.media);
+      const m = getMedia(await getProject(a.project), a.media), { start = 0, end = m.duration } = a, marks = (await userHits(a.project)).filter((h) => h.mediaId === m.id && h.at >= start && h.at <= end), by = marks.length ? ` The user marked ${plural(marks.length, "hit")} here: ${marks.map((h) => `${h.at.toFixed(3)}${h.strong ? " strong" : ""}`).join(", ")}s.` : "";
       return soon("look", `Frames of ${m.id}`, async (c) => {
+        if (m.kind === "video" && end > start && end - start <= CLOSE && start < m.duration) {
+          const s = await closeFrames(m, start, Math.min(end, m.duration), a.count ?? 16, c.signal);
+          return { content: [{ type: "text", text: `${m.id}, exact frame times: ${s.times.map((x) => x.toFixed(3)).join(", ")}s, left to right, top to bottom.${s.sound ? ` The sound jumps up at ${s.sound.rise.toFixed(3)}s and is loudest at ${s.sound.loudest.toFixed(3)}s: a hint, the picture decides.` : ""}${by}` }, { type: "image", data: s.image.toString("base64"), mimeType: "image/jpeg" }] };
+        }
         const s = await contactSheet(a.project, a.media, { ...(a.start !== undefined && { start: a.start }), ...(a.end !== undefined && { end: a.end }), count: a.count ?? 12, signal: c.signal });
-        return { content: [{ type: "text", text: m.kind === "image" ? `${m.id}` : `${m.id} at ${s.times.map(sec).join(", ")}s, left to right, top to bottom.` }, await picture(s.file)] };
+        return { content: [{ type: "text", text: m.kind === "image" ? `${m.id}` : `${m.id} at ${s.times.map(sec).join(", ")}s, left to right, top to bottom.${by}` }, await picture(s.file)] };
       });
     },
   }),
@@ -259,6 +263,7 @@ With script and recordings: finds every take of each line in the user's own reco
         const b = await findBeats(a.project, m, { signal: c.signal }), first = b.bars[0] ?? b.beats[0];
         return text(`${m.id} (${sec(m.duration)}s): ${b.bpm ? `${b.bpm} beats a minute (it may be counted at half or double). ` : ""}${b.note}`,
           b.changes.length ? `Changes: ${b.changes.map((x) => `${x.kind} at ${sec(x.t)}s (${Math.round(Math.abs(x.size))} dB)`).join(", ")}` : "No clear drop or break.", first !== undefined && `First ${b.bars.length ? "bar" : "beat"} at ${sec(first)}s.`,
+          (() => { const off = offBeat(b).slice(0, 12).sort((x, y) => x.t - y.t); return off.length > 0 && `Strong accents between the beats: ${off.map((x) => x.t.toFixed(2)).join(", ")}s.`; })(),
           b.steady !== "no" && `To put cuts on the beat, end the operations of revise_edit with {"op":"beat"}. To land a drop on a clip, start the music at drop minus that clip's start.`);
       });
       if (!an) throw new Error(`"${m.id}" is not analyzed. Call import_media with path "${m.path}" and wait for the job.`);
@@ -326,7 +331,7 @@ For several versions or lengths, create several edits. To change an edit, use re
 {"op":"change","ids":["c3"],"set":{"zoom":"in"}} sets clip, overlay, music or sfx fields, as named in create_edit
 {"op":"add","overlays":[...],"music":[...],"sfx":[...]}
 {"op":"freeze","at":"w88","seconds":2} holds the picture there, silent, for a label or comment
-{"op":"beat"} puts cuts between clips without speech on the beat of the music, best as the last operation. ids limits it
+{"op":"beat"} puts cuts between clips without speech on the beat of the music, best as the last operation. ids limits it. Clip hits land there too: at (source seconds), strong (for a drop), ramp (fast, then slow)
 {"op":"set","set":{"mask":{"words":["damn","w41"],"sound":"bleep"}}} bleeps or mutes a word wherever it is said, shown or added later; by id, that use and later ones. "none" undoes it
 {"op":"set","set":{"style":"...","format":"...","captions":{"position":"middle"},"denoise":true,"loudness":-14}}
 When the user left review notes, answer each one you dealt with in answers, saying in a sentence what you did.`,

@@ -21,6 +21,7 @@ export const ClipForm = z.strictObject({
   volume: z.number().min(0).max(4).optional(),
   game_volume: z.number().min(0).max(4).optional().describe("Lowers the game against the voice in one recording with separate audio tracks. For a separate game file use second.volume"),
   zoom: z.string().optional().describe('"in" or "out" (slow), "punch" (closer), "snap" (quick jump closer), "none", or scales such as "1-1.4"'),
+  hits: z.array(z.strictObject({ at: z.number(), strong: z.boolean().optional(), ramp: z.boolean().optional() })).optional(),
   transition: z.enum(["none", "fade", "slide", "wipe", "zoom", "flash", "whip", "blur", "move"]).optional().describe("Into this clip. Default none: a hard cut. move: the presenter shrinks into the corner or grows back; comes by itself between fill and corner"),
   layout: z.enum(["fill", "medium", "fit", "split", "pip", "corner"]).optional().describe("fill: crop to the frame, following the face. medium: a nearly square crop around the face on a blurred background, for a face too big in fill. fit: whole picture on that background. split: this clip above (or left of) `second`. pip: this clip as a small inset over `second`, for a facecam over gameplay. corner: the same as a circle, for a presenter over a screen recording"),
   second: z.strictObject({

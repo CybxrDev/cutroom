@@ -25,7 +25,8 @@ function look(c: Clip, last: Clip, sound: boolean): string {
   if (c.trackVolumes) out.push(`game at ${Object.values(c.trackVolumes)[0]}`);
   if (c.freeze) out.push("frozen, silent");
   out.push(...showRepair(c, sound));
-  if (c.speed !== 1) out.push(`${c.speed}x`);
+  if (c.hits?.length && !c.freeze) out.push(`hits at ${c.hits.map((h) => `${+h.at.toFixed(3)}${h.strong ? " strong" : ""}${h.ramp ? " ramp" : ""}${h.user ? " by the user" : ""}`).join(", ")}`);
+  if (c.speed !== 1) out.push(`${+c.speed.toFixed(2)}x${last.speed !== c.speed ? ` to ${+last.speed.toFixed(2)}x` : ""}`);
   if (c.transitionIn) out.push(`${c.transitionIn.type} in`);
   return out.length ? ` [${out.join(", ")}]` : "";
 }

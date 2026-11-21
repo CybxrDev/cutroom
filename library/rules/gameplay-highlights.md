@@ -30,7 +30,7 @@ description: Best moments from raw gameplay, with or without commentary. Montage
 
 ## Sound
 - Game sound at full volume carries the payoff. Music 0.2 to 0.35, ducked under speech.
-- When there is no speech, end the operations with `{"op":"beat"}` to put the cuts on the beat; the `montage` guide has more. A `riser` before the best moment and an `impact` on it, once.
+- When there is no speech, end the operations with `{"op":"beat"}` to put the cuts on the beat. Mark the shot, landing or goal in each clip with `hits` first, and that moment lands on the beat too; the `montage` guide has more. A `riser` before the best moment and an `impact` on it, once.
 
 ## Avoid
 - Effects on every kill, constant shaking or zooming, clips in recorded order for no reason, long inventory screens, a title that covers the crosshair.

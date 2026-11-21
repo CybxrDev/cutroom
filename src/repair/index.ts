@@ -1,6 +1,8 @@
 export { applyGrade, checkGrade, cubeWarnings, gradeFile, gradeFilter, isNeutral, measureColour, NEUTRAL, readCube, saveLook, suggestFix, suggestMatch } from "./colour.ts";
 export type { Colour, Grade, Suggestion } from "./colour.ts";
-export { findBeats, snapCuts } from "./music.ts";
+export { findBeats, offBeat, snapCuts } from "./music.ts";
+export { CLOSE, closeFrames, hitMarks, hitsShown, userHits } from "./hits.ts";
+export type { HitChange, UserHit } from "./hits.ts";
 export type { Beats, Shot, Snapped } from "./music.ts";
 export { pictureFilter } from "./picture.ts";
 export { cutoutPeople, measureMotion, steadyPicture, steadyReady } from "./prepare.ts";

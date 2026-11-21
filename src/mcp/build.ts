@@ -1,7 +1,7 @@
 /** Turns the caller's simple forms into a timeline, and applies revisions to one. Nothing here writes to disk. */
 import { z } from "zod";
 import { getAnalysis, isOutdated, refresh } from "../analyze/index.ts";
-import type { Anchor, Clip, Media, Overlay, Project, Rect, Transcript, Word } from "../core/schema.ts";
+import type { Anchor, Clip, Hit, Media, Overlay, Project, Rect, Transcript, Word } from "../core/schema.ts";
 import { Timeline } from "../core/schema.ts";
 import { getMedia, getProject, getTranscript } from "../core/store.ts";
 import { clipSpans, outputDuration, outputToSource, outputWords, resolveAnchor, wordUses } from "../core/time.ts";
@@ -12,7 +12,7 @@ import type { FormatInfo } from "../scenes/library.ts";
 import { getSpelling } from "../voice/index.ts";
 import { ClipForm, MusicForm, OverlayForm, SetEdit, SfxForm } from "./forms.ts";
 import { fromRepair, keepLook, repaired, repairOn, REPAIRS, setRepair, toRepair } from "./repair.ts";
-import { findBeats, findScreen, maskText, snapCuts } from "../repair/index.ts";
+import { findBeats, findScreen, maskText, snapCuts, userHits } from "../repair/index.ts";
 import { fits, footageUsed, letters, readable, shownBy, tokens, uncovered, usesOf } from "../core/masks.ts";
 import type { Written } from "../core/masks.ts";
 import { weight } from "../analyze/text.ts";
@@ -258,6 +258,7 @@ export class Editor {
     const previous = before.at(-1)?.clip;
     const { media, ranges, spoken } = this.ranges(f, hint ?? (previous && this.voice(previous).mediaId));
     const out: Clip[] = [], total = ranges.reduce((n, [a, b]) => n + b - a, 0);
+    if (f.hits) checkHits(f.hits, media, ranges);
     let done = 0;
     for (const [a, b] of ranges) {
       const clip = this.look(f, media, a, b, [...before.map((x) => x.clip), ...out], ranges[0]![0]);
@@ -286,6 +287,7 @@ export class Editor {
   /** A clip with its layout. Fills in what makes each layout work: which picture speaks, and where the other one carries on. */
   private look(f: ClipForm, media: Media, a: number, b: number, before: Clip[], start: number, keep?: number): Clip {
     const clip = this.arrange(f, media, a, b, before, start, keep), sound = media.kind === "audio", r = toRepair(f, this.ctx.project);
+    if (f.hits?.length) clip.hits = toHits(f.hits, clip);
     if (!r) return clip;
     const on = getMedia(this.ctx.project, repaired(clip, sound).mediaId);
     if (on.kind === "audio") fail("There is no picture in this clip to correct, steady or cut out. Give the footage in second.");
@@ -644,22 +646,90 @@ export class Editor {
     }
     this.say(`${id} holds the picture for ${seconds}s. Put what it should show on it: overlays with at "${id}" and until "${id}". It is silent apart from music.`);
   }
-  /** Moves the cuts between clips without speech onto the beat of the music. */
+  /** Items whose footage "beat" moved under them. */
+  private slipped = new Set<Item>();
+  /** The highest piece number given in each clip by "beat". */
+  private numbers = new Map<string, number>();
+  /** Neighbouring pieces that "beat" made from one clip, taken together again, so that running it twice gives the same. */
+  private units(): { first: number; items: Item[] }[] {
+    const units: { first: number; items: Item[] }[] = [];
+    this.items.forEach((x, i) => {
+      const u = units.at(-1), a = u?.items.at(-1)!.clip, b = x.clip;
+      if (u && a?.hits && b.hits && !a.freeze && !b.freeze && a.mediaId === b.mediaId && group(a.id) === group(b.id) && Math.abs(a.out - b.in) < 0.002) u.items.push(x); else units.push({ first: i, items: [x] });
+    });
+    return units;
+  }
+  /** Puts cuts between clips without speech, and marked hits inside them, on the beat of the music. */
   private async beat(ids: string[]) {
     const { t, spans, words } = this.now(), music = this.t.audio.music[0] ?? fail(`"beat" needs music in the edit. Add it first, in an operation before this one.`), media = getMedia(this.ctx.project, music.mediaId), wait = this.waiting.find((w) => w.item === music);
     const at = wait?.at !== undefined ? asSeconds(wait.at) === 0 ? 0 : this.place(wait.at, spans, words).t : resolveAnchor(t, music.at, this.ctx.transcripts) ?? 0, chosen = ids.length ? new Set(ids.flatMap((id) => this.need(id))) : undefined, spoken = new Set(words.map((w) => w.clipId));
-    const beats = await findBeats(this.ctx.project.id, media), { fps } = this.t.format;
-    if (beats.steady === "no" && !beats.changes.some((c) => c.kind === "drop")) fail(`${media.id}: ${beats.note}`);
-    const free = (c: Clip, i: number) => (!chosen || chosen.has(i)) && (c.freeze || !spoken.has(c.id) && !this.soundOnly(c));
-    if (!this.items.some((x, i) => free(x.clip, i))) fail("Every clip here has speech, and words are not cut to fit music. Put b-roll on the beat instead, or give clips without speech.");
-    const snapped = snapCuts(this.items.map(({ clip }, i) => {
-      const other = clip.secondary?.mediaId ? getMedia(this.ctx.project, clip.secondary.mediaId) : undefined, own = getMedia(this.ctx.project, clip.mediaId), left = (m: Media, from: number) => m.kind === "video" ? (m.duration - from) / clip.speed : Infinity;
-      return { length: (clip.out - clip.in) / clip.speed, fixed: !free(clip, i), max: clip.freeze ? Infinity : Math.min(left(own, clip.in), other ? left(other, clip.secondary!.in ?? clip.in) : Infinity) };
-    }), beats, { music: music.in - at, fps });
+    const beats = await findBeats(this.ctx.project.id, media), { fps } = this.t.format, marked = await userHits(this.ctx.project.id);
+    const free = (c: Clip) => c.freeze || !spoken.has(c.id) && !this.soundOnly(c);
+    const units = this.units().map((u) => {
+      const a = u.items[0]!.clip, z = u.items.at(-1)!.clip, moving = !a.freeze && getMedia(this.ctx.project, a.mediaId).kind === "video", inside = (x: number) => x >= a.in - 1e-3 && x < z.out - 1e-3;
+      // The user's own marks are read afresh each time, and win over an assistant's mark of the same moment.
+      const mine = marked.filter((m) => m.mediaId === a.mediaId && inside(m.at)), given = (a.hits ?? []).filter((h) => !h.user);
+      const hits: Hit[] = moving ? [...given.filter((h) => !mine.some((m) => Math.abs(m.at - h.at) < 0.1)), ...mine.map((m): Hit => { const same = given.find((h) => Math.abs(m.at - h.at) < 0.1), strong = m.strong || same?.strong; return { at: m.at, user: true, ...(strong && { strong }), ...(same?.ramp && { ramp: true }) }; })].sort((x, y) => x.at - y.at) : [];
+      return { ...u, a, z, hits, here: hits.filter((h) => inside(h.at)), free: u.items.every((x, k) => (!chosen || chosen.has(u.first + k)) && free(x.clip)), speed: a.hits?.find((h) => h.speed)?.speed ?? a.speed };
+    });
+    const drops = beats.changes.filter((c) => c.kind === "drop");
+    if (beats.steady === "no" && !drops.length && !(beats.accents.length && units.some((u) => u.free && u.here.length))) fail(`${media.id}: ${beats.note}`);
+    if (!units.some((u) => u.free)) fail("Every clip here has speech, and words are not cut to fit music. Put b-roll on the beat instead, or give clips without speech.");
+    const length = (c: Clip) => (c.out - c.in) / c.speed;
+    const snapped = snapCuts(units.map(({ items, a, here, free, speed }) => {
+      const other = a.secondary?.mediaId ? getMedia(this.ctx.project, a.secondary.mediaId) : undefined, own = getMedia(this.ctx.project, a.mediaId), left = (m: Media, from: number) => m.kind === "video" ? m.duration - from : Infinity, second = a.secondary?.in ?? a.in;
+      const room = a.freeze ? Infinity : Math.min(left(own, a.in), other ? left(other, second) : Infinity);
+      const out = (h: Hit) => { let n = 0; for (const { clip: c } of items) { if (h.at < c.out - 1e-3 || c === items.at(-1)!.clip) return n + Math.max(0, h.at - c.in) / c.speed; n += length(c); } return n; };
+      return { length: items.reduce((n, x) => n + length(x.clip), 0), fixed: !free, max: room / a.speed, speed, from: other?.kind === "video" ? Math.max(0, a.in - second) : 0, to: a.in + room, split: items.some((x) => x.clip.zoom?.ease === "snap" && x.clip.zoom.from !== x.clip.zoom.to), hits: free ? here.map((h) => ({ at: h.at, out: out(h), strong: h.strong, ramp: h.ramp })) : [] };
+    }), beats, { music: music.in - at, fps, starts: music.in, until: Math.min(media.duration, music.in + (music.duration ?? Infinity)) });
     let moved = 0;
-    const on = { beat: 0, bar: 0, drop: 0, none: 0 };
-    snapped.forEach((s, i) => { const x = this.items[i]!; if (!free(x.clip, i)) return; on[s.on]++; if (Math.abs(s.length - (x.clip.out - x.clip.in) / x.clip.speed) > 0.001) moved++; x.clip = { ...x.clip, out: Math.round((x.clip.in + s.length * x.clip.speed) * 1e6) / 1e6 }; });
-    this.say(`Cuts set to ${media.id}${beats.bpm ? `, ${beats.bpm} beats a minute` : ""}: ${[on.drop && plural(on.drop, "drop"), on.bar && `${plural(on.bar, "bar")}`, on.beat && plural(on.beat, "beat"), on.none && `${on.none} left where ${on.none > 1 ? "they were" : "it was"}, with no beat in reach`].filter(Boolean).join(", ")}. ${plural(moved, "clip")} changed length.${beats.steady === "yes" ? "" : ` ${beats.note}`} Later changes of length move the cuts off the beat: run beat again last.`);
+    const on = { beat: 0, bar: 0, drop: 0, accent: 0, none: 0 }, landed: { id: string; name: string; t: number; on: string; off: number; strong?: boolean | undefined }[] = [], lost: string[] = [];
+    this.items = units.flatMap((u, i) => {
+      const s = snapped[i]!, { items, a, here } = u;
+      if (!u.free) return items;
+      on[s.on]++;
+      const was = JSON.stringify(items.map((x) => [x.clip.in, length(x.clip)].map((n) => n.toFixed(3))));
+      if (s.pieces) this.fitPieces(items, u.z, u.hits, u.speed, s.pieces.map((p) => ({ ...p, main: p.hit !== undefined && p.hit === mainHit(here, s.hits) })));
+      else if (Math.abs(s.moved) > 1e-6) {
+        // Only the end moves. Pieces of one clip share the change through the last of them.
+        const last = items.at(-1)!, end = Math.max(1 / fps, s.length - items.slice(0, -1).reduce((n, x) => n + length(x.clip), 0));
+        last.clip = { ...last.clip, out: Math.round((last.clip.in + end * last.clip.speed) * 1e6) / 1e6 };
+      }
+      if (JSON.stringify(items.map((x) => [x.clip.in, length(x.clip)].map((n) => n.toFixed(3)))) !== was) moved++;
+      here.forEach((h, k) => { const x = s.hits[k], name = `${round(h.at)}s in ${group(a.id)}`; if (x) landed.push({ id: group(a.id), name, ...x, strong: h.strong }); else lost.push(name); });
+      return items;
+    });
+    const count = (n: Record<string, number>, one: string) => (["drop", "bar", "beat", "accent"] as const).flatMap((k) => (n[k] ? [plural(n[k]!, k)] : [])).join(", ") || one;
+    this.say(`Cuts set to ${media.id}${beats.bpm ? `, ${beats.bpm} beats a minute` : ""}: ${count(on, "none")}${on.none ? `, ${on.none} left where ${on.none > 1 ? "they were" : "it was"}, with no beat in reach` : ""}. ${plural(moved, "clip")} changed length or place.${beats.steady === "yes" ? "" : ` ${beats.note}`} Later changes of length move the cuts off the beat: run beat again last.`);
+    if (landed.length) this.say(`Hits on the music, in output seconds: ${landed.slice(0, 30).map((h) => `${h.t.toFixed(2)} ${h.on} (${h.name})`).join(", ")}${landed.length > 30 ? ` and ${landed.length - 30} more` : ""}. Check them with check_frames.`);
+    if (lost.length) this.say(`No beat in reach for the hit at ${lost.slice(0, 10).join(", ")}. Make the clip longer, or mark fewer hits in it.`);
+    const speech = units.filter((u) => !u.free && u.here.length && u.items.some((x) => spoken.has(x.clip.id)));
+    if (speech.length) this.say(`Hits in ${[...new Set(speech.map((u) => group(u.a.id)))].join(", ")} were left alone, because words are heard there. With volume 0 the clip can move.`);
+    const big = landed.find((h) => h.strong && h.on !== "drop"), drop = big && drops.map((d) => round(d.t - big.t + at)).filter((x) => x >= 0).sort((x, y) => Math.abs(x - music.in) - Math.abs(y - music.in))[0];
+    if (big && drop !== undefined && !landed.some((h) => h.on === "drop")) this.say(`The strong hit in ${big.id} is not on a drop. Set from of ${music.id} to ${drop}, then beat again, to put it there.`);
+  }
+  /** Plays the pieces in place of what `items` played before. Changes the list. */
+  private fitPieces(items: Item[], z: Clip, hits: Hit[], speed: number, pieces: { in: number; out: number; speed: number; main: boolean }[]) {
+    const old = [...items], a = old[0]!.clip, g = group(a.id), named = new RegExp(`^${g}_(\\d+)$`);
+    // Two parts of one clip may both be cut here, so numbers given a moment ago count as well.
+    let n = Math.max(this.numbers.get(g) ?? 0, ...[...this.items.map((x) => x.clip), ...this.base?.t.main ?? []].map((c) => Number(named.exec(c.id)?.[1] ?? 0)));
+    const own = pieces.some((p) => p.speed !== speed), list = hits.map(({ speed: _, ...h }): Hit => ({ ...h, ...(own && { speed }) }));
+    const zoom = a.zoom && z.zoom && { from: a.zoom.from, to: z.zoom.to, ease: old.some((x) => x.clip.zoom?.ease === "snap") ? "snap" as const : old.length > 1 && a.zoom.from !== z.zoom.to ? "smooth" as const : a.zoom.ease };
+    const total = pieces.reduce((m, p) => m + (p.out - p.in) / p.speed, 0), snap = zoom?.ease === "snap" ? Math.max(0, pieces.findIndex((p) => p.main)) : -1;
+    const scale = (x: number) => round(zoom!.from + (zoom!.to - zoom!.from) * (zoom!.ease === "smooth" ? x * x * (3 - 2 * x) : x));
+    let done = 0;
+    items.length = 0;
+    pieces.forEach((p, i) => {
+      const from = old[Math.min(i, old.length - 1)]!, { transitionIn, zoom: _, ...clip } = this.bound(a, p.in, p.out), begun = done / total;
+      done += (p.out - p.in) / p.speed;
+      const look = !zoom ? undefined : pieces.length === 1 ? zoom : snap >= 0 ? i === snap ? zoom : { from: i < snap ? zoom.from : zoom.to, to: i < snap ? zoom.from : zoom.to, ease: "smooth" as const } : { from: scale(begun), to: scale(done / total), ease: "linear" as const };
+      const id = pieces.length === 1 ? a.id : i < old.length && old[i]!.clip.id !== g ? old[i]!.clip.id : `${g}_${++n}`;
+      const item: Item = i < old.length ? from : { ...from };
+      item.clip = { ...clip, id, in: p.in, out: p.out, speed: p.speed, hits: list, ...(look && { zoom: look }), ...(!i && transitionIn && { transitionIn }) };
+      items.push(item);
+      this.slipped.add(item);
+    });
+    this.numbers.set(g, n);
   }
   /** How the user's script spells the words of a recording. */
   private script(mediaId: string): Written { return (id) => this.ctx.spelling?.get(`${mediaId}:${id}`); }
@@ -813,6 +883,7 @@ export class Editor {
       }
       if (f.media !== undefined || f.from !== undefined || f.to !== undefined || f.tighten !== undefined) fail(`"change" keeps what a clip shows. To use other footage, use "replace"; to shorten it, "trim" or "cut".`);
       const total = at.reduce((n, i) => n + this.items[i]!.clip.out - this.items[i]!.clip.in, 0);
+      if (f.hits) checkHits(f.hits, getMedia(this.ctx.project, voiceOf(this.items[at[0]!]!.clip).mediaId), at.map((i) => { const v = voiceOf(this.items[i]!.clip); return [v.in, v.out]; }));
       let done = 0;
       for (const i of at) {
         const { clip } = this.items[i]!, v = voiceOf(clip), old = this.lookOf(clip), length = v.out - v.in, media = getMedia(this.ctx.project, v.mediaId), start = voiceOf(this.items[at[0]!]!.clip).in;
@@ -829,6 +900,8 @@ export class Editor {
         const zoom = f.zoom === undefined ? clip.zoom : this.zoom(f.zoom, done / total, (done + length) / total);
         const transition = f.transition === undefined ? clip.transitionIn : f.transition !== "none" && i === at[0] ? comesIn(f.transition) : undefined;
         if (f.transition === "none") this.cuts.add(clip.id);
+        // Marks stay on the footage. A new speed is the clip's own from now on.
+        if (!f.hits && clip.hits) next.hits = f.speed === undefined ? clip.hits : clip.hits.map(({ speed: _, ...h }) => h);
         this.items[i]!.clip = { ...next, id: clip.id, ...(clip.freeze && { freeze: true, speed: 1 }), ...(zoom && { zoom }), ...(transition && { transitionIn: transition }) };
         done += length;
       }
@@ -941,6 +1014,8 @@ export class Editor {
       return { clip: taken[0]!.clip.id, offset: round(Math.min(old.start - from + at.offset, Math.max(0, lengths(taken) - 0.5))) };
     }
     const now = this.items.filter((x) => x.base === at.clip), one = now[0];
+    // What came in with the clip still does when "beat" lets the clip start elsewhere in its footage.
+    if (one && this.slipped.has(one) && Math.abs(at.offset) < 0.02) return { clip: one.clip.id, offset: at.offset };
     if (!one) {
       // This piece was cut, but the rest of its clip is still there: move to the next piece, or to the end of the one before.
       const rest = this.items.filter((x) => x.base && group(x.base) === group(at.clip)), next = rest.find((x) => x.clip.in >= old.clip.in), before = rest.at(-1);
@@ -1081,6 +1156,15 @@ export class Editor {
     return fillers || pauses ? `Tightened: ${[fillers && plural(fillers, "filler"), pauses && plural(pauses, "long pause")].filter(Boolean).join(" and ")} cut, ${seconds.toFixed(1)}s.` : "";
   }
 }
+/** Marks are written in the time of the clip's own file, and kept in the time of the picture that fills the frame. */
+const toHits = (hits: NonNullable<ClipForm["hits"]>, c: Clip): Hit[] => hits.map((h): Hit => ({ at: round(h.at - voiceOf(c).in + c.in), ...(h.strong && { strong: true }), ...(h.ramp && { ramp: true }) })).filter((h) => h.at >= 0).sort((a, b) => a.at - b.at);
+function checkHits(hits: NonNullable<ClipForm["hits"]>, media: Media, ranges: [number, number][]) {
+  if (media.kind !== "video" && hits.length) fail(`"${media.id}" has no moving picture, so there is no hit to mark in it.`);
+  const out = hits.find((h) => !ranges.some(([a, b]) => h.at >= a - 1e-3 && h.at < b));
+  if (out) fail(`The hit at ${out.at}s is not in this clip, which shows ${ranges.map(([a, b]) => `${a.toFixed(2)}-${b.toFixed(2)}s`).join(", ")} of ${media.id}. hits are source seconds of that file.`);
+}
+/** The landed hit that a snap zoom goes on: the first strong one, or else the first. */
+const mainHit = (hits: Hit[], landed: unknown[]) => { const on = hits.flatMap((h, i) => (landed[i] ? [{ h, i }] : [])); return (on.find((x) => x.h.strong) ?? on[0])?.i; };
 const pick = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 function parse<S extends z.ZodType>(schema: S, value: unknown, what: string): z.infer<S> {
   const r = schema.safeParse(value);
